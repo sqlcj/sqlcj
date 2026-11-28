@@ -658,6 +658,68 @@ pg_dump --schema-only -U <user> -d <database> > schema.sql
 See [Schema Snapshot Input](#schema-snapshot-input) for what such a file states
 and what sqlcj reads of it.
 
+## Names
+
+A table, column, or alias name works unquoted wherever PostgreSQL itself accepts
+it unquoted: a word that is no PostgreSQL keyword at all, such as `settings` or
+`uuid`, and a word its `pg_get_keywords()` lists in category `U` or `C`, which
+are the 370 keywords PostgreSQL does not reserve, such as `comment`, `prior`,
+`position`, and `day`. sqlcj's own SQL parser keeps keywords of its own, so such
+a word is classified as a name from the tokens around it before the statement is
+parsed.
+
+The rule holds as a table or a column name in every schema statement sqlcj
+models — the `CREATE TABLE`, `ALTER TABLE`, and `DROP TABLE` forms of
+[Ordered Table DDL](#ordered-table-ddl), including a constraint expression, a
+default, a key column list, `LIKE`, `PARTITION OF`, and `INHERITS` — and in
+the `CREATE VIEW` and `CREATE MATERIALIZED VIEW` statements of [Views](#views),
+whose defining query follows the query rule. An
+[ignored statement](#ignored-statements) stays ignored whatever it names. The
+positions a query reads such a name in, and the few that still fail, are listed
+in [Queries](queries.md#names).
+
+Nothing is rewritten to read a name: no name is quoted, moved, or folded, so the
+executable SQL keeps every name exactly as the schema and the query write it,
+each `<path>:<line>:` location of a diagnostic stands at the written line and
+column, and a word keeps its keyword meaning wherever it is one, as in
+`extract(day FROM at)` and `interval '1' day`.
+
+`current` is the one exception. sqlcj's parser reads `current` and a following
+type name that begins with `date`, `time`, or `timestamp` as one word, so a
+column declared that way cannot be reached:
+
+- `current date`, `current time`, and `current timestamp` fail the schema with
+  the parser's own token message, such as
+  `Encountered unexpected token: ")"`.
+- `current timestamptz` and `current timetz` load as a column named
+  `current timestamp` or `current time` whose declared type is recorded as the
+  unmapped `TZ`, so a query that reads, binds, or expands it is rejected as
+  [Unsupported Types and DDL](#unsupported-types-and-ddl) states.
+
+Writing the name as `"current"` fixes each of them, and `current` followed by
+any other type, as in `current text`, is read as the name it is.
+
+The 101 words PostgreSQL itself reserves, which are the words its
+`pg_get_keywords()` lists in category `R` or `T`, must be quoted to be a name,
+in sqlcj as in PostgreSQL. Write the quoted name in lower case, as in
+`"user"` and `"order"`, because PostgreSQL folds an unquoted name to lower case
+and `"User"` names another column than `"user"`. The words are:
+
+`all`, `analyse`, `analyze`, `and`, `any`, `array`, `as`, `asc`, `asymmetric`,
+`authorization`, `binary`, `both`, `case`, `cast`, `check`, `collate`,
+`collation`, `column`, `concurrently`, `constraint`, `create`, `cross`,
+`current_catalog`, `current_date`, `current_role`, `current_schema`,
+`current_time`, `current_timestamp`, `current_user`, `default`, `deferrable`,
+`desc`, `distinct`, `do`, `else`, `end`, `except`, `false`, `fetch`, `for`,
+`foreign`, `freeze`, `from`, `full`, `grant`, `group`, `having`, `ilike`, `in`,
+`initially`, `inner`, `intersect`, `into`, `is`, `isnull`, `join`, `lateral`,
+`leading`, `left`, `like`, `limit`, `localtime`, `localtimestamp`, `natural`,
+`not`, `notnull`, `null`, `offset`, `on`, `only`, `or`, `order`, `outer`,
+`overlaps`, `placing`, `primary`, `references`, `returning`, `right`, `select`,
+`session_user`, `similar`, `some`, `symmetric`, `system_user`, `table`,
+`tablesample`, `then`, `to`, `trailing`, `true`, `union`, `unique`, `user`,
+`using`, `variadic`, `verbose`, `when`, `where`, `window`, `with`.
+
 ## Supported Column Types
 
 Type spellings are matched case-insensitively, after parenthesized type
@@ -1729,6 +1791,35 @@ Migration tool schemas:
   `DefaultSchemaParserTest.shouldRejectEveryOtherStatementThatNamesAVariable`
   covers the rejected `ADD COLUMN`, the mixed action list, `${schema}.audit`,
   `audit_${suffix}`, and `DROP TABLE ${changelog}`.
+
+Names:
+
+- `KeywordNamesIntegrationTest.shouldGenerateAndCompileEveryPositionOfEveryWord`
+  loads one schema that names every one of PostgreSQL 16's 370 unreserved
+  keywords, plus `settings` and `uuid`, as a table and as a column, compiles
+  every query of every word, and compiles every generated source, and it checks
+  the committed word list's 315 `U` and 55 `C` words and the 101 reserved words
+  against those counts.
+- `KeywordNamesIntegrationTest.shouldMatchTheKeywordCategoriesOfPostgresql16`
+  reads `pg_get_keywords()` from the PostgreSQL 16 server the tests run against
+  and requires the committed `U` and `C` list and the reserved `R` and `T`
+  constant to be exactly the server's own categories.
+- `KeywordNamesIntegrationTest.shouldKeepTheExecutableSqlAsWritten` requires the
+  executable statement of a query over a `settings` column to differ from the
+  source only in its placeholders, and
+  `KeywordNamesIntegrationTest.shouldReportTheWrittenPositionOfASchemaSyntaxError`
+  requires a schema syntax error after such a name to be reported at the line
+  and column a plain name of the same length is reported at.
+- `KeywordNamesIntegrationTest.shouldReadTheTableNameOfEveryTableClause` covers
+  the table name of `INHERITS` and of `LIKE`, and
+  `KeywordNamesIntegrationTest.shouldKeepBetweenAKeywordAfterAnInfixNot` covers
+  the keyword meaning a word keeps in a `CHECK (delta NOT BETWEEN -5 AND 5)`
+  constraint and in an `ALTER TABLE` that adds one.
+- `KeywordNamesIntegrationTest.shouldApplyTheSchemaAndRunEveryGeneratedMethod`
+  applies that whole schema to PostgreSQL 16 and runs every generated method
+  against it, and
+  `KeywordNamesIntegrationTest.shouldRunTheKeywordUsesAgainstPostgresql16` runs
+  the keyword uses of the same words there.
 
 Type table:
 

@@ -203,6 +203,57 @@ guard. The exception a given SQLSTATE raises, the failures that stay plain, and
 that read's own message are listed in
 [Connection Ownership and Transactions](postgresql.md#connection-ownership-and-transactions).
 
+## Names
+
+A query writes a table, a column, and an alias unquoted wherever PostgreSQL
+itself accepts it unquoted, which is every word that is no PostgreSQL keyword,
+such as `settings` or `uuid`, and every keyword its `pg_get_keywords()` lists in
+category `U` or `C`, such as `prior`, `position`, and `day`; see
+[Names](postgresql.md#names) for the rule and for the schema statements it holds
+in. In a read and in a write alike, such a word is read as a name:
+
+- as an unqualified column reference, in a projection, a predicate, a
+  `GROUP BY`, an `ORDER BY`, an `INSERT` column list, an `UPDATE` assignment,
+  and a `RETURNING` item, as in
+  `SELECT settings FROM events WHERE settings = $1`,
+- as a qualified column reference and as the qualifier itself, as in
+  `SELECT e.day FROM events e` and `SELECT settings.id FROM events settings`,
+- as a table reference, as in `SELECT id FROM settings` and
+  `UPDATE settings SET settings = $1`,
+- as a table alias, written with `AS` or without it, as in
+  `FROM events settings` and `FROM events AS settings`,
+- as a column alias written with `AS`, as in `SELECT id AS settings`.
+
+Four positions read fewer of those words as names. In a `WITH` name, in a
+derived table's alias written without `AS`, and in a column alias written
+without `AS`, only a word sqlcj's own SQL parser reserves, such as `settings` or
+`prior`, stays a keyword; every other unreserved word, such as `comment`,
+`uuid`, or `position`, is read as a name there as well. The fourth is one of
+`year`, `month`, `day`, `hour`, `minute`, and `second` selected or returned with
+an alias written without `AS`, as in `SELECT day d`, which the parser reads as a
+date unit. Each of those is rejected naming the word as the query writes it:
+
+```text
+Cannot read settings as a name here; quote it as "settings", or qualify a column as <table>.settings
+```
+
+Quoting the word works in each of them, as in `SELECT id "settings"`,
+`FROM (SELECT id FROM events) "settings"`,
+`WITH "settings" AS (SELECT id FROM events)`, and `SELECT "day" d`. The quoted
+form is lower case, because PostgreSQL folds an unquoted name to lower case, so
+a word written `Settings` is quoted `"settings"`. A column reference may be
+qualified by its table instead, as in `SELECT e.day d FROM events e`; an alias
+and a `WITH` name can be qualified by nothing, so there quoting is the fix.
+
+The words PostgreSQL itself reserves, which are the 101 words its
+`pg_get_keywords()` lists in category `R` or `T`, must be quoted in a query as
+in PostgreSQL, so a column named `user`, `order`, `group`, or `limit` is written
+`"user"`, `"order"`, `"group"`, or `"limit"`, and is then read as any other
+name. The diagnostic above names only a word PostgreSQL does not reserve; a
+query the parser cannot read for any other reason keeps the parser's own token
+message, such as `Encountered unexpected token: "AND"`. The whole list is in
+[Names](postgresql.md#names), which also states the one `current` exception.
+
 ## Reads
 
 A `SELECT` query is analyzed against the schema snapshot of its own
@@ -3311,6 +3362,16 @@ header-line order, before the run exits with status `1` having written nothing.
   operation other than the leftmost names no result column, and a position a
   column list on a `WITH` name renames is named by that list, so a cast and an
   `EXISTS` in either place may omit the alias each requires elsewhere.
+- A word sqlcj's own SQL parser reserves, such as `settings` or `prior`,
+  written as a `WITH` name, as a derived table's alias without `AS`, or as a
+  column alias without `AS`; and one of `year`, `month`, `day`, `hour`,
+  `minute`, and `second` selected or returned with an alias without `AS`, such
+  as `SELECT day d`. Each is rejected as
+  `Cannot read settings as a name here; quote it as "settings", or qualify a
+  column as <table>.settings`, which names the word as the query writes it and
+  its quoted form in lower case. Every other unreserved word, such as
+  `comment` or `uuid`, is read as a name in those positions too, as
+  [Names](#names) states.
 - An unaliased aggregate whose column name another result column of the same
   projection takes, rejected as
   `<aggregate> requires a result alias, such as <aggregate> AS total.`, as
@@ -3686,6 +3747,40 @@ Query sources and annotations:
   finding and no import it does not name, and
   `PostgresIntegrationTest.shouldRoundTripEnumTypesNamedLikeTheTypesGeneratedCodeWrites`
   binds and reads those eight enum types against PostgreSQL 16.
+
+Names:
+
+- `KeywordNamesIntegrationTest.shouldGenerateAndCompileEveryPositionOfEveryWord`
+  compiles seven queries over every one of PostgreSQL 16's 370 unreserved
+  keywords, plus `settings` and `uuid`, which write each word as an unqualified
+  and a qualified column, a qualifier, a table, a table a wildcard expands, a
+  table alias with and without `AS`, a column alias with `AS`, an `INSERT`
+  column, an `ON CONFLICT ... DO UPDATE SET` assignment, an `UPDATE` target, a
+  `RETURNING` item, a `GROUP BY`, and an `ORDER BY`, and compiles every
+  generated source;
+  `KeywordNamesIntegrationTest.shouldApplyTheSchemaAndRunEveryGeneratedMethod`
+  runs every one of those methods against PostgreSQL 16, and
+  `KeywordNamesIntegrationTest.shouldRunTheKeywordUsesAgainstPostgresql16`
+  requires the keyword uses of the same words, such as
+  `extract(day FROM at)`, `interval '1' day`, and
+  `FETCH NEXT 10 ROWS ONLY`, to keep their meaning there.
+- `SqlParserTest.shouldReportHowToWriteAWordItCannotReadAsAName` covers the
+  diagnostic of a column alias without `AS`, a derived table's alias without
+  `AS` in a `FROM`, a `JOIN`, and a `LATERAL` source, and a `WITH` name, and
+  `SqlParserTest.shouldNameTheUnreadableWordAsWrittenAndItsQuotedFormInLowerCase`
+  covers a word written in mixed case, whose quoted form is lower-cased.
+- `QueryAnalyzerTest.shouldRejectADateUnitWordWrittenWhereANameWas` covers the
+  diagnostic of a date-unit word selected and returned with an alias written
+  without `AS`, in lower and in mixed case, and
+  `QueryAnalyzerTest.shouldAnalyzeTheQuotedAndQualifiedFormsOfAnUnreadableName`
+  analyzes both named fixes: the quoted word as a selected column, a returned
+  column, a column alias, a derived table's alias, and a `WITH` name, and the
+  qualified column reference.
+- `SqlParserTest.shouldReportSyntaxFailureWithoutExceptionClassNames`,
+  `SqlParserTest.shouldReportSyntaxFailureAtEndOfInput`,
+  `SqlParserTest.shouldEscapeLineBreaksOfTheUnexpectedToken`, and
+  `SqlParserTest.shouldReportLexicalFailureWithoutExceptionClassNames` cover the
+  syntax failures that keep the parser's own token message.
 
 Reads:
 
