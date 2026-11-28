@@ -45,7 +45,10 @@ import java.util.regex.Pattern;
  * itself reserves. In a query, a slot that a non-reserved word already reaches
  * takes a reserved candidate only, because such a word has keyword uses of its
  * own there, as in {@code PARTITION BY}, {@code ROWS}, and {@code NULLS LAST}.
- * In a table statement every candidate is taken.
+ * An operand of a JSONB key-existence operator takes every candidate, because
+ * the parser reads a word it does not reserve as a form of its own there, as in
+ * {@code key ? 'k'} and {@code data ? row}. In a table statement every candidate
+ * is taken.
  *
  * <p>In a query, and in a view body, a candidate is a name directly before or
  * after a dot; directly after {@code AS}, unless it stands inside the
@@ -57,6 +60,18 @@ import java.util.regex.Pattern;
  * that ends an operand, except after a {@code NOT} that negates an operator
  * rather than opening an expression, as in {@code IS NOT} and
  * {@code NOT BETWEEN}, and as the field of {@code EXTRACT}.
+ *
+ * <p>The JSONB key-existence operators both open an operand and end one, on
+ * either side, in a query and in a table statement, so {@code settings ? 'k'},
+ * {@code settings ?| :keys}, and {@code data ?& prior} read their names.
+ * {@code ?|} and {@code ?&} always do; a {@code ?} is also the anonymous
+ * placeholder, so it is the operator only between two operands: it opens one
+ * only where the token before it neither opens an operand itself nor takes a
+ * count, and ends one only where the token after it neither ends an operand nor
+ * is a second {@code ?}. The placeholder of {@code interval ?}, of
+ * {@code a = prior ?}, of {@code SELECT exists ? FROM t}, of
+ * {@code OFFSET ? ROWS}, and of {@code ROWS ? PRECEDING} therefore reads no
+ * name.
  *
  * <p>In a {@code CREATE}, {@code ALTER}, or {@code DROP TABLE} statement a name
  * is the altered table, a table after {@code REFERENCES}, {@code LIKE}, or
@@ -230,6 +245,9 @@ public final class KeywordNames {
     /**
      * The tokens a query operand may stand directly after: an operator, an
      * opening parenthesis, a comma, or a clause word that opens an expression.
+     * The {@code ?} of a JSONB key-existence test is no member, because that
+     * image is also the anonymous placeholder; see
+     * {@link Pass#opensKeyOperand(int, Set)}.
      */
     private static final Set<String> QUERY_OPERAND_PREFIXES = Set.of(
         "SELECT",
@@ -274,6 +292,8 @@ public final class KeywordNames {
         "@>",
         "<@",
         "&&",
+        "?|",
+        "?&",
         "~",
         "~*",
         "!~",
@@ -285,7 +305,9 @@ public final class KeywordNames {
      * table statement has no clause that opens an expression the way
      * {@code SELECT} or {@code WHERE} does, so only operators, an opening
      * parenthesis, a comma, the words of a condition, and the {@code USING} of
-     * an altered type are openers there.
+     * an altered type are openers there. The {@code ?} of a JSONB
+     * key-existence test is no member here either; see
+     * {@link Pass#opensKeyOperand(int, Set)}.
      */
     private static final Set<String> TABLE_OPERAND_PREFIXES = Set.of(
         "AND",
@@ -323,6 +345,8 @@ public final class KeywordNames {
         "@>",
         "<@",
         "&&",
+        "?|",
+        "?&",
         "~",
         "~*",
         "!~",
@@ -330,11 +354,31 @@ public final class KeywordNames {
     );
 
     /**
+     * The words a count stands directly after, which the {@code OFFSET} of a
+     * row count and the {@code ROWS}, {@code RANGE}, and {@code GROUPS} of a
+     * window frame are. A {@code ?} written after one of them is that count and
+     * no JSONB key operator, and because none of these words opens an operand
+     * of its own, counting them out is what leaves {@code OFFSET ? ROWS} and
+     * {@code ROWS ? PRECEDING} the words behind their placeholder. A key test
+     * whose left operand is a column named {@code rows}, {@code range}, or
+     * {@code groups} therefore reads no unquoted name as its right operand,
+     * which stays readable quoted or qualified.
+     */
+    private static final Set<String> COUNT_PREFIXES = Set.of(
+        "OFFSET",
+        "ROWS",
+        "RANGE",
+        "GROUPS"
+    );
+
+    /**
      * The tokens that end an operand: an operator, a closing parenthesis, a
      * comma, the statement's end, or a word that opens the next part of the
      * statement. A keyword use such as {@code interval '1' day} or
      * {@code CURRENT ROW} is followed by none of them, so checking both sides of
-     * an operand leaves every such use its keyword meaning.
+     * an operand leaves every such use its keyword meaning. The {@code ?} of a
+     * JSONB key-existence test is no member, because that image is also the
+     * anonymous placeholder; see {@link Pass#endsKeyOperand(int)}.
      */
     private static final Set<String> OPERAND_FOLLOWERS = Set.of(
         ",",
@@ -364,6 +408,8 @@ public final class KeywordNames {
         "@>",
         "<@",
         "&&",
+        "?|",
+        "?&",
         "~",
         "~*",
         "!~",
@@ -995,8 +1041,13 @@ public final class KeywordNames {
         /**
          * Whether the candidate at {@code index} is an operand: it follows an
          * expression opener that is itself no name, and a token that ends an
-         * operand follows it. A query takes a reserved candidate only, and a
-         * table statement every candidate that opens no element and no action.
+         * operand follows it. A JSONB key-existence operator does both, so it
+         * opens the operand after it and ends the one before it. A query takes a
+         * reserved candidate only, except directly before or after such an
+         * operator, where it takes every candidate, because the parser reads a
+         * word it does not reserve as a form of its own there, as in
+         * {@code key ? 'k'} and {@code data ? row}. A table statement takes
+         * every candidate that opens no element and no action.
          *
          * <p>A candidate after {@code NOT} is an operand only where that
          * {@code NOT} opens an expression of its own, which is where an
@@ -1008,9 +1059,12 @@ public final class KeywordNames {
          * the field to extract, so it is no name either.
          */
         private boolean isOperand(int index, Set<String> prefixes) {
+            boolean opensKey = opensKeyOperand(index, prefixes);
+            boolean endsKey = endsKeyOperand(index);
+
             boolean takes = tableStatement
                 ? !slotStarts.contains(index)
-                : isReservedCandidate(index);
+                : isReservedCandidate(index) || opensKey || endsKey;
 
             if (!takes || names.contains(index - 1)) {
                 return false;
@@ -1018,7 +1072,11 @@ public final class KeywordNames {
 
             String prefix = word(index - 1);
 
-            if (!prefixes.contains(prefix) || !OPERAND_FOLLOWERS.contains(word(index + 1))) {
+            if (!prefixes.contains(prefix) && !opensKey) {
+                return false;
+            }
+
+            if (!OPERAND_FOLLOWERS.contains(word(index + 1)) && !endsKey) {
                 return false;
             }
 
@@ -1027,6 +1085,52 @@ public final class KeywordNames {
             }
 
             return !("(".equals(prefix) && "EXTRACT".equals(enclosingWords[index]));
+        }
+
+        /**
+         * Whether a JSONB key-existence operator stands directly before the
+         * token at {@code index} and so opens an operand there. {@code ?|} and
+         * {@code ?&} always do, and are members of both prefix sets. A {@code ?}
+         * is also the anonymous placeholder, so it is the operator only between
+         * two operands: it opens one only where the token before it neither
+         * opens an operand itself nor takes a count, as it does in
+         * {@code settings ? 'k'} and unlike the {@code ?} of {@code id = ?} and
+         * the count of {@code OFFSET ? ROWS}; see {@link #COUNT_PREFIXES}.
+         */
+        private boolean opensKeyOperand(int index, Set<String> prefixes) {
+            String prefix = word(index - 1);
+
+            if ("?|".equals(prefix) || "?&".equals(prefix)) {
+                return true;
+            }
+
+            String opener = word(index - 2);
+
+            return "?".equals(prefix)
+                && !prefixes.contains(opener)
+                && !COUNT_PREFIXES.contains(opener);
+        }
+
+        /**
+         * Whether a JSONB key-existence operator stands directly after the token
+         * at {@code index} and so ends an operand there. {@code ?|} and
+         * {@code ?&} always do, and are members of the follower set. A {@code ?}
+         * ends an operand only where an operand follows it, which is where the
+         * token after it neither ends an operand nor is a second {@code ?}, so
+         * the {@code ?} of {@code interval ?}, of {@code a = prior ?}, and of
+         * {@code SELECT exists ? FROM t} stays an anonymous placeholder and
+         * leaves the word before it its keyword meaning.
+         */
+        private boolean endsKeyOperand(int index) {
+            String follower = word(index + 1);
+
+            if ("?|".equals(follower) || "?&".equals(follower)) {
+                return true;
+            }
+
+            return "?".equals(follower)
+                && !OPERAND_FOLLOWERS.contains(word(index + 2))
+                && !"?".equals(word(index + 2));
         }
 
         /**

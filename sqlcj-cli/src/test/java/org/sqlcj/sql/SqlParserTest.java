@@ -3,6 +3,8 @@ package org.sqlcj.sql;
 import net.sf.jsqlparser.expression.JdbcNamedParameter;
 import net.sf.jsqlparser.statement.select.Select;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 
@@ -439,6 +441,130 @@ class SqlParserTest {
     /** The reason of one source the parser cannot read. */
     private String parseFailureOf(String sql) {
         return assertThrows(SqlParseException.class, () -> parser.parse(sql)).getMessage();
+    }
+
+    /**
+     * A word PostgreSQL does not reserve is read as a name on either side of
+     * the JSONB key-existence operators {@code ?}, {@code ?|}, and {@code ?&},
+     * including a word the parser reads as a form of its own there, such as the
+     * {@code key} of its own {@code KEY ?} form and the {@code row} it reads as
+     * a row constructor. The source is copied as written, with the operator
+     * doubled for the driver and the placeholders compiled.
+     */
+    @Test
+    void shouldReadANameOnEitherSideOfAJsonKeyExistenceOperator() {
+        assertEquals(
+            "SELECT id FROM events WHERE settings ?? 'k'",
+            executableSqlOf("SELECT id FROM events WHERE settings ? 'k'")
+        );
+
+        assertEquals(
+            "SELECT id FROM events WHERE settings ??| ?",
+            executableSqlOf("SELECT id FROM events WHERE settings ?| :keys")
+        );
+
+        assertEquals(
+            "SELECT id FROM events WHERE settings ??& array['a']",
+            executableSqlOf("SELECT id FROM events WHERE settings ?& array['a']")
+        );
+
+        assertEquals(
+            "SELECT id FROM events WHERE prior ?? 'k'",
+            executableSqlOf("SELECT id FROM events WHERE prior ? 'k'")
+        );
+
+        assertEquals(
+            "SELECT id FROM events WHERE data ?? settings",
+            executableSqlOf("SELECT id FROM events WHERE data ? settings")
+        );
+
+        assertEquals(
+            "SELECT id FROM events WHERE data ??| prior",
+            executableSqlOf("SELECT id FROM events WHERE data ?| prior")
+        );
+
+        assertEquals(
+            "SELECT id FROM events WHERE key ?? 'k'",
+            executableSqlOf("SELECT id FROM events WHERE key ? 'k'")
+        );
+
+        assertEquals(
+            "SELECT id FROM events WHERE data ?? row",
+            executableSqlOf("SELECT id FROM events WHERE data ? row")
+        );
+    }
+
+    /**
+     * The same name is read wherever a query writes such a test: in a select
+     * item, in {@code RETURNING}, in an {@code UPDATE} assignment, in
+     * {@code ORDER BY}, and inside parentheses.
+     */
+    @Test
+    void shouldReadANameBesideAJsonKeyExistenceOperatorInEveryExpressionPosition() {
+        assertEquals(
+            "SELECT settings ?? 'k' AS has FROM events",
+            executableSqlOf("SELECT settings ? 'k' AS has FROM events")
+        );
+
+        assertEquals(
+            "INSERT INTO events (id, settings) VALUES (?, ?) RETURNING settings ??| array['a']",
+            executableSqlOf(
+                "INSERT INTO events (id, settings) VALUES ($1, $2)"
+                    + " RETURNING settings ?| array['a']"
+            )
+        );
+
+        assertEquals(
+            "UPDATE events SET flag = settings ??& array['a'] WHERE id = ?",
+            executableSqlOf(
+                "UPDATE events SET flag = settings ?& array['a'] WHERE id = $1"
+            )
+        );
+
+        assertEquals(
+            "SELECT id FROM events ORDER BY settings ?? 'k'",
+            executableSqlOf("SELECT id FROM events ORDER BY settings ? 'k'")
+        );
+
+        assertEquals(
+            "SELECT id FROM events WHERE (settings ?? 'k')",
+            executableSqlOf("SELECT id FROM events WHERE (settings ? 'k')")
+        );
+    }
+
+    /**
+     * A {@code ?} that stands after an operand but before a token that ends
+     * one, and a {@code ?} that states a row count or a frame offset, are the
+     * anonymous placeholder and no key-existence operator, so the words around
+     * them keep their keyword meaning and the placeholder reaches the analyzer
+     * as written.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT id FROM events WHERE a > now() - interval ?",
+            "SELECT id FROM events WHERE a = prior ?",
+            "SELECT exists ? FROM t",
+            "SELECT id FROM events ORDER BY id OFFSET ? ROWS",
+            "SELECT id FROM events ORDER BY id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+            "SELECT id FROM events ORDER BY id OFFSET ? ROW FETCH FIRST 1 ROW ONLY",
+            "SELECT id FROM events ORDER BY id LIMIT ? OFFSET ? ROWS",
+            "SELECT id FROM events ORDER BY id FETCH FIRST ? ROWS ONLY",
+            "SELECT (sum(amount) OVER (ORDER BY id ROWS ? PRECEDING))::numeric AS r FROM events",
+            "SELECT (count(*) OVER (ORDER BY id RANGE ? PRECEDING))::bigint AS r FROM events",
+            "SELECT (count(*) OVER (ORDER BY id GROUPS ? PRECEDING))::bigint AS r FROM events"
+        }
+    )
+    void shouldLeaveAnAnonymousPlaceholderAfterAKeywordAsItIs(String sql) {
+        ParsedSql parsedSql = parser.parse(sql);
+
+        assertEquals(sql, parsedSql.parameters().executableSql());
+        assertTrue(parsedSql.parameters().hasAnonymousParameter());
+    }
+
+    /** The compiled SQL of one source, which a later stage executes. */
+    private String executableSqlOf(String sql) {
+        return parser.parse(sql).parameters().executableSql();
     }
 
     /**

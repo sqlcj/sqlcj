@@ -901,6 +901,84 @@ class DefaultSchemaParserTest {
         assertTrue(table.constraints().isEmpty());
     }
 
+    /**
+     * A column named with a word PostgreSQL does not reserve is read as a name
+     * beside the JSONB key-existence operators {@code ?}, {@code ?|}, and
+     * {@code ?&} of a {@code CHECK} expression, written at table or at column
+     * level, so the table loads and models its columns.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "settings JSONB,\n    CHECK (settings ? 'k')",
+            "settings JSONB,\n    CHECK (settings ?| ARRAY['a'])",
+            "settings JSONB,\n    CHECK (settings ?& ARRAY['a'])",
+            "settings JSONB CHECK (settings ? 'k')",
+            "settings JSONB CHECK (settings ?| ARRAY['a'])",
+            "settings JSONB CHECK (settings ?& ARRAY['a'])"
+        }
+    )
+    void shouldReadANameBesideAJsonKeyExistenceOperatorOfACheck(String element) {
+        String sql = """
+            CREATE TABLE events (
+                id BIGINT NOT NULL,
+                %s
+            );
+            """
+            .formatted(element);
+
+        Table table = parser.parse(sql).tables().get(0);
+
+        assertEquals(
+            List.of(
+                new Column("id", ColumnType.BIGINT, false),
+                new Column("settings", ColumnType.JSONB, true)
+            ),
+            table.columns()
+        );
+
+        assertTrue(table.constraints().isEmpty());
+    }
+
+    /**
+     * The same name is read beside those operators in the {@code CHECK} an
+     * {@code ALTER TABLE} adds. The statement also adds a column, because an
+     * {@code ALTER TABLE} whose every action adds a constraint is ignored
+     * whether its words are read or not, while one that changes a column is
+     * read as a whole.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "CHECK (settings ? 'k')",
+            "CHECK (settings ?| ARRAY['a'])",
+            "CHECK (settings ?& ARRAY['a'])"
+        }
+    )
+    void shouldReadANameBesideAJsonKeyExistenceOperatorOfAnAddedCheck(String check) {
+        Schema base = parser.parse("""
+            CREATE TABLE events (
+                id       BIGINT NOT NULL,
+                settings JSONB
+            );
+            """);
+
+        Schema schema = parser.parse(
+            base,
+            "ALTER TABLE events ADD CONSTRAINT events_settings_check %s, ADD flag BOOLEAN;"
+                .formatted(check)
+        );
+
+        assertEquals(
+            List.of(
+                new Column("id", ColumnType.BIGINT, false),
+                new Column("settings", ColumnType.JSONB, true),
+                new Column("flag", ColumnType.BOOLEAN, true)
+            ),
+            schema.tables().get(0).columns()
+        );
+    }
+
     @Test
     void shouldParseNamedTableConstraintsAlongsideIgnoredOnes() {
         String sql = """

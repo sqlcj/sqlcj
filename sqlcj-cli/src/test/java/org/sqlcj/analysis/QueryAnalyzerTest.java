@@ -845,8 +845,9 @@ class QueryAnalyzerTest {
 
     /**
      * A schema whose {@code events} table carries a column named with a word
-     * the SQL parser reads as a date unit and one it reserves, each of which
-     * PostgreSQL accepts unquoted.
+     * the SQL parser reads as a date unit and two it reserves, each of which
+     * PostgreSQL accepts unquoted. The {@code prior} column is JSONB, so a
+     * key-existence test can be written over it.
      */
     private static final Schema keywordNameSchema = new Schema(
         List.of(
@@ -855,7 +856,8 @@ class QueryAnalyzerTest {
                 List.of(
                     new Column("id", ColumnType.BIGINT, false),
                     new Column("day", ColumnType.DATE, false),
-                    new Column("settings", ColumnType.TEXT, true)
+                    new Column("settings", ColumnType.TEXT, true),
+                    new Column("prior", ColumnType.JSONB, true)
                 ),
                 List.of()
             )
@@ -11379,13 +11381,90 @@ class QueryAnalyzerTest {
         );
     }
 
+    /**
+     * A JSONB column named with a word the SQL parser reserves is read as a
+     * name on either side of the key-existence operators, so the test analyzes,
+     * reaches the database with the operator doubled, and types the key the
+     * operator itself fixes.
+     */
+    @Test
+    void shouldAnalyzeAJsonKeyExistenceTestOverAKeywordNamedColumn() {
+        QueryModel literal = keywordNameModel("SELECT id FROM events WHERE prior ? 'k'");
+
+        assertEquals("SELECT id FROM events WHERE prior ?? 'k'", literal.executableSql());
+
+        assertEquals(
+            List.of(new QueryColumn("id", ColumnType.BIGINT, false)),
+            literal.columns()
+        );
+
+        QueryModel key = keywordNameModel("SELECT id FROM events WHERE prior ? :key");
+
+        assertEquals("SELECT id FROM events WHERE prior ?? ?", key.executableSql());
+
+        assertEquals(
+            List.of(new QueryParameter(1, "key", ColumnType.TEXT)),
+            key.parameters()
+        );
+
+        QueryModel keys = keywordNameModel("SELECT id FROM events WHERE prior ?| :keys");
+
+        assertEquals("SELECT id FROM events WHERE prior ??| ?", keys.executableSql());
+
+        assertEquals(
+            List.of(new QueryParameter(1, "keys", ColumnType.TEXT, null, true)),
+            keys.parameters()
+        );
+
+        assertEquals(
+            "SELECT id FROM events WHERE prior ??& array['a']",
+            keywordNameModel("SELECT id FROM events WHERE prior ?& array['a']").executableSql()
+        );
+    }
+
+    /**
+     * A {@code ?} written where no operand follows it, and a {@code ?} that
+     * states a row count, are the anonymous placeholder and no key-existence
+     * operator, so the words around them keep their keyword meaning and the
+     * placeholder is rejected as it is today.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT id FROM events WHERE day > now() - interval ?",
+            "SELECT id FROM events WHERE id = prior ?",
+            "SELECT exists ? FROM events",
+            "SELECT id FROM events ORDER BY id OFFSET ? ROWS",
+            "SELECT id FROM events ORDER BY id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
+        }
+    )
+    void shouldRejectAnAnonymousPlaceholderWrittenAfterAKeyword(String sql) {
+        Query query = new Query("ReadEvents", QueryType.MANY, sql);
+        ParsedSql parsedSql = parser.parse(sql);
+
+        UnsupportedOperationException exception = assertThrows(
+            UnsupportedOperationException.class,
+            () -> analyzer.analyze(query, parsedSql, keywordNameSchema)
+        );
+
+        assertEquals(
+            "Anonymous '?' parameters are not supported; use an indexed placeholder such as $1",
+            exception.getMessage()
+        );
+    }
+
     /** The result columns one query of the keyword-name schema analyzes. */
     private List<QueryColumn> keywordNameColumns(String sql) {
+        return keywordNameModel(sql).columns();
+    }
+
+    /** The model one query of the keyword-name schema analyzes. */
+    private QueryModel keywordNameModel(String sql) {
         return analyzer.analyze(
             new Query("ReadEvents", QueryType.MANY, sql),
             parser.parse(sql),
             keywordNameSchema
-        ).columns();
+        );
     }
 
     @Test
