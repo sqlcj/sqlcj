@@ -385,6 +385,63 @@ class SqlParserTest {
     }
 
     /**
+     * A parse that fails at a word PostgreSQL does not reserve but the SQL
+     * parser does stands where the name rules read no name: a select item's
+     * alias written without {@code AS}, a derived table's alias, and a
+     * {@code WITH} name. Each such failure names the word and the two ways to
+     * write it, rather than the parser's own token message.
+     */
+    @Test
+    void shouldReportHowToWriteAWordItCannotReadAsAName() {
+        String reason = "Cannot read settings as a name here; quote it as \"settings\","
+            + " or qualify a column as <table>.settings";
+
+        assertEquals(reason, parseFailureOf("SELECT id settings FROM events"));
+
+        assertEquals(
+            reason,
+            parseFailureOf("SELECT id FROM (SELECT id FROM events) settings")
+        );
+
+        assertEquals(
+            reason,
+            parseFailureOf(
+                "SELECT e.id FROM events e JOIN (SELECT id FROM events) settings"
+                    + " ON settings.id = e.id"
+            )
+        );
+
+        assertEquals(
+            reason,
+            parseFailureOf("SELECT e.id FROM events e, LATERAL (SELECT id FROM events) settings")
+        );
+
+        assertEquals(
+            reason,
+            parseFailureOf("WITH settings AS (SELECT id FROM events) SELECT id FROM settings")
+        );
+    }
+
+    /**
+     * The word of such a failure is named as the source writes it, while the
+     * quoted form it names is lower-cased, because PostgreSQL folds an unquoted
+     * name to lower case and {@code "Settings"} would name another column.
+     */
+    @Test
+    void shouldNameTheUnreadableWordAsWrittenAndItsQuotedFormInLowerCase() {
+        assertEquals(
+            "Cannot read Settings as a name here; quote it as \"settings\","
+                + " or qualify a column as <table>.Settings",
+            parseFailureOf("SELECT id Settings FROM events")
+        );
+    }
+
+    /** The reason of one source the parser cannot read. */
+    private String parseFailureOf(String sql) {
+        return assertThrows(SqlParseException.class, () -> parser.parse(sql)).getMessage();
+    }
+
+    /**
      * A lexical failure such as an unterminated string literal reaches the
      * compiler wrapped in exceptions that repeat their cause's class name, so the
      * reason states the lexical wording alone.

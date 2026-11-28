@@ -65,6 +65,12 @@ import java.util.regex.Pattern;
  * {@code ADD}, {@code DROP}, {@code ALTER}, or {@code RENAME} action, and an
  * operand of a constraint expression or column list. Every other schema
  * statement is parsed exactly as it is without this pass.
+ *
+ * <p>A query position these rules do not cover, such as a {@code WITH} name, a
+ * derived table's alias, or a column alias written without {@code AS}, leaves
+ * the word a keyword. {@link #unreadableName(String)} words the rejection of
+ * such a word, which names it as the query writes it and says to quote or to
+ * qualify it.
  */
 public final class KeywordNames {
 
@@ -184,6 +190,18 @@ public final class KeywordNames {
      * token, stands for no name.
      */
     private static final Pattern WORD = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+
+    /**
+     * The rejection of a word a query writes where these rules read no name,
+     * which names the word as the query writes it and the two ways to write it
+     * instead. Quoting is named first, because it reads the word in every one of
+     * those positions, while an alias and a {@code WITH} name can be qualified
+     * by nothing. The quoted form is lower-cased, because PostgreSQL folds an
+     * unquoted name to lower case and a quoted name of another spelling would
+     * name another column.
+     */
+    private static final String UNREADABLE_NAME_REJECTION = """
+        Cannot read %s as a name here; quote it as "%s", or qualify a column as <table>.%s""";
 
     /**
      * The words PostgreSQL allows between the verb and {@code TABLE} of a table
@@ -417,6 +435,35 @@ public final class KeywordNames {
      */
     public static Consumer<CCJSqlParser> tableStatementNames(String sql, Consumer<CCJSqlParser> next) {
         return consumer(sql, names(sql, true), next);
+    }
+
+    /**
+     * The rejection of one word a query writes where these rules read no name,
+     * naming {@code written} as the query writes it.
+     */
+    public static String unreadableName(String written) {
+        return UNREADABLE_NAME_REJECTION.formatted(
+            written,
+            written.toLowerCase(Locale.ROOT),
+            written
+        );
+    }
+
+    /**
+     * Whether one token is a candidate: one word the lexer reports as a keyword
+     * and no word PostgreSQL reserves.
+     */
+    static boolean isCandidate(Token token) {
+        return token.kind != CCJSqlParserConstants.S_IDENTIFIER
+            && token.kind != CCJSqlParserConstants.S_QUOTED_IDENTIFIER
+            && WORD.matcher(token.image).matches()
+            && !POSTGRESQL_RESERVED.contains(token.image.toLowerCase(Locale.ROOT));
+    }
+
+    /** Whether one token is a candidate the parser itself reserves. */
+    static boolean isReservedCandidate(Token token) {
+        return isCandidate(token)
+            && !ParserKeywordsUtils.isNonReservedKeyword(token.kind);
     }
 
     /**
@@ -987,22 +1034,16 @@ public final class KeywordNames {
          * reports as a keyword and no word PostgreSQL reserves.
          */
         private boolean isCandidate(int index) {
-            if (index < 0 || index >= tokens.size()) {
-                return false;
-            }
-
-            Token token = tokens.get(index);
-
-            return token.kind != CCJSqlParserConstants.S_IDENTIFIER
-                && token.kind != CCJSqlParserConstants.S_QUOTED_IDENTIFIER
-                && WORD.matcher(token.image).matches()
-                && !POSTGRESQL_RESERVED.contains(token.image.toLowerCase(Locale.ROOT));
+            return index >= 0
+                && index < tokens.size()
+                && KeywordNames.isCandidate(tokens.get(index));
         }
 
         /** Whether the token at {@code index} is a candidate the parser reserves. */
         private boolean isReservedCandidate(int index) {
-            return isCandidate(index)
-                && !ParserKeywordsUtils.isNonReservedKeyword(tokens.get(index).kind);
+            return index >= 0
+                && index < tokens.size()
+                && KeywordNames.isReservedCandidate(tokens.get(index));
         }
 
         /**

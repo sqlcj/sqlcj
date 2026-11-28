@@ -843,6 +843,25 @@ class QueryAnalyzerTest {
         )
     );
 
+    /**
+     * A schema whose {@code events} table carries a column named with a word
+     * the SQL parser reads as a date unit and one it reserves, each of which
+     * PostgreSQL accepts unquoted.
+     */
+    private static final Schema keywordNameSchema = new Schema(
+        List.of(
+            new Table(
+                "events",
+                List.of(
+                    new Column("id", ColumnType.BIGINT, false),
+                    new Column("day", ColumnType.DATE, false),
+                    new Column("settings", ColumnType.TEXT, true)
+                ),
+                List.of()
+            )
+        )
+    );
+
     private final SqlParser parser = new SqlParser();
     private final QueryAnalyzer analyzer = new QueryAnalyzer();
 
@@ -11275,6 +11294,98 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(message, exception.getMessage());
+    }
+
+    /**
+     * A selected or returned item the parser read as a date unit is a word it
+     * reserves standing where a name was written, which is an alias written
+     * without {@code AS} after it, so it is rejected naming that word as the
+     * query writes it and the two ways to write it, rather than with a cast
+     * hint. Only {@code year}, {@code month}, {@code day}, {@code hour},
+     * {@code minute}, and {@code second} are read that way.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "SELECT day d FROM events"
+                + "|Cannot read day as a name here; quote it as \"day\","
+                + " or qualify a column as <table>.day",
+            "SELECT Day d FROM events"
+                + "|Cannot read Day as a name here; quote it as \"day\","
+                + " or qualify a column as <table>.Day",
+            "SELECT second s FROM events"
+                + "|Cannot read second as a name here; quote it as \"second\","
+                + " or qualify a column as <table>.second",
+            "INSERT INTO events (id, day) VALUES ($1, $2) RETURNING day d"
+                + "|Cannot read day as a name here; quote it as \"day\","
+                + " or qualify a column as <table>.day",
+            "INSERT INTO events (id, day) VALUES ($1, $2) RETURNING Day d"
+                + "|Cannot read Day as a name here; quote it as \"day\","
+                + " or qualify a column as <table>.Day"
+        }
+    )
+    void shouldRejectADateUnitWordWrittenWhereANameWas(String sql, String message) {
+        Query query = new Query("ReadEvents", QueryType.MANY, sql);
+        ParsedSql parsedSql = parser.parse(sql);
+
+        UnsupportedOperationException exception = assertThrows(
+            UnsupportedOperationException.class,
+            () -> analyzer.analyze(query, parsedSql, keywordNameSchema)
+        );
+
+        assertEquals(message, exception.getMessage());
+    }
+
+    /**
+     * Both fixes the rejection of an unreadable name names analyze: the word
+     * quoted, in every position it stands in, and a column reference qualified
+     * by its table.
+     */
+    @Test
+    void shouldAnalyzeTheQuotedAndQualifiedFormsOfAnUnreadableName() {
+        assertEquals(
+            List.of(new QueryColumn("d", ColumnType.DATE, false)),
+            keywordNameColumns("SELECT \"day\" d FROM events")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("d", ColumnType.DATE, false)),
+            keywordNameColumns("SELECT e.day d FROM events e")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("d", ColumnType.DATE, false)),
+            keywordNameColumns(
+                "INSERT INTO events (id, day) VALUES ($1, $2) RETURNING \"day\" d"
+            )
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("settings", ColumnType.BIGINT, false)),
+            keywordNameColumns("SELECT id \"settings\" FROM events")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("id", ColumnType.BIGINT, false)),
+            keywordNameColumns("SELECT id FROM (SELECT id FROM events) \"settings\"")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("id", ColumnType.BIGINT, false)),
+            keywordNameColumns(
+                "WITH \"settings\" AS (SELECT id FROM events) SELECT id FROM settings"
+            )
+        );
+    }
+
+    /** The result columns one query of the keyword-name schema analyzes. */
+    private List<QueryColumn> keywordNameColumns(String sql) {
+        return analyzer.analyze(
+            new Query("ReadEvents", QueryType.MANY, sql),
+            parser.parse(sql),
+            keywordNameSchema
+        ).columns();
     }
 
     @Test
