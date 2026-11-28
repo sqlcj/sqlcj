@@ -5,6 +5,7 @@ import net.sf.jsqlparser.expression.AnalyticExpression;
 import net.sf.jsqlparser.expression.AnalyticType;
 import net.sf.jsqlparser.expression.BooleanValue;
 import net.sf.jsqlparser.expression.CastExpression;
+import net.sf.jsqlparser.expression.DateUnitExpression;
 import net.sf.jsqlparser.expression.DoubleValue;
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.Function;
@@ -19,6 +20,7 @@ import net.sf.jsqlparser.expression.StringValue;
 import net.sf.jsqlparser.expression.TrimFunction;
 import net.sf.jsqlparser.expression.operators.relational.ExistsExpression;
 import net.sf.jsqlparser.expression.operators.relational.ExpressionList;
+import net.sf.jsqlparser.parser.Node;
 import net.sf.jsqlparser.statement.select.AllColumns;
 import net.sf.jsqlparser.statement.select.AllTableColumns;
 import net.sf.jsqlparser.statement.select.ParenthesedSelect;
@@ -28,6 +30,7 @@ import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.ColumnTypeMapping;
 import org.sqlcj.schema.parser.SchemaNamespace;
+import org.sqlcj.sql.KeywordNames;
 import org.sqlcj.sql.PlaceholderOccurrence;
 
 import java.math.BigInteger;
@@ -532,6 +535,10 @@ final class ProjectionResolver {
      * operand is one this analysis knows to read no {@code NULL}, which it
      * resolves a direct operand against the levels in scope for.
      *
+     * <p>An item the parser read as a date unit is a word it reserves standing
+     * where a name was written, which is an alias written without {@code AS}
+     * after it, so it is rejected naming that word rather than a cast.
+     *
      * <p>A catalogue call, a cast, and an {@code EXISTS} require their alias
      * only where {@code namesResultColumns} states that this item names its own
      * column, which a projection that names no result column and a position a
@@ -673,6 +680,10 @@ final class ProjectionResolver {
                 .untypedPlaceholder(analyzer.placeholderResolver.occurrenceOf(analysis.parsedSql(), expression));
         }
 
+        if (expression instanceof DateUnitExpression dateUnit) {
+            throw new UnsupportedOperationException(KeywordNames.unreadableName(writtenWord(dateUnit)));
+        }
+
         throw new UnsupportedOperationException(
             COMPUTED_PROJECTION_REJECTION.formatted(
                 analyzer.written(expression),
@@ -727,6 +738,26 @@ final class ProjectionResolver {
         return alias == null
             ? "<alias>"
             : alias.getName();
+    }
+
+    /**
+     * The word one date unit is written at, as the query spells it, which is the
+     * first token of the unit's own parse-tree node, because the expression
+     * itself reports the unit upper-cased. A node the parse tree left no token
+     * on falls back to that upper-case spelling.
+     *
+     * <p>The parser reads {@code year}, {@code month}, {@code day},
+     * {@code hour}, {@code minute}, and {@code second} as a date unit wherever
+     * an item is followed by an alias written without {@code AS}, which is a
+     * position {@link KeywordNames} reads no name in, so the word is reported
+     * rather than cast.
+     */
+    String writtenWord(DateUnitExpression dateUnit) {
+        Node node = dateUnit.getASTNode();
+
+        return node == null || node.jjtGetFirstToken() == null
+            ? analyzer.written(dateUnit)
+            : node.jjtGetFirstToken().image;
     }
 
     /**

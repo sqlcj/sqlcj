@@ -46,9 +46,7 @@ public final class SqlParseReason {
             return firstLine(innermostCause(failure));
         }
 
-        Token token = parseFailure.currentToken == null
-            ? null
-            : parseFailure.currentToken.next;
+        Token token = unexpectedToken(failure);
 
         if (token == null) {
             return firstLine(parseFailure);
@@ -70,19 +68,29 @@ public final class SqlParseReason {
      * failure does.
      */
     public static int lineOf(Throwable failure) {
-        ParseException parseFailure = parseFailure(failure);
+        Token token = unexpectedToken(failure);
 
-        if (parseFailure != null) {
-            Token token = parseFailure.currentToken == null
-                ? null
-                : parseFailure.currentToken.next;
-
-            if (token != null) {
-                return token.beginLine;
-            }
+        if (token != null) {
+            return token.beginLine;
         }
 
         return statedLine(firstLine(innermostCause(failure)));
+    }
+
+    /**
+     * The token the parser did not expect, which is the token after the last one
+     * it consumed, and {@code null} where the failure carries no
+     * {@link ParseException} or that failure names no such token, as a lexical
+     * failure does.
+     */
+    static Token unexpectedToken(Throwable failure) {
+        ParseException parseFailure = parseFailure(failure);
+
+        if (parseFailure == null || parseFailure.currentToken == null) {
+            return null;
+        }
+
+        return parseFailure.currentToken.next;
     }
 
     /** The line one failure's own sentence states, or {@code 0}. */

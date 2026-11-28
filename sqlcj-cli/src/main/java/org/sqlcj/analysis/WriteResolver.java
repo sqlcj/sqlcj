@@ -2,6 +2,7 @@ package org.sqlcj.analysis;
 
 import net.sf.jsqlparser.expression.Alias;
 import net.sf.jsqlparser.expression.CastExpression;
+import net.sf.jsqlparser.expression.DateUnitExpression;
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.operators.relational.ExpressionList;
 import net.sf.jsqlparser.expression.operators.relational.ParenthesedExpressionList;
@@ -27,6 +28,7 @@ import org.sqlcj.parser.Query;
 import org.sqlcj.parser.QueryType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.SchemaNamespace;
+import org.sqlcj.sql.KeywordNames;
 import org.sqlcj.sql.ParsedSql;
 
 import java.util.ArrayList;
@@ -418,6 +420,9 @@ final class WriteResolver {
      * one result column per item and accepts no aggregate, so the alias is
      * required here, where the cast as the query writes it names the fix,
      * rather than by that rule, whose example names an aggregate.
+     *
+     * <p>An item the parser read as a date unit is rejected naming that word, as
+     * the same item of a projection is.
      */
     private List<QueryColumn> resolveReturningItem(
         SelectItem<?> returningItem,
@@ -467,6 +472,12 @@ final class WriteResolver {
             return List.of(
                 analyzer.projectionResolver
                     .toQueryColumn(analyzer.projectionResolver.castColumn(cast, alias, schema, Scope.of(sources), true))
+            );
+        }
+
+        if (expression instanceof DateUnitExpression dateUnit) {
+            throw new UnsupportedOperationException(
+                KeywordNames.unreadableName(analyzer.projectionResolver.writtenWord(dateUnit))
             );
         }
 
