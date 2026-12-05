@@ -10,12 +10,11 @@ concurrently.
 
 Every block below is a copy rather than an illustration. Each SQL block and
 each recipe's Java is copied from the cookbook fixture of this repository,
-which `CookbookIntegrationTest` generates, compiles, and runs against
-PostgreSQL 16; each generated record and each generated method declaration is
-copied from the tree sqlcj generates from that fixture, a declaration written
-with a `;` in place of its Javadoc and body, and a record written without its
-Javadoc and compact constructor. [Verified by](#verified-by) names the test of
-each recipe and what it asserts.
+which a test generates, compiles, and runs against PostgreSQL 16; each
+generated record and each generated method declaration is copied from the tree
+sqlcj generates from that fixture, a declaration written with a `;` in place of
+its Javadoc and body, and a record written without its Javadoc and compact
+constructor.
 
 Related documents:
 
@@ -894,61 +893,3 @@ it was not generated with. The generated enum is described in
 [Enum Types](postgresql.md#enum-types), and the exception and the two values it
 carries in
 [Connection Ownership and Transactions](postgresql.md#connection-ownership-and-transactions).
-
-## Verified by
-
-`CookbookIntegrationTest` applies the fixture's migration to a PostgreSQL 16
-container, generates the `Newsletter` group from the fixture's migration
-directory and query file with no rejected query, compiles the generated tree
-together with the ten recipes, and runs each recipe against a database seeded
-with five articles. The class is skipped when Docker is unavailable, and
-`-Dsqlcj.test.requireDocker=true` turns an unavailable Docker into a failure
-instead of a skip.
-
-- `CookbookIntegrationTest.shouldPageArticlesByOffset` reads three consecutive
-  pages of size 2 and asserts that they return the five articles in the feed's
-  order, that two consecutive pages share no article, and that the last page
-  returns the one article that remains.
-- `CookbookIntegrationTest.shouldPageArticlesByKeyset` follows the feed from
-  its first page until a page comes back empty, and asserts that the pages
-  together visit every article exactly once in the same order the offset pages
-  have, the two articles of one `published_at` included, and that nothing
-  follows an empty page.
-- `CookbookIntegrationTest.shouldSearchArticlesByCriteria` asserts that null
-  criteria match every article, that the search matches the titles that contain
-  it ignoring case, that the status list and the published-since bound each
-  narrow the result, and that the count of a page of 2 counts the unpaged
-  matches.
-- `CookbookIntegrationTest.shouldUpsertASubscriber` asserts that a new address
-  stores a subscriber, and that signing the same address up again keeps that
-  subscriber's id, replaces its name, and leaves one row.
-- `CookbookIntegrationTest.shouldRecordArticleViewsInOneBatch` asserts the two
-  affected-row counts of a batch of two ids, the two views it stored and their
-  order, and that an empty list returns an empty array and stores nothing.
-- `CookbookIntegrationTest.shouldListArticlesByIds` asserts that three ids, one
-  of which no article has, return the two articles that exist, in id order.
-- `CookbookIntegrationTest.shouldReplaceAnArticleInOneTransaction` and
-  `CookbookIntegrationTest.shouldReplaceAnArticleInASpringTransaction` assert,
-  for the plain and the Spring recipe alike, that a replacement whose slug is
-  taken raises `UniqueViolationException` of SQL state `23505` and leaves the
-  archiving undone with no replacement stored, and that a free slug commits
-  both writes: the returned row is the published replacement, the article it
-  replaces is archived, and the newsletter holds six articles. The Spring test
-  runs the service in a plain Spring context whose executor is built over a
-  `TransactionAwareDataSourceProxy`, as the starter builds it, but is not
-  wrapped in the starter's translating decorator, so the taken slug raises the
-  runtime's `UniqueViolationException` there. That the starter's own executor
-  raises Spring's `DuplicateKeyException` for the same write is proven against
-  PostgreSQL by
-  `PostgresApplicationScenarios.raisesSpringsDuplicateKeyInsideATransaction`,
-  on the starter's JDBC and JPA applications.
-- `CookbookIntegrationTest.shouldReportATakenSlugAsAnEmptyDraft` asserts that a
-  free slug stores a draft of that title and status, that the taken slug is
-  reported as `Optional.empty()` instead of raised, and that the second call
-  stored nothing.
-- `CookbookIntegrationTest.shouldRetryAConflictingTransactionUpToItsBound`
-  asserts, over a data source that opens `SERIALIZABLE` transactions, that one
-  rival commit with a bound of 3 runs the work exactly twice and archives the
-  article under the title the rival committed, and that a rival on every
-  attempt with a bound of 2 raises `TransactionConflictException` of SQL state
-  `40001` after exactly 2 attempts, leaving the article published.
