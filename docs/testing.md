@@ -28,8 +28,8 @@ versions.
 Related documents:
 
 - [Quickstart](quickstart.md) builds both projects from an empty directory: the
-  artifacts, `sqlcj.yaml`, the migrations, the generation step these builds
-  keep, and the application classes the tests below call.
+  artifacts, `sqlcj.yaml`, the migrations, the plugin execution that generates
+  during the build, and the application classes the tests below call.
 - [Cookbook](cookbook.md) holds one tested recipe per everyday task, each with
   its SQL and its Java.
 - [Spring](spring.md) owns the starter's rules: the executor it defines over
@@ -42,19 +42,18 @@ Docker must be running. Each integration test starts a `postgres:16-alpine`
 container of its own through Testcontainers and stops it when its class is
 done.
 
-The quickstart's sequence gains one step, run from either project root:
+The quickstart's sequence is the whole sequence, run from either project root:
 
 ```bash
-mvn clean
-java -jar tools/sqlcj-cli-0.1.0-SNAPSHOT.jar generate
 mvn test
 ```
 
-`sqlcj generate` stays a command of its own before the build, as it is in the
-quickstart: the tests call the generated repository, so its sources must exist
-before the build compiles them. `mvn test` then compiles `src/main/java`
-together with the generated sources, compiles `src/test/java`, runs every
-test, and writes the coverage report to `target/site/jacoco/index.html`.
+`mvn test` reaches `generate-sources`, so the sqlcj plugin generates first, as
+it does in the quickstart: the tests call the generated repository, and its
+sources exist before anything is compiled. The same run then compiles
+`src/main/java` together with the generated sources, compiles `src/test/java`,
+runs every test, and writes the coverage report to
+`target/site/jacoco/index.html`.
 
 Both integration tests apply the project's own migrations with Flyway from
 `filesystem:sql/migrations`, the directory `sql[].schema` names in
@@ -87,12 +86,18 @@ and JaCoCo added:
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <sqlcj.version>0.1.0-SNAPSHOT</sqlcj.version>
-        <sqlcj.generated.sources>${project.build.directory}/generated-sources/sqlcj</sqlcj.generated.sources>
         <argLine></argLine>
     </properties>
 
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-bom</artifactId>
+                <version>${sqlcj.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>org.junit</groupId>
                 <artifactId>junit-bom</artifactId>
@@ -114,7 +119,6 @@ and JaCoCo added:
         <dependency>
             <groupId>org.sqlcj</groupId>
             <artifactId>sqlcj-runtime</artifactId>
-            <version>${sqlcj.version}</version>
         </dependency>
         <dependency>
             <groupId>org.postgresql</groupId>
@@ -157,21 +161,27 @@ and JaCoCo added:
 
     <build>
         <plugins>
+            <!--
+                The goal runs in the 'generate-sources' phase and registers its
+                output directory as a source root of the project, so the
+                compiler needs no configuration of its own.
+            -->
+            <plugin>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-maven-plugin</artifactId>
+                <version>${sqlcj.version}</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>generate</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <version>3.15.0</version>
-                <executions>
-                    <execution>
-                        <id>default-compile</id>
-                        <configuration>
-                            <compileSourceRoots>
-                                <compileSourceRoot>${project.basedir}/src/main/java</compileSourceRoot>
-                                <compileSourceRoot>${sqlcj.generated.sources}</compileSourceRoot>
-                            </compileSourceRoots>
-                        </configuration>
-                    </execution>
-                </executions>
             </plugin>
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
@@ -211,15 +221,8 @@ and JaCoCo added:
 </project>
 ```
 
-Four build details carry the tests:
+Three build details carry the tests:
 
-- `compileSourceRoots` moves into the `default-compile` execution. At plugin
-  level it configures every execution of the compiler plugin,
-  `default-testCompile` included, which then compiles the two main source roots
-  a second time instead of `src/test/java`: no test class is ever compiled, and
-  `mvn test` succeeds having run nothing. Inside the `default-compile`
-  execution it adds the generated sources to the main compilation alone, and
-  the test compilation keeps its own default source root.
 - `maven-surefire-plugin` is declared at `3.5.6`. Maven 3.8.7 defaults to
   Surefire `2.12.4`, which predates the JUnit Platform: it reports
   `Tests run: 0` for a project whose tests are all JUnit Jupiter tests, and the
@@ -233,7 +236,9 @@ Four build details carry the tests:
   agent option to. Declaring it keeps the option in one named place, which the
   Spring Boot project's Surefire configuration extends with a second agent.
 
-The test dependencies pin the versions this guide was verified with:
+The test dependencies pin the versions this guide was verified with, and the
+sqlcj bill of materials is imported before them, so each bill of materials
+decides its own artifacts:
 
 - the JUnit BOM at `6.1.3` manages `junit-jupiter` and
   `junit-platform-launcher`, so the launcher Surefire runs the tests through is
@@ -350,9 +355,9 @@ database generated the identifier for, `getAuthor` reads that same row back,
 
 ## The Spring Boot Project's Build
 
-`my-boot-app/pom.xml` makes the same four build changes — the scoped
-`compileSourceRoots`, Surefire, JaCoCo, and the `argLine` property — and adds
-the Spring Boot test dependencies and the Mockito agent:
+`my-boot-app/pom.xml` makes the same three build changes — Surefire, JaCoCo,
+and the `argLine` property — and adds the Spring Boot test dependencies and
+the Mockito agent:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -370,7 +375,6 @@ the Spring Boot test dependencies and the Mockito agent:
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <sqlcj.version>0.1.0-SNAPSHOT</sqlcj.version>
         <spring-boot.version>4.1.2</spring-boot.version>
-        <sqlcj.generated.sources>${project.build.directory}/generated-sources/sqlcj</sqlcj.generated.sources>
         <argLine></argLine>
     </properties>
 
@@ -383,6 +387,13 @@ the Spring Boot test dependencies and the Mockito agent:
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
+            <dependency>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-bom</artifactId>
+                <version>${sqlcj.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 
@@ -390,7 +401,6 @@ the Spring Boot test dependencies and the Mockito agent:
         <dependency>
             <groupId>org.sqlcj</groupId>
             <artifactId>sqlcj-spring-boot-starter</artifactId>
-            <version>${sqlcj.version}</version>
         </dependency>
         <dependency>
             <groupId>org.postgresql</groupId>
@@ -430,21 +440,27 @@ the Spring Boot test dependencies and the Mockito agent:
 
     <build>
         <plugins>
+            <!--
+                The goal runs in the 'generate-sources' phase and registers its
+                output directory as a source root of the project, so the
+                compiler needs no configuration of its own.
+            -->
+            <plugin>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-maven-plugin</artifactId>
+                <version>${sqlcj.version}</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>generate</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <version>3.15.0</version>
-                <executions>
-                    <execution>
-                        <id>default-compile</id>
-                        <configuration>
-                            <compileSourceRoots>
-                                <compileSourceRoot>${project.basedir}/src/main/java</compileSourceRoot>
-                                <compileSourceRoot>${sqlcj.generated.sources}</compileSourceRoot>
-                            </compileSourceRoots>
-                        </configuration>
-                    </execution>
-                </executions>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -852,13 +868,13 @@ to call it, never as an uncovered generated method.
 ## Verified on
 
 Every block of this guide is a copy of a file of `my-app` or `my-boot-app`, and
-each project's tests were run with the sequence above against PostgreSQL 16
-(`postgres:16-alpine`) under Docker 29.6.1 and Maven 3.8.7, on:
+each project's `mvn test` was run against PostgreSQL 16 (`postgres:16-alpine`)
+under Docker 29.6.1 and Maven 3.8.7, on:
 
 - JDK 17 and JDK 21, with `maven.compiler.release` at 17 in both;
-- Spring Boot 4.0.9 and 4.1.2 for `my-boot-app`, which took Flyway 11.14.1 and
-  Mockito 5.20.0 from the first BOM and Flyway 12.4.0 and Mockito 5.23.0 from
-  the second;
+- Spring Boot 4.0.9 and 4.1.2 for `my-boot-app`, each on both JDKs, which took
+  Flyway 11.14.1 and Mockito 5.20.0 from the first BOM and Flyway 12.4.0 and
+  Mockito 5.23.0 from the second;
 - Testcontainers 2.0.5, which is the version the plain project's BOM pins and
   the version both Spring Boot BOMs manage.
 

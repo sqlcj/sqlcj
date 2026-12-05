@@ -4,19 +4,26 @@ This walkthrough builds a small Maven application that reads and writes two
 PostgreSQL tables through sqlcj-generated Java. Every file is listed in full, so
 the steps can be followed from an empty directory.
 
-The finished project uses only the packaged sqlcj artifacts: the executable CLI
-JAR and the `org.sqlcj:sqlcj-runtime` dependency. The sqlcj source tree is never
-on the application's classpath.
+The finished project uses only the packaged sqlcj artifacts: it imports
+`org.sqlcj:sqlcj-bom`, generates during its own build with
+`org.sqlcj:sqlcj-maven-plugin`, and depends on `org.sqlcj:sqlcj-runtime`, which
+the generated code calls. The sqlcj source tree is never on the application's
+classpath.
 
 Sections 1 to 11 build that application on the runtime alone. Section 12 then
 builds a second application from the same configuration, the same SQL, and the
 same database, on the `org.sqlcj:sqlcj-spring-boot-starter` instead, where
-Spring Boot owns the data source and the transactions.
+Spring Boot owns the data source and the transactions. Section 13 builds the
+plain application once more in Gradle, which generates through the packaged
+command line tool.
 
 ## 1. Prerequisites
 
 - A full JDK 17 or later on the `PATH`.
-- Maven (verified with 3.8.7).
+- Maven 3.8.7 or any later 3.x release, for sections 1 to 12. Those sections
+  are verified on 3.8.7, 3.9.16, and 3.10.2.
+- Gradle 8.14.8 or 9.9.3, for section 13 alone, which are the Gradle releases
+  its build file is verified on.
 - Docker, or another way to reach a PostgreSQL 16 server.
 
 ## 2. Get the sqlcj artifacts
@@ -29,30 +36,32 @@ repository:
 mvn -f /path/to/sqlcj/pom.xml -DskipTests install
 ```
 
-That command:
+That command installs all five sqlcj artifacts at `0.1.0-SNAPSHOT` into the
+local Maven repository, where the projects below resolve them like any other
+dependency:
 
-- installs `org.sqlcj:sqlcj-runtime:0.1.0-SNAPSHOT` into the local Maven
-  repository, where the application below resolves it,
-- installs `org.sqlcj:sqlcj-spring-boot-starter:0.1.0-SNAPSHOT` beside it,
-  which the Spring Boot application of section 12 resolves, and
-- produces the executable CLI at
-  `/path/to/sqlcj/sqlcj-cli/target/sqlcj-cli-0.1.0-SNAPSHOT.jar`.
+- `org.sqlcj:sqlcj-runtime`, the dependency of generated code;
+- `org.sqlcj:sqlcj-spring-boot-starter`, which the Spring Boot application of
+  section 12 uses in its place;
+- `org.sqlcj:sqlcj-maven-plugin`, which generates inside a Maven build;
+- `org.sqlcj:sqlcj-cli`, the executable command line tool, which the Gradle
+  build of section 13 runs;
+- `org.sqlcj:sqlcj-bom`, the bill of materials that holds the other four at one
+  version.
 
-The CLI JAR carries its own dependencies and starts `org.sqlcj.Main`. Copy it
-into the new project and confirm its version:
+Nothing is copied into the new project: there is no `tools` directory and no
+JAR to keep in step by hand.
 
-```bash
-mkdir -p my-app/tools
-cp /path/to/sqlcj/sqlcj-cli/target/sqlcj-cli-0.1.0-SNAPSHOT.jar my-app/tools/
-cd my-app
-java -jar tools/sqlcj-cli-0.1.0-SNAPSHOT.jar version
-```
+One project uses one sqlcj version. The generator and the runtime the generated
+code calls must be that same version, so each project below names it once, in
+one property: `sqlcj.version` in a POM, `sqlcjVersion` in `gradle.properties`.
+The imported bill of materials and the generator both take it. The Maven
+plugin checks the runtime the project resolved before it generates anything,
+and refuses a mismatch:
 
 ```text
-0.1.0-SNAPSHOT
+[ERROR] sqlcj: The project uses sqlcj-runtime 0.0.1, but sqlcj-maven-plugin is 0.1.0-SNAPSHOT; use one sqlcj version for both, for example by importing org.sqlcj:sqlcj-bom 0.1.0-SNAPSHOT and setting the plugin to the same version
 ```
-
-The CLI and the runtime dependency must always be the same version.
 
 ## 3. Create the project layout
 
@@ -65,12 +74,12 @@ my-app/
 │   │   ├── V1__create_authors_and_books.sql
 │   │   └── V2__add_author_created_at_and_book_index.sql
 │   └── queries.sql
-├── src/main/java/com/example/app/App.java
-└── tools/sqlcj-cli-0.1.0-SNAPSHOT.jar
+└── src/main/java/com/example/app/App.java
 ```
 
 ```bash
-mkdir -p sql/migrations src/main/java/com/example/app
+mkdir -p my-app/sql/migrations my-app/src/main/java/com/example/app
+cd my-app
 ```
 
 ## 4. `pom.xml`
@@ -90,14 +99,24 @@ mkdir -p sql/migrations src/main/java/com/example/app
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <sqlcj.version>0.1.0-SNAPSHOT</sqlcj.version>
-        <sqlcj.generated.sources>${project.build.directory}/generated-sources/sqlcj</sqlcj.generated.sources>
     </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-bom</artifactId>
+                <version>${sqlcj.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <dependency>
             <groupId>org.sqlcj</groupId>
             <artifactId>sqlcj-runtime</artifactId>
-            <version>${sqlcj.version}</version>
         </dependency>
         <dependency>
             <groupId>org.postgresql</groupId>
@@ -108,16 +127,27 @@ mkdir -p sql/migrations src/main/java/com/example/app
 
     <build>
         <plugins>
+            <!--
+                The goal runs in the 'generate-sources' phase and registers its
+                output directory as a source root of the project, so the
+                compiler needs no configuration of its own.
+            -->
+            <plugin>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-maven-plugin</artifactId>
+                <version>${sqlcj.version}</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>generate</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <version>3.15.0</version>
-                <configuration>
-                    <compileSourceRoots>
-                        <compileSourceRoot>${project.basedir}/src/main/java</compileSourceRoot>
-                        <compileSourceRoot>${sqlcj.generated.sources}</compileSourceRoot>
-                    </compileSourceRoots>
-                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
@@ -132,18 +162,26 @@ mkdir -p sql/migrations src/main/java/com/example/app
 </project>
 ```
 
-Two details matter:
+Three details matter:
 
-- `sqlcj-runtime` is the only sqlcj dependency. Its one dependency is
-  `org.jspecify:jspecify`, the annotation-only artifact the runtime and the
-  generated sources state their nullness with; the compiler, YAML, and
-  SQL-parser libraries stay inside the CLI JAR.
-- Maven Compiler Plugin 3.15.0 compiles the directories listed in
-  `compileSourceRoots`. Setting that list replaces the default, so both
-  `src/main/java` and the sqlcj output directory must be named explicitly.
-  Generated sources placed under `target/generated-sources` are not picked up
-  automatically, because the plugin only adds that directory to the project
-  after the compile execution has already chosen its inputs.
+- The imported `org.sqlcj:sqlcj-bom` decides the version of every sqlcj
+  dependency, so `sqlcj-runtime` is declared without one and `sqlcj.version` is
+  the project's single sqlcj version. The runtime is the application's only
+  sqlcj dependency: its one dependency is `org.jspecify:jspecify`, the
+  annotation-only artifact the runtime and the generated sources state their
+  nullness with, while the compiler, YAML, and SQL-parser libraries stay inside
+  the plugin.
+- `sqlcj-maven-plugin`'s `generate` goal runs in the `generate-sources` phase,
+  so the one execution above generates before the project is compiled, and the
+  goal registers the configured `java.out` directory as a compile source root
+  of the project. No other declaration names the generated directory, and the
+  compiler plugin is configured with nothing.
+- `maven-compiler-plugin` is pinned at `3.15.0`, and 3.8.1 or later is what
+  this project needs: from that version on, the plugin records the sources it
+  compiled and deletes the classes of a source that is gone, which is what
+  makes a `mvn clean` of its own unnecessary after a repository stops being
+  generated; see section 10. Maven 3.8.7 binds `3.1` by default, so the version
+  is pinned rather than left out.
 
 ## 5. `sqlcj.yaml`
 
@@ -162,13 +200,16 @@ java:
 repository, so the entry above generates one `AuthorRepository` holding every
 query of `sql/queries.sql`.
 
-`sqlcj generate` reads whichever of `sqlcj.yaml` and `sqlcj.yml` exists in the
-directory it is run in, and the
-relative paths above are resolved against the directory that contains the file.
-Holding both names is an error, so this project keeps only `sqlcj.yaml`.
-`--config <path>` names the file itself when the command runs from elsewhere.
-Generated output therefore belongs in the build directory, where `mvn clean`
-removes it. See [Configuration](configuration.md) for the full file format.
+The `generate` goal reads whichever of `sqlcj.yaml` and `sqlcj.yml` exists in
+the project's base directory, the directory of its `pom.xml`, wherever `mvn`
+itself is run from, and the relative paths above are resolved against the
+directory that contains the file. Holding both names is an error, so this
+project keeps only `sqlcj.yaml`. A project that keeps its configuration
+elsewhere, or holds more than one, names the file with the goal's `configFile`
+parameter, or on the command line with `-Dsqlcj.config`, resolved against that
+same base directory. Generated output belongs under `target`, which keeps the
+build directory the only place a build writes. See
+[Configuration](configuration.md) for the full file format.
 
 ## 6. `sql/migrations`
 
@@ -441,30 +482,33 @@ the application connects to in step is your responsibility.
 
 ## 10. Generate, compile, and run
 
-Run the three steps in this order, from the project root:
+Generation is part of the build, so there are two commands:
 
 ```bash
-mvn clean
-java -jar tools/sqlcj-cli-0.1.0-SNAPSHOT.jar generate
 mvn compile
 mvn exec:java
 ```
 
-- `mvn clean` deletes `target`, including previously generated sources and the
-  classes compiled from them. sqlcj writes and overwrites its own files and
-  deletes a repository its previous run recorded that the current run no longer
-  generates, so a renamed or removed `sql` entry leaves no stale repository
-  source behind. It never deletes a compiled class, though, so `mvn clean`
-  stays in the sequence to drop the class an earlier run compiled from a
-  repository that is no longer generated.
-- `sqlcj generate` is a separate command. It is not bound to the Maven
-  lifecycle, so it must run after `clean` and before `compile`. The commands
-  above run from the project root, because `generate` reads the `sqlcj.yaml` or
-  `sqlcj.yml` of the current directory; from another directory, pass
-  `--config <path to sqlcj.yaml>` instead, and the paths inside the file keep
-  resolving against the project root.
-- `mvn compile` then compiles `src/main/java` together with
-  `target/generated-sources/sqlcj`.
+- `mvn compile` runs the `generate` goal in the `generate-sources` phase and
+  then compiles `src/main/java` together with the
+  `target/generated-sources/sqlcj` the goal registered. Any lifecycle that
+  reaches `generate-sources` does the same, `mvn package` and `mvn test`
+  included.
+- `mvn clean` is not needed first. sqlcj writes and overwrites its own files
+  and deletes a repository its previous run recorded that the current run no
+  longer generates, so a renamed or removed `sql` entry leaves no stale
+  repository source behind; and Maven Compiler Plugin 3.8.1 or later, which
+  this POM pins at 3.15.0, deletes the class of a source that is gone. One
+  `mvn compile` therefore generates, drops the stale source, and drops its
+  class.
+- `-Dsqlcj.skip` skips generation: the goal writes and deletes nothing, still
+  registers `java.out` as a source root, and logs `Skipping sqlcj generation`,
+  so `mvn compile -Dsqlcj.skip` compiles exactly what an earlier run
+  generated.
+- Eclipse needs nothing configured either. The plugin carries m2e lifecycle
+  metadata that runs `generate` when Eclipse imports or updates the project and
+  on a full build, and not on an incremental one, since every run rewrites
+  every generated file.
 
 Generation writes one repository per configured entry into the `repositories`
 subpackage of `java.package`, one row record per table whose complete row an
@@ -555,11 +599,9 @@ That output is the whole MVP contract in one run:
 ## 11. Re-running after a SQL change
 
 After adding a migration under `sql/migrations` or editing `sql/queries.sql`,
-repeat the same order:
+one command is the whole sequence again:
 
 ```bash
-mvn clean
-java -jar tools/sqlcj-cli-0.1.0-SNAPSHOT.jar generate
 mvn compile
 ```
 
@@ -571,26 +613,28 @@ overwritten. See
 [Configuration](configuration.md#generated-output-and-failures) for the full
 manifest and cleanup rules.
 
-If a query is invalid, `sqlcj generate` prints one diagnostic per rejected
-query, each beginning with the source's absolute path and the query's header
-line, and exits with status `1`:
+If a query is invalid, the goal logs one diagnostic per rejected query, each
+beginning with the source's absolute path and the query's header line, and
+fails the build:
 
 ```text
-sqlcj: /home/dev/my-app/sql/queries.sql:57: Invalid query 'ListAuthorNames': Cannot infer the type of initcap(name) in SELECT; state it with a cast and an alias, such as initcap(name)::<type> AS <alias>
-sqlcj: /home/dev/my-app/sql/queries.sql:72: Invalid query 'ListBookTitles': Cannot infer the type of length(title) in SELECT; state it with a cast and an alias, such as length(title)::<type> AS <alias>
+[ERROR] sqlcj: /home/dev/my-app/sql/queries.sql:57: Invalid query 'ListAuthorNames': Cannot infer the type of initcap(name) in SELECT; state it with a cast and an alias, such as initcap(name)::<type> AS <alias>
+[ERROR] sqlcj: /home/dev/my-app/sql/queries.sql:72: Invalid query 'ListBookTitles': Cannot infer the type of length(title) in SELECT; state it with a cast and an alias, such as length(title)::<type> AS <alias>
+[ERROR] Failed to execute goal org.sqlcj:sqlcj-maven-plugin:0.1.0-SNAPSHOT:generate (default) on project my-app: sqlcj generation failed; see the diagnostics above -> [Help 1]
 ```
 
 A rejected query does not end the run, so one run reports every rejected query
 of every configured entry and the whole set can be fixed before running again.
 The `<path>:<line>: ` location is the form IDE terminals and CI log viewers turn
-into a link to the file.
+into a link to the file. The goal fails with a message rather than an error, so
+Maven reports the mistake in the project's own SQL without a stack trace.
 
 Every configured source is compiled before any file is written, so diagnostics
 like these write no new file and leave the previous output in place.
 
 ## 12. The Spring Boot path
 
-The same `sqlcj.yaml`, the same SQL, the same CLI, and the same database also
+The same `sqlcj.yaml`, the same SQL, the same plugin, and the same database also
 drive a Spring Boot application. There, Spring Boot owns the `DataSource` and
 the transactions, and the `org.sqlcj:sqlcj-spring-boot-starter` wires the
 generated repository, so the application declares no sqlcj bean of its own.
@@ -603,13 +647,13 @@ docker exec -i sqlcj-quickstart psql -U quickstart -d quickstart \
   -c 'TRUNCATE books, authors RESTART IDENTITY'
 ```
 
-Create the new project beside `my-app`, and copy the tool, the configuration,
-and the SQL into it unchanged:
+Create the new project beside `my-app`, and copy the configuration and the SQL
+into it unchanged:
 
 ```bash
 cd ..
 mkdir -p my-boot-app/src/main/java/com/example/app my-boot-app/src/main/resources
-cp -R my-app/tools my-app/sqlcj.yaml my-app/sql my-boot-app/
+cp -R my-app/sqlcj.yaml my-app/sql my-boot-app/
 cd my-boot-app
 ```
 
@@ -624,8 +668,7 @@ my-boot-app/
 │   └── queries.sql
 ├── src/main/java/com/example/app/App.java
 ├── src/main/java/com/example/app/LibraryService.java
-├── src/main/resources/application.properties
-└── tools/sqlcj-cli-0.1.0-SNAPSHOT.jar
+└── src/main/resources/application.properties
 ```
 
 `pom.xml`:
@@ -646,7 +689,6 @@ my-boot-app/
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <sqlcj.version>0.1.0-SNAPSHOT</sqlcj.version>
         <spring-boot.version>4.1.2</spring-boot.version>
-        <sqlcj.generated.sources>${project.build.directory}/generated-sources/sqlcj</sqlcj.generated.sources>
     </properties>
 
     <dependencyManagement>
@@ -658,6 +700,13 @@ my-boot-app/
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
+            <dependency>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-bom</artifactId>
+                <version>${sqlcj.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 
@@ -665,7 +714,6 @@ my-boot-app/
         <dependency>
             <groupId>org.sqlcj</groupId>
             <artifactId>sqlcj-spring-boot-starter</artifactId>
-            <version>${sqlcj.version}</version>
         </dependency>
         <dependency>
             <groupId>org.postgresql</groupId>
@@ -675,16 +723,27 @@ my-boot-app/
 
     <build>
         <plugins>
+            <!--
+                The goal runs in the 'generate-sources' phase and registers its
+                output directory as a source root of the project, so the
+                compiler needs no configuration of its own.
+            -->
+            <plugin>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-maven-plugin</artifactId>
+                <version>${sqlcj.version}</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>generate</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <version>3.15.0</version>
-                <configuration>
-                    <compileSourceRoots>
-                        <compileSourceRoot>${project.basedir}/src/main/java</compileSourceRoot>
-                        <compileSourceRoot>${sqlcj.generated.sources}</compileSourceRoot>
-                    </compileSourceRoots>
-                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
@@ -698,9 +757,12 @@ my-boot-app/
 
 The starter is the only sqlcj dependency: it brings `sqlcj-runtime`, which the
 generated sources compile against, and `spring-boot-starter-jdbc`, which brings
-Spring Boot's data source and transaction support. Spring Boot's own BOM
-decides every Spring Boot version, the driver's included. The generated sources
-are compiled by the same `compileSourceRoots` list as before, and
+Spring Boot's data source and transaction support. Two bills of materials are
+imported, Spring Boot's first and sqlcj's after it, so each decides the versions
+of its own artifacts: Spring Boot's every Spring Boot version, the driver's
+included, and sqlcj's every sqlcj version, from the same `sqlcj.version`
+property the plugin takes. The plugin declares the same single `generate`
+execution as before and registers the generated directory itself, and
 `spring-boot-maven-plugin` runs the application.
 
 `src/main/resources/application.properties`:
@@ -804,19 +866,17 @@ public class App {
 }
 ```
 
-Generate and run, from the project root:
+Run it, from the project root:
 
 ```bash
-mvn clean
-java -jar tools/sqlcj-cli-0.1.0-SNAPSHOT.jar generate
 mvn spring-boot:run
 ```
 
-`sqlcj generate` reads the copied `sqlcj.yaml`, so it writes the same
-`AuthorRepository` into `com.example.app.db.repositories` and the same
-`AuthorsRow` into `com.example.app.db.rows` as before.
-`mvn spring-boot:run` compiles the project and runs the application, which
-prints these lines among Spring Boot's own log lines:
+That one command generates, compiles, and runs. The goal reads the copied
+`sqlcj.yaml`, so it writes the same `AuthorRepository` into
+`com.example.app.db.repositories` and the same `AuthorsRow` into
+`com.example.app.db.rows` as before, and the application prints these lines
+among Spring Boot's own log lines:
 
 ```text
 stored without a transaction: 1 Ada Lovelace
@@ -846,7 +906,201 @@ The run shows what the starter does, and what it does not ask for:
 generated package outside the application's packages, several databases, and
 Spring Framework or Spring Boot 3 without the starter.
 
-## 13. Clean up
+## 13. The Gradle build
+
+Gradle has no sqlcj plugin yet, so a Gradle build generates by running the
+packaged command line tool, which writes byte-identical output. This section
+builds the plain application of sections 1 to 11 a third time, with the same
+SQL and the same `App.java`, in a Gradle project beside the other two:
+
+```bash
+cd ..
+mkdir -p my-gradle-app/src/main/java/com/example/app
+cp -R my-app/sql my-gradle-app/
+cp my-app/src/main/java/com/example/app/App.java \
+  my-gradle-app/src/main/java/com/example/app/
+cd my-gradle-app
+```
+
+```text
+my-gradle-app/
+├── build.gradle.kts
+├── gradle.properties
+├── settings.gradle.kts
+├── sqlcj.yaml
+├── sql/
+│   ├── migrations/
+│   │   ├── V1__create_authors_and_books.sql
+│   │   └── V2__add_author_created_at_and_book_index.sql
+│   └── queries.sql
+└── src/main/java/com/example/app/App.java
+```
+
+`sqlcj.yaml` is the file of section 5 with Gradle's build directory as its
+output:
+
+```yaml
+version: "1"
+sql:
+  - name: Author
+    schema: sql/migrations
+    queries: sql/queries.sql
+java:
+  package: com.example.app.db
+  out: build/generated-sources/sqlcj
+```
+
+`settings.gradle.kts`:
+
+```kotlin
+rootProject.name = "my-gradle-app"
+```
+
+`gradle.properties`:
+
+```properties
+# The one sqlcj version of this project, taken by both the runtime dependency
+# and the command line tool through the bill of materials.
+sqlcjVersion=0.1.0-SNAPSHOT
+```
+
+`build.gradle.kts`:
+
+```kotlin
+plugins {
+    application
+}
+
+repositories {
+    exclusiveContent {
+        forRepository { mavenLocal() }
+        filter { includeGroup("org.sqlcj") }
+    }
+    mavenCentral()
+}
+
+val sqlcjVersion = providers.gradleProperty("sqlcjVersion").get()
+
+// The command line tool runs in a JVM of its own, so it is resolved through a
+// configuration of its own and never reaches the application's classpath.
+val sqlcj = configurations.create("sqlcj")
+
+dependencies {
+    implementation(platform("org.sqlcj:sqlcj-bom:$sqlcjVersion"))
+    implementation("org.sqlcj:sqlcj-runtime")
+    implementation("org.postgresql:postgresql:42.7.14")
+
+    sqlcj(platform("org.sqlcj:sqlcj-bom:$sqlcjVersion"))
+    sqlcj("org.sqlcj:sqlcj-cli")
+}
+
+/*
+ * Generation is one task that runs the command line tool over the
+ * configuration file beside this one. The configuration file and the SQL it
+ * names are the task's inputs, matched by their paths relative to the project,
+ * and the 'java.out' directory of that configuration file is its output, so
+ * Gradle regenerates when the SQL or the configuration changes and skips
+ * generation when neither has. Gradle cannot read 'java.out' from
+ * 'sqlcj.yaml', so the task repeats it; a value that disagrees with the
+ * configuration file leaves the generated sources out of the compilation.
+ */
+val generateSqlcj = tasks.register<JavaExec>("generateSqlcj") {
+    classpath = sqlcj
+    mainClass.set("org.sqlcj.Main")
+    args("generate", "--config", "sqlcj.yaml")
+
+    inputs.file("sqlcj.yaml")
+        .withPropertyName("sqlcjConfiguration")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir("sql")
+        .withPropertyName("sqlDirectory")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(layout.buildDirectory.dir("generated-sources/sqlcj"))
+}
+
+// The generated directory is a source directory of the main source set, named
+// by the task that produces it, so every compilation generates first and the
+// compiler needs no configuration of its own.
+sourceSets {
+    main {
+        java.srcDir(generateSqlcj)
+    }
+}
+
+tasks.compileJava {
+    options.release.set(17)
+    options.encoding = "UTF-8"
+}
+
+application {
+    mainClass.set("com.example.app.App")
+}
+```
+
+The `repositories` block takes `org.sqlcj` from the local Maven repository
+alone, because nothing is published yet and section 2 installed the artifacts
+there; `exclusiveContent` keeps every other dependency, the driver included,
+coming from Maven Central. After publication `mavenCentral()` on its own is
+enough, and the whole block becomes `repositories { mavenCentral() }`.
+
+The rest is the Maven project's three details in Gradle's terms. The bill of
+materials is imported as a platform, once for the application's own
+classpath and once for the `sqlcj` configuration the tool is resolved through,
+so `sqlcj-runtime` and `sqlcj-cli` are both the one version `gradle.properties`
+names. `generateSqlcj` runs that tool over `sqlcj.yaml` and declares the
+configuration file and the `sql` directory as its inputs, so Gradle regenerates
+when either changes and skips generation when neither has. The generated
+directory is a source directory of the main source set, named by the task that
+produces it, so every compilation generates first.
+
+Gradle cannot read `java.out` from `sqlcj.yaml`, so the task repeats it in its
+`outputs.dir`. The two values have to agree: an `outputs.dir` that names another
+directory leaves the generated sources out of the compilation.
+
+Empty the two tables the Spring Boot run filled, so that this application starts
+from the same state the plain one did:
+
+```bash
+docker exec -i sqlcj-quickstart psql -U quickstart -d quickstart \
+  -c 'TRUNCATE books, authors RESTART IDENTITY'
+```
+
+Then build and run:
+
+```bash
+gradle build
+gradle run
+```
+
+`gradle build` runs `generateSqlcj` and compiles its output with
+`src/main/java`, and `gradle run` prints exactly what `mvn exec:java` printed in
+section 10:
+
+```text
+created: 1 Ada Lovelace
+read: Ada Lovelace / First programmer
+updated rows: 1
+listed: 1 Ada Lovelace
+missing row: false
+missing row rejected: Query 'GetAuthor' in AuthorRepository returned no row; expected exactly one
+committed: Compiler pioneer
+rolled back: true
+searched: 1 Ada Lovelace
+count: 2
+page: 2 Grace Hopper
+created book rows: 1
+book: Ada Lovelace / null
+book: Grace Hopper / The Education of a Computer
+deleted rows: 1
+```
+
+A second `gradle build` that follows no SQL change generates nothing:
+
+```text
+> Task :generateSqlcj UP-TO-DATE
+```
+
+## 14. Clean up
 
 ```bash
 docker rm -f sqlcj-quickstart
@@ -857,9 +1111,9 @@ docker rm -f sqlcj-quickstart
 - [Cookbook](cookbook.md) — tested recipes for pagination, criteria search,
   upserts, batch writes, id lists, transactions, duplicate keys, and retried
   conflicts.
-- [Testing](testing.md) — testing the two projects above: integration tests
-  with Testcontainers and Flyway, in plain JUnit and in Spring Boot, unit tests
-  with Mockito and with a hand-written `QueryExecutor`, and coverage with
+- [Testing](testing.md) — testing the two Maven projects above: integration
+  tests with Testcontainers and Flyway, in plain JUnit and in Spring Boot, unit
+  tests with Mockito and with a hand-written `QueryExecutor`, and coverage with
   JaCoCo.
 - [Queries](queries.md) — annotations, supported SQL shapes, parameters, and
   the generated API.
