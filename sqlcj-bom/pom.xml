@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!--
+        This module declares no parent, so that none of the reactor's own
+        dependency management, such as JUnit, H2, Jackson, or JSqlParser,
+        reaches a project that imports this bill of materials. Its version is
+        therefore written out and kept equal to the reactor's.
+    -->
+    <groupId>org.sqlcj</groupId>
+    <artifactId>sqlcj-bom</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+
+    <name>sqlcj bom</name>
+    <description>Bill of materials that keeps every sqlcj artifact at one version</description>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-runtime</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-spring-boot-starter</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-cli</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-maven-plugin</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <build>
+        <plugins>
+            <!--
+                Maven resolves a goal prefix such as `spotless` from each
+                reactor module's own plugins, so this parentless module would
+                break the reactor's `mvn spotless:check` without a declaration
+                of its own. It is skipped, since the module holds no source,
+                and a project that imports this bill of materials takes only
+                its dependency management, never its build section.
+            -->
+            <plugin>
+                <groupId>com.diffplug.spotless</groupId>
+                <artifactId>spotless-maven-plugin</artifactId>
+                <version>3.10.2</version>
+                <configuration>
+                    <skip>true</skip>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>
