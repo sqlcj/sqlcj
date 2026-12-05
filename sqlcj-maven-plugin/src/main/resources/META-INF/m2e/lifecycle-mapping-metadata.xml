@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Tells Eclipse to run the generate goal during its own builds, so that an
+    imported workspace generates the sources instead of reporting a plugin
+    execution that is not covered by the lifecycle configuration.
+
+    Every run rewrites every generated file, so an incremental run would
+    trigger another build: generation runs when Eclipse configures the project
+    and on a full build, and not on an incremental one.
+-->
+<lifecycleMappingMetadata>
+    <pluginExecutions>
+        <pluginExecution>
+            <pluginExecutionFilter>
+                <goals>
+                    <goal>generate</goal>
+                </goals>
+            </pluginExecutionFilter>
+            <action>
+                <execute>
+                    <runOnConfiguration>true</runOnConfiguration>
+                    <runOnIncremental>false</runOnIncremental>
+                </execute>
+            </action>
+        </pluginExecution>
+    </pluginExecutions>
+</lifecycleMappingMetadata>

@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.sqlcj</groupId>
+        <artifactId>sqlcj</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>sqlcj-maven-plugin</artifactId>
+    <packaging>maven-plugin</packaging>
+
+    <name>sqlcj maven plugin</name>
+    <description>Maven plugin that generates Java sources from SQL queries during the build</description>
+
+    <properties>
+        <spotless.java.config>${project.basedir}/../config/eclipse-java-formatter.xml</spotless.java.config>
+        <!--
+            The oldest Maven the plugin supports, which is this repository's
+            own Maven. The plugin is compiled against this version's API and
+            declares it as its required Maven version.
+        -->
+        <maven.api.version>3.8.7</maven.api.version>
+        <maven-plugin-tools.version>3.16.0</maven-plugin-tools.version>
+    </properties>
+
+    <dependencies>
+        <!--
+            The goal runs the command line tool's own configuration loader and
+            compiler inside Maven's JVM, so the output and the diagnostics are
+            the CLI's. The CLI's dependencies are kept, because the reactor's
+            build resolves the CLI to its classes rather than to its shaded
+            JAR.
+        -->
+        <dependency>
+            <groupId>org.sqlcj</groupId>
+            <artifactId>sqlcj-cli</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.maven</groupId>
+            <artifactId>maven-plugin-api</artifactId>
+            <version>${maven.api.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <!--
+            MavenProject, which the goal registers the generated source root
+            with, is part of Maven's core rather than of the plugin API.
+        -->
+        <dependency>
+            <groupId>org.apache.maven</groupId>
+            <artifactId>maven-core</artifactId>
+            <version>${maven.api.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.maven.plugin-tools</groupId>
+            <artifactId>maven-plugin-annotations</artifactId>
+            <version>${maven-plugin-tools.version}</version>
+            <scope>provided</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-plugin-plugin</artifactId>
+                <version>${maven-plugin-tools.version}</version>
+                <configuration>
+                    <requiredMavenVersion>${maven.api.version}</requiredMavenVersion>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>
