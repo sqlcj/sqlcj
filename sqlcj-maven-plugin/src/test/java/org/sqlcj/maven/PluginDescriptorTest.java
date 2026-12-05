@@ -14,8 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 /**
  * Reads the plugin descriptor the build generates and checks the contract a
  * Maven project relies on: the goal, its default phase, its thread safety, the
- * dependencies it resolves, its user-settable properties, and the oldest Maven
- * it supports.
+ * dependencies it resolves, its user-settable properties, the version it reads
+ * from the descriptor itself, and the oldest Maven it supports.
  */
 class PluginDescriptorTest {
 
@@ -42,6 +42,28 @@ class PluginDescriptorTest {
         assertEquals("${sqlcj.skip}", text(descriptor, MOJO + "/configuration/skip"));
         assertEquals("java.io.File", text(descriptor, MOJO + "/parameters/parameter[name='configFile']/type"));
         assertEquals("boolean", text(descriptor, MOJO + "/parameters/parameter[name='skip']/type"));
+    }
+
+    /**
+     * The goal takes its own version from the descriptor Maven checks against
+     * the plugin artifact, and a project cannot set it.
+     */
+    @Test
+    void shouldTakeItsOwnVersionFromTheDescriptor() throws Exception {
+        Document descriptor = descriptor();
+
+        assertEquals(
+            "${plugin.version}",
+            text(descriptor, MOJO + "/configuration/pluginVersion/@default-value")
+        );
+        assertEquals(
+            "java.lang.String",
+            text(descriptor, MOJO + "/parameters/parameter[name='pluginVersion']/type")
+        );
+        assertEquals(
+            "false",
+            text(descriptor, MOJO + "/parameters/parameter[name='pluginVersion']/editable")
+        );
     }
 
     @Test
