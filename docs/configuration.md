@@ -36,6 +36,18 @@ exits with status `1`; there is no fallback to `sqlcj.yaml` or `sqlcj.yml`.
 There is no short alias, no environment variable, no further accepted file name,
 spelling, or letter case, and no configuration discovery in parent directories.
 
+The `generate` goal of `org.sqlcj:sqlcj-maven-plugin` finds its file by the same
+rule, in the project's base directory, the directory of its `pom.xml`, wherever
+`mvn` itself is run from. What `--config` is to the command, the goal's
+`configFile` parameter is to the goal, on the Maven command line as
+`-Dsqlcj.config`: it reads exactly the file it names, with neither discovery
+nor the conflict check, and a relative value is resolved against that base
+directory, while relative paths inside the file keep resolving against the
+file's own directory. The conflict diagnostic therefore names each caller's
+own override: the goal's ends `remove one or set configFile (-Dsqlcj.config)`
+where the command's ends `remove one or pass --config`. The quickstart's Gradle
+build runs the command line tool, so it passes `--config` itself.
+
 ## Version and Help
 
 Besides `generate`, the command line tool answers which version it is and how
