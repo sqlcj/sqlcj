@@ -23,6 +23,12 @@ import java.util.concurrent.Callable;
 )
 public class GenerateCommand implements Callable<Integer> {
 
+    /**
+     * How a user of the command line tool names a configuration file
+     * explicitly, which completes the advice of the conflict diagnostic.
+     */
+    private static final String CONFIG_FILE_OVERRIDE = "pass --config";
+
     private final ConfigLoader configLoader = new YamlConfigLoader();
 
     @Spec
@@ -45,7 +51,7 @@ public class GenerateCommand implements Callable<Integer> {
     public Integer call() {
         try {
             Path file = configFile == null
-                ? ConfigFileLocator.locate(Path.of("").toAbsolutePath())
+                ? ConfigFileLocator.locate(Path.of("").toAbsolutePath(), CONFIG_FILE_OVERRIDE)
                 : configFile;
 
             Config config = configLoader.load(file);

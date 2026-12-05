@@ -23,10 +23,14 @@ public final class ConfigFileLocator {
     /**
      * The configuration file to load from {@code directory}.
      *
+     * @param override how the caller's own user names a configuration file
+     *     explicitly, such as {@code pass --config}, which completes the
+     *     advice of the conflict diagnostic, so that the advice can be
+     *     followed where the caller runs
      * @throws ConfigurationException if the directory holds both supported
      *     names or neither of them
      */
-    public static Path locate(Path directory) {
+    public static Path locate(Path directory, String override) {
         Path base = directory.toAbsolutePath().normalize();
 
         Path yaml = base.resolve(YAML_NAME);
@@ -37,8 +41,8 @@ public final class ConfigFileLocator {
 
         if (hasYaml && hasYml) {
             throw new ConfigurationException(
-                "Conflicting configuration files: %s and %s: remove one or pass --config"
-                    .formatted(yaml, yml)
+                "Conflicting configuration files: %s and %s: remove one or %s"
+                    .formatted(yaml, yml, override)
             );
         }
 
