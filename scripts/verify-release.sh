@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Verifies that clean external Maven projects can consume staged sqlcj
-# artifacts.
+# Verifies that clean external Maven and Gradle projects can consume staged
+# sqlcj artifacts.
 #
 # The script stages the reactor into an isolated local Maven repository, runs
 # the packaged CLI from that repository, and then copies examples/maven-postgresql
@@ -78,8 +78,38 @@
 # '@Transactional' write across both repositories, and a '@Transactional'
 # rollback that undoes both of them.
 #
-# Requirements: JDK 17 or later, Maven, curl, sha512sum, psql, and a reachable
-# PostgreSQL server.
+# The third external project, examples/gradle-postgresql, consumes the staged
+# command line tool from a Kotlin-DSL Gradle build instead of a plugin: one
+# 'JavaExec' task runs the tool over the sample's 'sqlcj.yaml', declares that
+# file and the SQL directory as its inputs and the configured 'java.out' as its
+# output, and is a generated source directory of the main source set. The
+# sample carries the plain sample's SQL and application, so its generated
+# sources are compared with the command line tool's reference output byte for
+# byte and its run prints the same success line. It is verified on each
+# supported Gradle, 8.14.8 and 9.9.3, each time from a fresh copy outside the
+# repository: 'build' generates and compiles, 'run' executes the application
+# against PostgreSQL, and a second 'build' must report the generation task up
+# to date. Every Gradle build runs with deprecation warnings as failures, so
+# the recipe is shown to use no deprecated feature on either version. The
+# sample declares Maven Central alone, as a user does after publication, and an
+# init script adds the staged repository as the exclusive source of
+# 'org.sqlcj', in a Gradle user home of its own, so no sqlcj artifact can come
+# from anywhere else. Each distribution is downloaded from services.gradle.org
+# and verified against the SHA-256 digest embedded below, read from the
+# published '.sha256' file beside the archive, for the same reason as Maven's.
+#
+# Two handled failures are verified through the recipe, each in a sample copy
+# the command line tool failed in, so that Gradle's lines can be compared with
+# the tool's own: a query the compiler rejects and an unsupported configuration
+# 'version'. Each must fail the build with the tool's diagnostics unchanged and
+# leave neither a stack trace nor a generated source; Gradle creates the
+# declared output directory itself, so only a file left behind is a failure. A
+# missing configuration file or SQL directory is reported by Gradle's own
+# validation of the declared inputs, before the tool runs, and is not checked
+# here.
+#
+# Requirements: JDK 17 or later, Maven, curl, sha512sum, sha256sum, unzip,
+# psql, and a reachable PostgreSQL server.
 #
 # Connection settings, defaulting to the values used by docs/quickstart.md:
 #
@@ -100,10 +130,16 @@ workspace=$(mktemp -d "${TMPDIR:-/tmp}/sqlcj-verify-release.XXXXXXXXXX")
 local_repo="${workspace}/repository"
 sample_dir="${workspace}/sample"
 maven_distributions="${workspace}/maven"
+gradle_distributions="${workspace}/gradle"
+gradle_init_script="${workspace}/sqlcj-staged-repository.init.gradle"
 
 # Every Maven the plugin supports besides the system Maven, oldest first. The
 # oldest is the plugin's declared required version.
 pinned_maven_versions="3.8.7 3.9.16 3.10.2"
+
+# Every Gradle the recipe supports, oldest first: the newest 8.x and the
+# current 9.x.
+pinned_gradle_versions="8.14.8 9.9.3"
 
 trap 'rm -rf "${workspace}"' EXIT
 
@@ -157,6 +193,26 @@ scratch_mvn() {
         "$@")
 }
 
+# Runs the Gradle under verification over one copy of the Gradle sample,
+# resolving every 'org.sqlcj' artifact from the staged repository alone, in a
+# Gradle user home of the workspace, and failing on any deprecated Gradle
+# feature.
+sample_gradle() {
+    local project_directory=$1
+    shift
+
+    "${gradle_distributions}/gradle-${gradle_version}/bin/gradle" \
+        --no-daemon \
+        --console=plain \
+        --warning-mode=fail \
+        --gradle-user-home "${workspace}/gradle-home" \
+        --init-script "${gradle_init_script}" \
+        "-Dmaven.repo.local=${local_repo}" \
+        "-PsqlcjVersion=${version}" \
+        --project-dir "${project_directory}" \
+        "$@"
+}
+
 # The SHA-512 digest published beside one pinned Maven archive, read from its
 # '.sha512' file on 2026-12-05. Embedding the digests keeps a download from
 # being verified by the host that served it.
@@ -205,12 +261,119 @@ install_maven() {
         || fail "the extracted Maven ${maven_version} has no launcher"
 }
 
+# The SHA-256 digest published beside one pinned Gradle distribution, read from
+# its '.sha256' file on 2026-12-05, embedded for the same reason as Maven's.
+gradle_sha256() {
+    case $1 in
+        8.14.8)
+            printf '%s' \
+                '94da89692fc3ca6d2d0ce6bb48548762ea0f1897ba444286f5c7f3759c7af651'
+            ;;
+        9.9.3)
+            printf '%s' \
+                '4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b'
+            ;;
+        *)
+            fail "no SHA-256 digest is embedded for Gradle $1"
+            ;;
+    esac
+}
+
+# Downloads, verifies, and extracts one pinned Gradle distribution into the
+# workspace, and checks that its launcher is the version it was downloaded for.
+install_gradle() {
+    local gradle_distribution_version=$1
+    local archive="${gradle_distributions}/gradle-${gradle_distribution_version}-bin.zip"
+    local expected_digest
+    local actual_digest
+    local gradle_banner
+
+    curl --fail --location --silent --show-error \
+        --output "${archive}" \
+        "https://services.gradle.org/distributions/gradle-${gradle_distribution_version}-bin.zip" \
+        || fail "could not download Gradle ${gradle_distribution_version}"
+
+    expected_digest=$(gradle_sha256 "${gradle_distribution_version}")
+    actual_digest=$(sha256sum "${archive}" | cut -d ' ' -f 1)
+
+    [ "${actual_digest}" = "${expected_digest}" ] \
+        || fail "the downloaded Gradle ${gradle_distribution_version} archive has SHA-256 ${actual_digest} instead of ${expected_digest}"
+
+    unzip -q "${archive}" -d "${gradle_distributions}"
+
+    [ -x "${gradle_distributions}/gradle-${gradle_distribution_version}/bin/gradle" ] \
+        || fail "the extracted Gradle ${gradle_distribution_version} has no launcher"
+
+    gradle_banner=$(
+        "${gradle_distributions}/gradle-${gradle_distribution_version}/bin/gradle" \
+            --quiet --version | grep '^Gradle '
+    )
+
+    printf '%s\n' "${gradle_banner}"
+
+    [ "${gradle_banner}" = "Gradle ${gradle_distribution_version}" ] \
+        || fail "the pinned launcher reports '${gradle_banner}' instead of Gradle ${gradle_distribution_version}"
+}
+
 # Fails where a Maven run printed a stack trace. Maven's own '[Help 1]' link
 # names the mojo exception class, so only frames and causes can be matched,
 # unlike in the command line tool's own output.
 check_no_stack_trace() {
     if printf '%s\n' "$1" | grep -qE '^[[:space:]]+at .*\(|Caused by:'; then
         fail "$2 printed a stack trace: $1"
+    fi
+}
+
+# Verifies one handled failure of the Gradle recipe over a sample copy the
+# command line tool is run in first, so that the build must fail with the tool's
+# own diagnostics, each of them a whole line of the build output.
+check_gradle_failure() {
+    local failure_sample_dir=$1
+    local description=$2
+    local cli_output
+    local cli_status
+    local diagnostics
+    local build_output
+    local build_status
+    local leftover
+
+    set +e
+    cli_output=$(cd "${failure_sample_dir}" && java -jar "${cli_jar}" generate 2>&1)
+    cli_status=$?
+    set -e
+
+    [ "${cli_status}" -eq 1 ] \
+        || fail "${description} exited with ${cli_status} instead of 1: ${cli_output}"
+
+    diagnostics=$(printf '%s\n' "${cli_output}" | grep '^sqlcj: ')
+
+    [ -n "${diagnostics}" ] \
+        || fail "${description} printed no 'sqlcj: ' diagnostic: ${cli_output}"
+
+    printf '%s\n' "${diagnostics}"
+
+    set +e
+    build_output=$(sample_gradle "${failure_sample_dir}" build 2>&1)
+    build_status=$?
+    set -e
+
+    [ "${build_status}" -ne 0 ] \
+        || fail "${description} did not fail the build on Gradle ${gradle_version}: ${build_output}"
+
+    while IFS= read -r diagnostic; do
+        printf '%s\n' "${build_output}" | grep -qxF "${diagnostic}" \
+            || fail "Gradle ${gradle_version} did not report '${diagnostic}': ${build_output}"
+    done <<< "${diagnostics}"
+
+    check_no_stack_trace "${build_output}" "${description} on Gradle ${gradle_version}"
+
+    # Gradle creates the output directory the task declares before running it,
+    # so only a generated file left behind is a failure.
+    if [ -d "${failure_sample_dir}/build/generated-sources" ]; then
+        leftover=$(find "${failure_sample_dir}/build/generated-sources" -type f | sort)
+
+        [ -z "${leftover}" ] \
+            || fail "${description} left ${leftover} behind"
     fi
 }
 
@@ -233,8 +396,11 @@ reset_sample_schema() {
 }
 
 command -v psql >/dev/null 2>&1 || fail "psql is required to apply the sample migrations"
-command -v curl >/dev/null 2>&1 || fail "curl is required to download the pinned Maven distributions"
+command -v curl >/dev/null 2>&1 \
+    || fail "curl is required to download the pinned Maven and Gradle distributions"
 command -v sha512sum >/dev/null 2>&1 || fail "sha512sum is required to verify the pinned Maven distributions"
+command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is required to verify the pinned Gradle distributions"
+command -v unzip >/dev/null 2>&1 || fail "unzip is required to extract the pinned Gradle distributions"
 
 log "Staging the reactor into ${local_repo}"
 
@@ -281,6 +447,30 @@ mkdir -p "${maven_distributions}"
 for maven_version in ${pinned_maven_versions}; do
     install_maven "${maven_version}"
 done
+
+log "Downloading the pinned Gradle distributions"
+
+mkdir -p "${gradle_distributions}"
+
+for gradle_version in ${pinned_gradle_versions}; do
+    install_gradle "${gradle_version}"
+done
+
+log "Pinning the staged repository for the Gradle builds"
+
+# The Gradle sample declares Maven Central alone, so the staged repository is
+# added here, as the only source of 'org.sqlcj'. 'mavenLocal()' reads the
+# '-Dmaven.repo.local' every Gradle build below passes.
+cat > "${gradle_init_script}" <<'INIT'
+allprojects {
+    repositories {
+        exclusiveContent {
+            forRepository { mavenLocal() }
+            filter { includeGroup 'org.sqlcj' }
+        }
+    }
+}
+INIT
 
 log "Verifying the staged runtime's dependencies"
 
@@ -902,6 +1092,84 @@ for spring_boot_version in 4.0.9 4.1.2; do
 
     grep -q 'sqlcj spring boot sample verification passed' "${spring_sample_output}" \
         || fail "the Spring Boot sample did not report a successful run"
+done
+
+for gradle_version in ${pinned_gradle_versions}; do
+    log "Copying the external Gradle sample for Gradle ${gradle_version}"
+
+    gradle_sample_dir="${workspace}/gradle-sample-${gradle_version}"
+
+    cp -R "${repo_root}/examples/gradle-postgresql" "${gradle_sample_dir}"
+
+    log "Applying the sample migrations to ${jdbc_url}"
+
+    reset_sample_schema "${gradle_sample_dir}"
+
+    log "Building the Gradle sample on Gradle ${gradle_version}"
+
+    sample_gradle "${gradle_sample_dir}" build
+
+    gradle_generated_root="${gradle_sample_dir}/build/generated-sources/sqlcj"
+
+    diff -r "${first_generation}" "${gradle_generated_root}" \
+        || fail "Gradle ${gradle_version} did not generate the command line tool's output byte for byte"
+
+    log "Running the Gradle sample built on Gradle ${gradle_version} against PostgreSQL"
+
+    gradle_sample_output="${workspace}/gradle-sample-output-${gradle_version}.txt"
+
+    sample_gradle "${gradle_sample_dir}" run | tee "${gradle_sample_output}"
+
+    grep -q 'sqlcj sample verification passed' "${gradle_sample_output}" \
+        || fail "the sample built on Gradle ${gradle_version} did not report a successful run"
+
+    log "Rebuilding the Gradle sample on Gradle ${gradle_version}"
+
+    gradle_rebuild_output="${workspace}/gradle-sample-rebuild-${gradle_version}.txt"
+
+    sample_gradle "${gradle_sample_dir}" build | tee "${gradle_rebuild_output}"
+
+    grep -qxF '> Task :generateSqlcj UP-TO-DATE' "${gradle_rebuild_output}" \
+        || fail "rebuilding on Gradle ${gradle_version} did not report the generation task up to \
+date: $(cat "${gradle_rebuild_output}")"
+
+    log "Verifying the handled query failure of the Gradle recipe on Gradle ${gradle_version}"
+
+    gradle_query_failure_dir="${workspace}/gradle-query-failure-${gradle_version}"
+
+    cp -R "${repo_root}/examples/gradle-postgresql" "${gradle_query_failure_dir}"
+
+    # The query the plugin checks are run with, so that both build integrations
+    # are shown to report one rejected query the same way.
+    cat >> "${gradle_query_failure_dir}/sql/queries.sql" <<'SQL'
+
+-- name: BrokenAuthor :one
+SELECT *
+FROM authors
+WHERE id = $2;
+SQL
+
+    check_gradle_failure "${gradle_query_failure_dir}" "a rejected query"
+
+    log "Verifying the handled configuration failure of the Gradle recipe on Gradle ${gradle_version}"
+
+    gradle_config_failure_dir="${workspace}/gradle-configuration-failure-${gradle_version}"
+
+    cp -R "${repo_root}/examples/gradle-postgresql" "${gradle_config_failure_dir}"
+
+    # The one configuration value the loader rejects without touching the SQL,
+    # so that the recipe's diagnostic comes from the configuration file alone.
+    sed 's/^version: "1"$/version: "2"/' "${gradle_config_failure_dir}/sqlcj.yaml" \
+        > "${workspace}/gradle-configuration-failure-${gradle_version}.yaml"
+
+    mv "${workspace}/gradle-configuration-failure-${gradle_version}.yaml" \
+        "${gradle_config_failure_dir}/sqlcj.yaml"
+
+    grep -q '^version: "2"$' "${gradle_config_failure_dir}/sqlcj.yaml" \
+        || fail "the configuration failure copy still declares a supported version: \
+$(cat "${gradle_config_failure_dir}/sqlcj.yaml")"
+
+    check_gradle_failure "${gradle_config_failure_dir}" "an unsupported configuration version"
 done
 
 log "Release verification passed for version ${version}"
