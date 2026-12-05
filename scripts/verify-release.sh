@@ -23,8 +23,8 @@
 # 'com.example.app.other' into the same scratch output directory, and its files
 # must survive both runs. The final generation uses the sample's own
 # 'sqlcj.yaml' from the sample directory and must restore the first generated
-# output byte for byte before the sample is compiled and run. The sample's
-# migrations declare an
+# output byte for byte, which is also the reference every later build of the
+# sample is compared with. The sample's migrations declare an
 # enum type and add an enum, an array, and a 'JSONB' column to 'books' and an
 # 'updated_at' column to 'authors', so the generated package holds the shared
 # 'AuthorsRow' and 'BooksRow' records in its 'rows' subpackage, the
@@ -40,20 +40,46 @@
 # and one JSpecify JAR, the annotation-only artifact whose annotations the
 # generated sources name.
 #
+# Each sample then builds through the staged sqlcj Maven plugin, which it
+# declares, together with its sqlcj dependencies and the staged bill of
+# materials it imports, from its one 'sqlcj.version' property. Every build
+# starts from a fresh copy with no 'target' directory, so 'package' generates
+# and compiles in one run, and the plugin's generated sources must equal the
+# command line tool's reference output byte for byte. The plain sample is built
+# and run this way on the system Maven and on each supported Maven, 3.8.7,
+# 3.9.16, and 3.10.2, so that the supported range is verified on any machine,
+# including a continuous integration runner whose own Maven is one of them.
+# Each pinned distribution is downloaded from the Apache archive into the
+# workspace and verified against the SHA-512 digest embedded below, read from
+# the published '.sha512' file beside the archive; a digest fetched at run time
+# from the host that serves the archive would prove nothing that host could not
+# forge.
+#
+# Three handled failures are verified through the plugin, each in the directory
+# the command line tool failed in or a copy of it, so that the plugin's lines
+# can be compared with the tool's own: a missing configuration file, a query
+# the compiler rejects, and a project whose resolved runtime is another sqlcj
+# version, installed from the staged runtime JAR under that version. Each must
+# fail the build with the tool's diagnostics, each prefixed '[ERROR] ', and
+# leave neither a stack trace nor a generated source. Maven's own '[Help 1]'
+# link names the mojo exception class, so a stack trace is recognized by its
+# frames and its causes rather than by an exception name.
+#
 # The second external project, examples/spring-boot-postgresql, consumes the
 # staged Spring Boot starter. It is verified once per supported Spring Boot
-# version, each time from a fresh copy outside the repository: the staged CLI
-# generates its two marked repositories, the resolved classpath is checked to
-# hold the staged starter and runtime and that version's 'spring-boot' jar but
-# neither the source tree nor the command line tool, the schema is reset, and
-# 'spring-boot:run' runs the application in a forked JVM, whose goal fails on a
-# non-zero exit. The application configures nothing of sqlcj's: the starter
-# registers both generated repositories as beans, so the run proves a write
-# outside a transaction, a committed '@Transactional' write across both
-# repositories, and a '@Transactional' rollback that undoes both of them.
+# version, each time from a fresh copy outside the repository: 'package'
+# generates its two marked repositories and compiles them, the resolved
+# classpath is checked to hold the staged starter and runtime and that
+# version's 'spring-boot' jar but neither the source tree nor the command line
+# tool, the schema is reset, and 'spring-boot:run' runs the application in a
+# forked JVM, whose goal fails on a non-zero exit. The application configures
+# nothing of sqlcj's: the starter registers both generated repositories as
+# beans, so the run proves a write outside a transaction, a committed
+# '@Transactional' write across both repositories, and a '@Transactional'
+# rollback that undoes both of them.
 #
-# Requirements: JDK 17 or later, Maven, psql, and a reachable PostgreSQL
-# server.
+# Requirements: JDK 17 or later, Maven, curl, sha512sum, psql, and a reachable
+# PostgreSQL server.
 #
 # Connection settings, defaulting to the values used by docs/quickstart.md:
 #
@@ -73,6 +99,11 @@ db_password=${SQLCJ_SAMPLE_DB_PASSWORD:-quickstart}
 workspace=$(mktemp -d "${TMPDIR:-/tmp}/sqlcj-verify-release.XXXXXXXXXX")
 local_repo="${workspace}/repository"
 sample_dir="${workspace}/sample"
+maven_distributions="${workspace}/maven"
+
+# Every Maven the plugin supports besides the system Maven, oldest first. The
+# oldest is the plugin's declared required version.
+pinned_maven_versions="3.8.7 3.9.16 3.10.2"
 
 trap 'rm -rf "${workspace}"' EXIT
 
@@ -93,6 +124,16 @@ sample_mvn() {
         "$@"
 }
 
+# Runs the Maven under verification over the plain sample copy of that Maven,
+# pinning the staged sqlcj artifacts.
+plugin_sample_mvn() {
+    "${mvn_command}" --batch-mode --no-transfer-progress \
+        -f "${plugin_sample_dir}/pom.xml" \
+        -Dmaven.repo.local="${local_repo}" \
+        -Dsqlcj.version="${version}" \
+        "$@"
+}
+
 # Runs Maven over the Spring Boot sample copy of the version under
 # verification, pinning both the staged sqlcj artifacts and that Spring Boot
 # version.
@@ -105,7 +146,95 @@ spring_sample_mvn() {
         "$@"
 }
 
+# Runs Maven in a scratch project directory, so that the plugin resolves a
+# configuration file exactly where the command line tool resolved one.
+scratch_mvn() {
+    local scratch_directory=$1
+    shift
+
+    (cd "${scratch_directory}" && mvn --batch-mode --no-transfer-progress \
+        -Dmaven.repo.local="${local_repo}" \
+        "$@")
+}
+
+# The SHA-512 digest published beside one pinned Maven archive, read from its
+# '.sha512' file on 2026-12-05. Embedding the digests keeps a download from
+# being verified by the host that served it.
+maven_sha512() {
+    case $1 in
+        3.8.7)
+            printf '%s' \
+                '21c2be0a180a326353e8f6d12289f74bc7cd53080305f05358936f3a1b6dd4d91203f4cc799e81761cf5c53c5bbe9dcc13bdb27ec8f57ecf21b2f9ceec3c8d27'
+            ;;
+        3.9.16)
+            printf '%s' \
+                '831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6'
+            ;;
+        3.10.2)
+            printf '%s' \
+                '57d2db6b37e7582119137ade544557bba741b29e62109ef81539a2bdfd6d0e641fdd5d8edb014af1816d0510deac6fac8f347433b3a1aa36316ba85aa77b8119'
+            ;;
+        *)
+            fail "no SHA-512 digest is embedded for Maven $1"
+            ;;
+    esac
+}
+
+# Downloads, verifies, and extracts one pinned Maven distribution into the
+# workspace.
+install_maven() {
+    local maven_version=$1
+    local archive="${maven_distributions}/apache-maven-${maven_version}-bin.tar.gz"
+    local expected_digest
+    local actual_digest
+
+    curl --fail --location --silent --show-error \
+        --output "${archive}" \
+        "https://archive.apache.org/dist/maven/maven-3/${maven_version}/binaries/apache-maven-${maven_version}-bin.tar.gz" \
+        || fail "could not download Maven ${maven_version}"
+
+    expected_digest=$(maven_sha512 "${maven_version}")
+    actual_digest=$(sha512sum "${archive}" | cut -d ' ' -f 1)
+
+    [ "${actual_digest}" = "${expected_digest}" ] \
+        || fail "the downloaded Maven ${maven_version} archive has SHA-512 ${actual_digest} instead of ${expected_digest}"
+
+    tar --extract --gzip --file "${archive}" --directory "${maven_distributions}"
+
+    [ -x "${maven_distributions}/apache-maven-${maven_version}/bin/mvn" ] \
+        || fail "the extracted Maven ${maven_version} has no launcher"
+}
+
+# Fails where a Maven run printed a stack trace. Maven's own '[Help 1]' link
+# names the mojo exception class, so only frames and causes can be matched,
+# unlike in the command line tool's own output.
+check_no_stack_trace() {
+    if printf '%s\n' "$1" | grep -qE '^[[:space:]]+at .*\(|Caused by:'; then
+        fail "$2 printed a stack trace: $1"
+    fi
+}
+
+# Applies the plain sample's migrations to a freshly dropped schema, since the
+# sample expects empty tables on every run.
+#
+# psql accepts the JDBC URL as a connection URI once the 'jdbc:' prefix is
+# removed, so the sample and the migration reset share one setting.
+reset_sample_schema() {
+    PGPASSWORD="${db_password}" psql \
+        --set=ON_ERROR_STOP=1 \
+        --quiet \
+        --username "${db_user}" \
+        --command 'DROP TABLE IF EXISTS books, authors; DROP TYPE IF EXISTS book_format;' \
+        --file "$1/sql/migrations/V1__create_authors_and_books.sql" \
+        --file "$1/sql/migrations/V2__add_author_created_at_and_book_index.sql" \
+        --file "$1/sql/migrations/V3__add_book_format_tags_and_details.sql" \
+        --file "$1/sql/migrations/V4__add_author_updated_at.sql" \
+        "${jdbc_url#jdbc:}"
+}
+
 command -v psql >/dev/null 2>&1 || fail "psql is required to apply the sample migrations"
+command -v curl >/dev/null 2>&1 || fail "curl is required to download the pinned Maven distributions"
+command -v sha512sum >/dev/null 2>&1 || fail "sha512sum is required to verify the pinned Maven distributions"
 
 log "Staging the reactor into ${local_repo}"
 
@@ -131,15 +260,27 @@ log "Verifying the staged artifacts for version ${version}"
 cli_jar="${local_repo}/org/sqlcj/sqlcj-cli/${version}/sqlcj-cli-${version}.jar"
 runtime_jar="${local_repo}/org/sqlcj/sqlcj-runtime/${version}/sqlcj-runtime-${version}.jar"
 starter_jar="${local_repo}/org/sqlcj/sqlcj-spring-boot-starter/${version}/sqlcj-spring-boot-starter-${version}.jar"
+plugin_jar="${local_repo}/org/sqlcj/sqlcj-maven-plugin/${version}/sqlcj-maven-plugin-${version}.jar"
+bom_pom="${local_repo}/org/sqlcj/sqlcj-bom/${version}/sqlcj-bom-${version}.pom"
 
 [ -f "${cli_jar}" ] || fail "the staged CLI is missing: ${cli_jar}"
 [ -f "${runtime_jar}" ] || fail "the staged runtime is missing: ${runtime_jar}"
 [ -f "${starter_jar}" ] || fail "the staged Spring Boot starter is missing: ${starter_jar}"
+[ -f "${plugin_jar}" ] || fail "the staged Maven plugin is missing: ${plugin_jar}"
+[ -f "${bom_pom}" ] || fail "the staged bill of materials is missing: ${bom_pom}"
 
 reported_version=$(java -jar "${cli_jar}" version | tr -d '[:space:]')
 
 [ "${reported_version}" = "${version}" ] \
     || fail "the packaged CLI reports '${reported_version}' instead of '${version}'"
+
+log "Downloading the pinned Maven distributions"
+
+mkdir -p "${maven_distributions}"
+
+for maven_version in ${pinned_maven_versions}; do
+    install_maven "${maven_version}"
+done
 
 log "Verifying the staged runtime's dependencies"
 
@@ -211,6 +352,68 @@ printf '%s\n' "${failure_output}" | grep -q '^sqlcj: ' \
 if printf '%s\n' "${failure_output}" | grep -qE 'Exception|^[[:space:]]+at .*\('; then
     fail "the handled failure printed a stack trace: ${failure_output}"
 fi
+
+failure_diagnostic=$(printf '%s\n' "${failure_output}" | grep '^sqlcj: ')
+
+log "Verifying the handled configuration failure of the plugin"
+
+# A project in the directory the command line tool just failed in, so that the
+# plugin must report the tool's own diagnostic. The runtime-version check comes
+# before the configuration file, so the project declares the staged runtime.
+cat > "${failure_dir}/pom.xml" <<POM
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.example</groupId>
+    <artifactId>sqlcj-configuration-failure</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.sqlcj</groupId>
+            <artifactId>sqlcj-runtime</artifactId>
+            <version>${version}</version>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-maven-plugin</artifactId>
+                <version>${version}</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>generate</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>
+POM
+
+set +e
+plugin_failure_output=$(scratch_mvn "${failure_dir}" generate-sources 2>&1)
+plugin_failure_status=$?
+set -e
+
+[ "${plugin_failure_status}" -ne 0 ] \
+    || fail "a missing configuration file did not fail the build: ${plugin_failure_output}"
+
+printf '%s\n' "${plugin_failure_output}" | grep -qF "[ERROR] ${failure_diagnostic}" \
+    || fail "the plugin did not report '${failure_diagnostic}': ${plugin_failure_output}"
+
+printf '%s\n' "${plugin_failure_output}" \
+    | grep -qF 'sqlcj generation failed; see the diagnostics above' \
+    || fail "the plugin did not fail with its own message: ${plugin_failure_output}"
+
+check_no_stack_trace "${plugin_failure_output}" "the missing configuration file"
 
 log "Copying the external sample to ${sample_dir}"
 
@@ -431,37 +634,187 @@ fi
 
 tr ':' '\n' < "${classpath_file}"
 
-log "Applying the sample migrations to ${jdbc_url}"
-
-# psql accepts the JDBC URL as a connection URI once the 'jdbc:' prefix is
-# removed, so the sample and the migration reset share one setting.
-PGPASSWORD="${db_password}" psql \
-    --set=ON_ERROR_STOP=1 \
-    --quiet \
-    --username "${db_user}" \
-    --command 'DROP TABLE IF EXISTS books, authors; DROP TYPE IF EXISTS book_format;' \
-    --file "${sample_dir}/sql/migrations/V1__create_authors_and_books.sql" \
-    --file "${sample_dir}/sql/migrations/V2__add_author_created_at_and_book_index.sql" \
-    --file "${sample_dir}/sql/migrations/V3__add_book_format_tags_and_details.sql" \
-    --file "${sample_dir}/sql/migrations/V4__add_author_updated_at.sql" \
-    "${jdbc_url#jdbc:}"
-
-log "Compiling the sample against the staged runtime"
-
-sample_mvn compile
-
-log "Running the sample against PostgreSQL"
-
-sample_output="${workspace}/sample-output.txt"
-
 export SQLCJ_SAMPLE_JDBC_URL="${jdbc_url}"
 export SQLCJ_SAMPLE_DB_USER="${db_user}"
 export SQLCJ_SAMPLE_DB_PASSWORD="${db_password}"
 
-sample_mvn exec:java | tee "${sample_output}"
+for maven_label in system ${pinned_maven_versions}; do
+    if [ "${maven_label}" = "system" ]; then
+        mvn_command=mvn
+    else
+        mvn_command="${maven_distributions}/apache-maven-${maven_label}/bin/mvn"
 
-grep -q 'sqlcj sample verification passed' "${sample_output}" \
-    || fail "the sample did not report a successful run"
+        maven_banner=$("${mvn_command}" --batch-mode --version | head -n 1)
+
+        printf '%s\n' "${maven_banner}"
+
+        case "${maven_banner}" in
+            "Apache Maven ${maven_label} "*) ;;
+            *) fail "the pinned launcher reports '${maven_banner}' instead of Maven ${maven_label}" ;;
+        esac
+    fi
+
+    log "Copying the external sample for the ${maven_label} Maven"
+
+    plugin_sample_dir="${workspace}/plugin-sample-${maven_label}"
+
+    cp -R "${repo_root}/examples/maven-postgresql" "${plugin_sample_dir}"
+    rm -rf "${plugin_sample_dir}/target"
+
+    log "Applying the sample migrations to ${jdbc_url}"
+
+    reset_sample_schema "${plugin_sample_dir}"
+
+    log "Packaging the sample with the plugin on the ${maven_label} Maven"
+
+    plugin_sample_mvn package
+
+    plugin_generated_root="${plugin_sample_dir}/target/generated-sources/sqlcj"
+
+    diff -r "${first_generation}" "${plugin_generated_root}" \
+        || fail "the plugin on the ${maven_label} Maven did not generate the command line tool's output byte for byte"
+
+    log "Running the sample built on the ${maven_label} Maven against PostgreSQL"
+
+    plugin_sample_output="${workspace}/plugin-sample-output-${maven_label}.txt"
+
+    plugin_sample_mvn exec:java | tee "${plugin_sample_output}"
+
+    grep -q 'sqlcj sample verification passed' "${plugin_sample_output}" \
+        || fail "the sample built on the ${maven_label} Maven did not report a successful run"
+done
+
+log "Verifying the handled query failure of the plugin"
+
+query_failure_dir="${workspace}/handled-query-failure"
+
+cp -R "${repo_root}/examples/maven-postgresql" "${query_failure_dir}"
+rm -rf "${query_failure_dir}/target"
+
+# A query whose placeholders start past the first one, which the compiler
+# rejects by name, so both the command line tool and the plugin must report it
+# with the same file, line, and reason.
+cat >> "${query_failure_dir}/sql/queries.sql" <<'SQL'
+
+-- name: BrokenAuthor :one
+SELECT *
+FROM authors
+WHERE id = $2;
+SQL
+
+set +e
+query_failure_output=$(cd "${query_failure_dir}" && java -jar "${cli_jar}" generate 2>&1)
+query_failure_status=$?
+set -e
+
+[ "${query_failure_status}" -eq 1 ] \
+    || fail "a rejected query exited with ${query_failure_status} instead of 1: ${query_failure_output}"
+
+query_failure_diagnostics=$(printf '%s\n' "${query_failure_output}" | grep '^sqlcj: ')
+
+[ -n "${query_failure_diagnostics}" ] \
+    || fail "a rejected query printed no 'sqlcj: ' diagnostic: ${query_failure_output}"
+
+printf '%s\n' "${query_failure_diagnostics}"
+
+set +e
+query_build_output=$(scratch_mvn "${query_failure_dir}" \
+    -Dsqlcj.version="${version}" \
+    package 2>&1)
+query_build_status=$?
+set -e
+
+[ "${query_build_status}" -ne 0 ] \
+    || fail "a rejected query did not fail the build: ${query_build_output}"
+
+while IFS= read -r diagnostic; do
+    printf '%s\n' "${query_build_output}" | grep -qF "[ERROR] ${diagnostic}" \
+        || fail "the plugin did not report '${diagnostic}': ${query_build_output}"
+done <<< "${query_failure_diagnostics}"
+
+check_no_stack_trace "${query_build_output}" "the rejected query"
+
+if [ -e "${query_failure_dir}/target/generated-sources" ]; then
+    fail "the rejected query left \
+$(find "${query_failure_dir}/target/generated-sources" -type f | sort) behind"
+fi
+
+log "Verifying the refused build on another sqlcj runtime version"
+
+mismatch_runtime_version=0.0.0-mismatch
+mismatch_dir="${workspace}/runtime-mismatch"
+mkdir -p "${mismatch_dir}"
+
+# The staged runtime JAR, installed under another version, is the cheapest
+# runtime a project can resolve that the plugin does not match.
+(cd "${workspace}" && mvn --batch-mode --no-transfer-progress \
+    -Dmaven.repo.local="${local_repo}" \
+    org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file \
+    -Dfile="${runtime_jar}" \
+    -DgroupId=org.sqlcj \
+    -DartifactId=sqlcj-runtime \
+    -Dversion="${mismatch_runtime_version}" \
+    -Dpackaging=jar)
+
+cat > "${mismatch_dir}/pom.xml" <<POM
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.example</groupId>
+    <artifactId>sqlcj-runtime-mismatch</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.sqlcj</groupId>
+            <artifactId>sqlcj-runtime</artifactId>
+            <version>${mismatch_runtime_version}</version>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-maven-plugin</artifactId>
+                <version>${version}</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>generate</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>
+POM
+
+set +e
+mismatch_output=$(scratch_mvn "${mismatch_dir}" generate-sources 2>&1)
+mismatch_status=$?
+set -e
+
+[ "${mismatch_status}" -ne 0 ] \
+    || fail "another runtime version did not fail the build: ${mismatch_output}"
+
+mismatch_diagnostic="The project uses sqlcj-runtime ${mismatch_runtime_version}, but \
+sqlcj-maven-plugin is ${version}; use one sqlcj version for both, for example by \
+importing org.sqlcj:sqlcj-bom ${version} and setting the plugin to the same version"
+
+printf '%s\n' "${mismatch_output}" | grep -qF "[ERROR] sqlcj: ${mismatch_diagnostic}" \
+    || fail "the plugin did not report '${mismatch_diagnostic}': ${mismatch_output}"
+
+check_no_stack_trace "${mismatch_output}" "another runtime version"
+
+if [ -e "${mismatch_dir}/target/generated-sources" ]; then
+    fail "another runtime version left \
+$(find "${mismatch_dir}/target/generated-sources" -type f | sort) behind"
+fi
 
 for spring_boot_version in 4.0.9 4.1.2; do
     log "Copying the external Spring Boot sample for Spring Boot ${spring_boot_version}"
@@ -474,9 +827,9 @@ for spring_boot_version in 4.0.9 4.1.2; do
     spring_generated_root="${spring_sample_dir}/target/generated-sources/sqlcj"
     spring_generated_package="${spring_generated_root}/com/example/app/db"
 
-    log "Generating the Spring Boot sample with the packaged CLI"
+    log "Packaging the Spring Boot sample with the plugin"
 
-    (cd "${spring_sample_dir}" && java -jar "${cli_jar}" generate)
+    spring_sample_mvn package
 
     for generated in repositories/AuthorRepository repositories/BookRepository \
         rows/AuthorsRow rows/BooksRow; do
@@ -537,10 +890,6 @@ for spring_boot_version in 4.0.9 4.1.2; do
         --command 'DROP TABLE IF EXISTS books, authors; DROP TYPE IF EXISTS book_format;' \
         --file "${spring_sample_dir}/sql/migrations/V1__create_authors_and_books.sql" \
         "${jdbc_url#jdbc:}"
-
-    log "Compiling the Spring Boot sample against the staged starter"
-
-    spring_sample_mvn compile
 
     log "Running the Spring Boot sample on Spring Boot ${spring_boot_version}"
 
