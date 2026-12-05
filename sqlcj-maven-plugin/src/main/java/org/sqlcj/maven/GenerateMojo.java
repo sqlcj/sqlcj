@@ -1,5 +1,6 @@
 package org.sqlcj.maven;
 
+import org.apache.maven.artifact.Artifact;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.LifecyclePhase;
@@ -26,6 +27,10 @@ import java.util.List;
  *
  * <p>The generated output directory becomes a compile source root of the
  * project, so the build compiles it without further configuration.
+ *
+ * <p>Generation is refused where the project's resolved sqlcj runtime has
+ * another version than this plugin, so that generated code and the runtime it
+ * calls always come from one sqlcj release.
  */
 @Mojo(
     name = "generate",
@@ -41,10 +46,18 @@ public class GenerateMojo extends AbstractMojo {
      */
     private static final String CONFIG_FILE_OVERRIDE = "set configFile (-Dsqlcj.config)";
 
+    private static final String RUNTIME_GROUP_ID = "org.sqlcj";
+
+    private static final String RUNTIME_ARTIFACT_ID = "sqlcj-runtime";
+
     private final ConfigLoader configLoader = new YamlConfigLoader();
 
     @Parameter(defaultValue = "${project}", readonly = true, required = true)
     MavenProject project;
+
+    /** This plugin's own version, which the runtime of a project must match. */
+    @Parameter(defaultValue = "${plugin.version}", readonly = true, required = true)
+    String pluginVersion;
 
     /**
      * Configuration file to generate from. A relative path is resolved against
@@ -75,6 +88,8 @@ public class GenerateMojo extends AbstractMojo {
                 return;
             }
 
+            checkRuntimeVersion();
+
             Path file = configurationFile();
 
             Config config = configLoader.load(file);
@@ -86,6 +101,39 @@ public class GenerateMojo extends AbstractMojo {
             throw failure(List.of(e.getMessage()));
         } catch (CompilationException e) {
             throw failure(e.diagnostics());
+        }
+    }
+
+    /**
+     * Refuses to generate where the sqlcj runtime the project resolves has
+     * another base version than this plugin, since generated code is written
+     * against one runtime. A project that does not resolve the runtime at all
+     * is not checked: its generated code cannot compile, and the compiler says
+     * why.
+     */
+    private void checkRuntimeVersion() throws MojoFailureException {
+        for (Artifact artifact : project.getArtifacts()) {
+            if (
+                !RUNTIME_GROUP_ID.equals(artifact.getGroupId())
+                    || !RUNTIME_ARTIFACT_ID.equals(artifact.getArtifactId())
+            ) {
+                continue;
+            }
+
+            String runtimeVersion = artifact.getBaseVersion();
+
+            if (!pluginVersion.equals(runtimeVersion)) {
+                throw failure(
+                    List.of(
+                        ("The project uses sqlcj-runtime %s, but sqlcj-maven-plugin is %s; "
+                            + "use one sqlcj version for both, for example by importing "
+                            + "org.sqlcj:sqlcj-bom %s and setting the plugin to the same version")
+                            .formatted(runtimeVersion, pluginVersion, pluginVersion)
+                    )
+                );
+            }
+
+            return;
         }
     }
 

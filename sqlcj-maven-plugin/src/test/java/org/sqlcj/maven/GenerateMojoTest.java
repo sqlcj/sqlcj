@@ -1,5 +1,8 @@
 package org.sqlcj.maven;
 
+import org.apache.maven.artifact.Artifact;
+import org.apache.maven.artifact.DefaultArtifact;
+import org.apache.maven.artifact.handler.DefaultArtifactHandler;
 import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugin.logging.SystemStreamLog;
 import org.apache.maven.project.MavenProject;
@@ -14,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -47,6 +51,9 @@ class GenerateMojoTest {
 
     /** The generated repository of the fixture, inside its output directory. */
     private static final String REPOSITORY = "dev/example/generated/repositories/UsersRepository.java";
+
+    /** The version the goal reads from its own descriptor at run time. */
+    private static final String PLUGIN_VERSION = "0.1.0-SNAPSHOT";
 
     @TempDir
     Path workspace;
@@ -327,6 +334,91 @@ class GenerateMojoTest {
         );
     }
 
+    /**
+     * A runtime of the plugin's own version generates, a timestamped snapshot
+     * included, since Maven resolves such a snapshot to the base version the
+     * project asked for.
+     */
+    @Test
+    void shouldGenerateWhenTheResolvedRuntimeMatchesThePluginVersion() throws Exception {
+        Path project = writeProject("project", "sqlcj.yaml", "generated");
+
+        GenerateMojo mojo = mojo(project);
+
+        resolve(mojo, artifact("org.sqlcj", "sqlcj-runtime", "0.1.0-20261201.120000-1"));
+
+        mojo.execute();
+
+        assertTrue(Files.exists(project.resolve("generated").resolve(REPOSITORY)));
+        assertEquals(List.of(), log.errors());
+    }
+
+    /**
+     * A runtime of another version than the plugin's is refused with one
+     * diagnostic, before anything is read or written.
+     */
+    @Test
+    void shouldFailWhenTheResolvedRuntimeHasAnotherVersionThanThePlugin() throws Exception {
+        Path project = writeProject("project", "sqlcj.yaml", "generated");
+
+        GenerateMojo mojo = mojo(project);
+
+        resolve(mojo, artifact("org.sqlcj", "sqlcj-runtime", "0.1.0"));
+
+        MojoFailureException failure = assertThrows(MojoFailureException.class, mojo::execute);
+
+        assertEquals("sqlcj generation failed; see the diagnostics above", failure.getMessage());
+        assertEquals(
+            List.of(
+                "sqlcj: The project uses sqlcj-runtime 0.1.0, "
+                    + "but sqlcj-maven-plugin is 0.1.0-SNAPSHOT; "
+                    + "use one sqlcj version for both, for example by importing "
+                    + "org.sqlcj:sqlcj-bom 0.1.0-SNAPSHOT and setting the plugin "
+                    + "to the same version"
+            ),
+            log.errors()
+        );
+        assertFalse(Files.exists(project.resolve("generated")));
+        assertEquals(List.of(), mojo.project.getCompileSourceRoots());
+    }
+
+    /** A project that resolves no sqlcj runtime is not checked. */
+    @Test
+    void shouldGenerateWhenNoRuntimeIsResolved() throws Exception {
+        Path project = writeProject("project", "sqlcj.yaml", "generated");
+
+        GenerateMojo mojo = mojo(project);
+
+        resolve(mojo, artifact("org.postgresql", "postgresql", "42.7.14"));
+
+        mojo.execute();
+
+        assertTrue(Files.exists(project.resolve("generated").resolve(REPOSITORY)));
+        assertEquals(List.of(), log.errors());
+    }
+
+    /** A skipped run checks no version, even where the runtime differs. */
+    @Test
+    void shouldSkipWithoutCheckingTheRuntimeVersion() throws Exception {
+        Path project = writeProject("project", "sqlcj.yaml", "generated");
+
+        GenerateMojo mojo = mojo(project);
+
+        resolve(mojo, artifact("org.sqlcj", "sqlcj-runtime", "0.1.0"));
+
+        mojo.skip = true;
+
+        mojo.execute();
+
+        assertEquals(List.of("Skipping sqlcj generation"), log.messages());
+        assertEquals(List.of(), log.errors());
+        assertEquals(
+            List.of(project.resolve("generated").toString()),
+            mojo.project.getCompileSourceRoots()
+        );
+        assertFalse(Files.exists(project.resolve("generated")));
+    }
+
     /** The goal over one project directory, logging into {@link #log}. */
     private GenerateMojo mojo(Path baseDirectory) {
         MavenProject project = new MavenProject();
@@ -336,9 +428,27 @@ class GenerateMojoTest {
         GenerateMojo mojo = new GenerateMojo();
 
         mojo.project = project;
+        mojo.pluginVersion = PLUGIN_VERSION;
         mojo.setLog(log);
 
         return mojo;
+    }
+
+    /** The compile-scope artifacts Maven resolved for the goal's project. */
+    private void resolve(GenerateMojo mojo, Artifact... artifacts) {
+        mojo.project.setArtifacts(new LinkedHashSet<>(List.of(artifacts)));
+    }
+
+    private Artifact artifact(String groupId, String artifactId, String version) {
+        return new DefaultArtifact(
+            groupId,
+            artifactId,
+            version,
+            "compile",
+            "jar",
+            null,
+            new DefaultArtifactHandler("jar")
+        );
     }
 
     /**
