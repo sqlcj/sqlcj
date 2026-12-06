@@ -13,7 +13,7 @@ import org.sqlcj.parser.QueryType;
 import org.sqlcj.runtime.GeneratedRepository;
 import org.sqlcj.runtime.QueryExecutor;
 import org.sqlcj.runtime.RowMapper;
-import org.sqlcj.runtime.UnmappableValueException;
+import org.sqlcj.runtime.exception.UnmappableValueException;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.EnumType;
 
@@ -698,14 +698,14 @@ class JavaCodeGeneratorTest {
 
         assertTrue(
             source.contains(
-                " * @throws org.sqlcj.runtime.QueryCardinalityException"
+                " * @throws org.sqlcj.runtime.exception.QueryCardinalityException"
                     + " if the query returns no row or more than one;"
             ),
             source
         );
 
         assertTrue(source.contains("import generated.enums.QueryCardinalityException;"), source);
-        assertFalse(source.contains("import org.sqlcj.runtime.QueryCardinalityException;"), source);
+        assertFalse(source.contains("import org.sqlcj.runtime.exception.QueryCardinalityException;"), source);
 
         assertCompiles(
             repository,
@@ -2020,7 +2020,7 @@ class JavaCodeGeneratorTest {
         assertTrue(source.contains("resultSet.getString(3)"));
         assertTrue(source.contains("resultSet.getObject(4, String.class)"));
 
-        assertTrue(source.contains("import org.sqlcj.runtime.UntypedText;"));
+        assertTrue(source.contains("import org.sqlcj.runtime.type.UntypedText;"));
 
         assertCompiles(file);
     }
@@ -2117,8 +2117,8 @@ class JavaCodeGeneratorTest {
         assertTrue(source.contains("SqlArray.getList(resultSet, 7, String.class)"));
         assertTrue(source.contains("resultSet.getObject(8, String.class)"));
 
-        assertTrue(source.contains("import org.sqlcj.runtime.SqlArray;"));
-        assertTrue(source.contains("import org.sqlcj.runtime.UntypedText;"));
+        assertTrue(source.contains("import org.sqlcj.runtime.type.SqlArray;"));
+        assertTrue(source.contains("import org.sqlcj.runtime.type.UntypedText;"));
 
         assertCompiles(file);
     }
@@ -2194,9 +2194,9 @@ class JavaCodeGeneratorTest {
             )
         );
 
-        assertTrue(source.contains("import org.sqlcj.runtime.SqlArray;"));
-        assertTrue(source.contains("import org.sqlcj.runtime.SqlInterval;"));
-        assertTrue(source.contains("import org.sqlcj.runtime.UntypedText;"));
+        assertTrue(source.contains("import org.sqlcj.runtime.type.SqlArray;"));
+        assertTrue(source.contains("import org.sqlcj.runtime.type.SqlInterval;"));
+        assertTrue(source.contains("import org.sqlcj.runtime.type.UntypedText;"));
 
         assertCompiles(file);
     }
@@ -6076,11 +6076,11 @@ class JavaCodeGeneratorTest {
                 "import org.jspecify.annotations.NullMarked;",
                 "import org.jspecify.annotations.Nullable;",
                 "import org.sqlcj.runtime.GeneratedRepository;",
-                "import org.sqlcj.runtime.NotNullColumn;",
-                "import org.sqlcj.runtime.QueryCardinalityException;",
                 "import org.sqlcj.runtime.QueryExecutor;",
                 "import org.sqlcj.runtime.RowMapper;",
-                "import org.sqlcj.runtime.UntypedText;",
+                "import org.sqlcj.runtime.exception.QueryCardinalityException;",
+                "import org.sqlcj.runtime.type.NotNullColumn;",
+                "import org.sqlcj.runtime.type.UntypedText;",
                 "import java.util.Collections;",
                 "import java.util.Objects;"
             ),
@@ -7631,7 +7631,7 @@ class JavaCodeGeneratorTest {
             )
         );
 
-        assertTrue(source.contains("import org.sqlcj.runtime.SqlArray;"));
+        assertTrue(source.contains("import org.sqlcj.runtime.type.SqlArray;"));
     }
 
     /**
@@ -7849,11 +7849,11 @@ class JavaCodeGeneratorTest {
                 import generated.rows.UsersRow;
                 import org.jspecify.annotations.NullMarked;
                 import org.sqlcj.runtime.GeneratedRepository;
-                import org.sqlcj.runtime.NotNullColumn;
-                import org.sqlcj.runtime.QueryCardinalityException;
                 import org.sqlcj.runtime.QueryExecutor;
                 import org.sqlcj.runtime.RowMapper;
-                import org.sqlcj.runtime.UntypedText;
+                import org.sqlcj.runtime.exception.QueryCardinalityException;
+                import org.sqlcj.runtime.type.NotNullColumn;
+                import org.sqlcj.runtime.type.UntypedText;
 
                 import java.util.Collections;
                 import java.util.List;
@@ -7907,9 +7907,9 @@ class JavaCodeGeneratorTest {
                 import generated.rows.StagesRow;
                 import org.jspecify.annotations.NullMarked;
                 import org.sqlcj.runtime.GeneratedRepository;
-                import org.sqlcj.runtime.NotNullColumn;
                 import org.sqlcj.runtime.QueryExecutor;
                 import org.sqlcj.runtime.RowMapper;
+                import org.sqlcj.runtime.type.NotNullColumn;
 
                 import java.util.Collections;
                 import java.util.List;
@@ -8026,9 +8026,9 @@ class JavaCodeGeneratorTest {
                 import org.jspecify.annotations.NullMarked;
                 import org.jspecify.annotations.Nullable;
                 import org.sqlcj.runtime.GeneratedRepository;
-                import org.sqlcj.runtime.NotNullColumn;
                 import org.sqlcj.runtime.QueryExecutor;
                 import org.sqlcj.runtime.RowMapper;
+                import org.sqlcj.runtime.type.NotNullColumn;
 
                 import java.util.Collections;
                 import java.util.List;
@@ -8113,10 +8113,10 @@ class JavaCodeGeneratorTest {
                 "import generated.rows.ReadingsRow;",
                 "import org.jspecify.annotations.NullMarked;",
                 "import org.sqlcj.runtime.GeneratedRepository;",
-                "import org.sqlcj.runtime.NotNullColumn;",
-                "import org.sqlcj.runtime.QueryCardinalityException;",
                 "import org.sqlcj.runtime.QueryExecutor;",
                 "import org.sqlcj.runtime.RowMapper;",
+                "import org.sqlcj.runtime.exception.QueryCardinalityException;",
+                "import org.sqlcj.runtime.type.NotNullColumn;",
                 "import java.util.Collections;"
             ),
             source.lines()
@@ -8349,10 +8349,10 @@ class JavaCodeGeneratorTest {
         String source = repository.content();
 
         assertTrue(source.contains("import generated.rows.SqlRow;"), source);
-        assertFalse(source.contains("import org.sqlcj.runtime.SqlRow;"), source);
+        assertFalse(source.contains("import org.sqlcj.runtime.type.SqlRow;"), source);
 
         assertTrue(
-            source.contains("org.sqlcj.runtime.SqlRow.isNull(resultSet, 1, 2)"),
+            source.contains("org.sqlcj.runtime.type.SqlRow.isNull(resultSet, 1, 2)"),
             source
         );
 

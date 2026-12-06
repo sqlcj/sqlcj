@@ -1,4 +1,4 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.exception;
 
 /**
  * Thrown when a statement violated a constraint of the schema, which SQLSTATE

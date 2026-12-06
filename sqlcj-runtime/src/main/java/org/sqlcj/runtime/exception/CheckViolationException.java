@@ -1,4 +1,4 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.exception;
 
 /**
  * Thrown when a statement wrote a row a {@code CHECK} constraint rejects,

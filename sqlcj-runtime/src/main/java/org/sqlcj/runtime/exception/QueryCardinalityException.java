@@ -1,4 +1,4 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.exception;
 
 /**
  * Thrown when a query returned a number of rows its annotation does not allow:

@@ -69,10 +69,10 @@ public final class JavaCodeGenerator implements CodeGenerator {
     private static final String QUERY_EXECUTOR = "org.sqlcj.runtime.QueryExecutor";
 
     /** The runtime class one array value is bound and read through. */
-    static final String SQL_ARRAY = "org.sqlcj.runtime.SqlArray";
+    static final String SQL_ARRAY = "org.sqlcj.runtime.type.SqlArray";
 
     /** The runtime type one {@code INTERVAL} value is bound and read as. */
-    static final String SQL_INTERVAL = "org.sqlcj.runtime.SqlInterval";
+    static final String SQL_INTERVAL = "org.sqlcj.runtime.type.SqlInterval";
 
     static final String LIST = "java.util.List";
 

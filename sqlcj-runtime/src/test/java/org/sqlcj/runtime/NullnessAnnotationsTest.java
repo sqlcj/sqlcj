@@ -3,6 +3,11 @@ package org.sqlcj.runtime;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.sqlcj.runtime.exception.QueryExecutionException;
+import org.sqlcj.runtime.type.NotNullColumn;
+import org.sqlcj.runtime.type.SqlArray;
+import org.sqlcj.runtime.type.SqlInterval;
+import org.sqlcj.runtime.type.UntypedText;
 
 import java.lang.reflect.AnnotatedParameterizedType;
 import java.lang.reflect.AnnotatedType;
@@ -26,10 +31,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class NullnessAnnotationsTest {
 
-    /** One package mark covers every type of the runtime. */
+    /**
+     * One package mark per runtime package covers every type that package
+     * declares, read through one type of each.
+     */
     @Test
-    void shouldMarkTheRuntimePackageAsNullMarked() {
-        assertTrue(QueryExecutor.class.getPackage().isAnnotationPresent(NullMarked.class));
+    void shouldMarkEveryRuntimePackageAsNullMarked() {
+        for (Class<?> type : List.of(QueryExecutor.class, QueryExecutionException.class, SqlArray.class)) {
+            assertTrue(
+                type.getPackage().isAnnotationPresent(NullMarked.class),
+                type.getPackageName()
+            );
+        }
     }
 
     /**

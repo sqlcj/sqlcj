@@ -24,7 +24,7 @@ final class RepositoryMethodGenerator {
      * The runtime wrapper one value the database types from its own context is
      * bound through.
      */
-    private static final String UNTYPED_TEXT = "org.sqlcj.runtime.UntypedText";
+    private static final String UNTYPED_TEXT = "org.sqlcj.runtime.type.UntypedText";
 
     private static final String OPTIONAL = "java.util.Optional";
 

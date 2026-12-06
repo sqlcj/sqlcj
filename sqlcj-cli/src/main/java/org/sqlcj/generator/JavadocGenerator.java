@@ -24,7 +24,7 @@ final class JavadocGenerator {
      * a row count its cardinality does not allow, which only their documented
      * {@code @throws} tags name.
      */
-    private static final String QUERY_CARDINALITY_EXCEPTION = "org.sqlcj.runtime.QueryCardinalityException";
+    private static final String QUERY_CARDINALITY_EXCEPTION = "org.sqlcj.runtime.exception.QueryCardinalityException";
 
     /**
      * The indentation the continuation lines of one documentation tag carry

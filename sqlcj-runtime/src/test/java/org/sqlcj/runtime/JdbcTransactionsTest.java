@@ -4,6 +4,11 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.sqlcj.runtime.exception.ForeignKeyViolationException;
+import org.sqlcj.runtime.exception.QueryCardinalityException;
+import org.sqlcj.runtime.exception.QueryExecutionException;
+import org.sqlcj.runtime.exception.TransactionConflictException;
+import org.sqlcj.runtime.exception.TransactionException;
 
 import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;

@@ -13,7 +13,7 @@ import org.sqlcj.config.SqlConfig;
 import org.sqlcj.parser.DefaultQueryParser;
 import org.sqlcj.parser.Query;
 import org.sqlcj.runtime.JdbcQueryExecutor;
-import org.sqlcj.runtime.SqlInterval;
+import org.sqlcj.runtime.type.SqlInterval;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.PostgreSQLContainer;

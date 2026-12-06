@@ -5,10 +5,10 @@ import org.springframework.dao.TypeMismatchDataAccessException;
 import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.jdbc.support.SQLExceptionSubclassTranslator;
 import org.springframework.jdbc.support.SQLExceptionTranslator;
-import org.sqlcj.runtime.QueryExecutionException;
 import org.sqlcj.runtime.QueryExecutor;
 import org.sqlcj.runtime.RowMapper;
-import org.sqlcj.runtime.UnmappableValueException;
+import org.sqlcj.runtime.exception.QueryExecutionException;
+import org.sqlcj.runtime.exception.UnmappableValueException;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;

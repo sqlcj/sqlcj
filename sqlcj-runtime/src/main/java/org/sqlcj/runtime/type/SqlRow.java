@@ -1,4 +1,4 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.type;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;

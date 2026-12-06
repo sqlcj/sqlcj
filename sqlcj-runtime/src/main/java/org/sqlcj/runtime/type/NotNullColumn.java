@@ -1,6 +1,8 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.type;
 
 import org.jspecify.annotations.Nullable;
+import org.sqlcj.runtime.JdbcQueryExecutor;
+import org.sqlcj.runtime.exception.QueryExecutionException;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;

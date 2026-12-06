@@ -1,8 +1,11 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.type;
 
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.sqlcj.runtime.JdbcQueryExecutor;
+import org.sqlcj.runtime.QueryExecutor;
+import org.sqlcj.runtime.exception.QueryExecutionException;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;

@@ -1,4 +1,6 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.exception;
+
+import org.sqlcj.runtime.JdbcTransactions;
 
 /**
  * Thrown when {@link JdbcTransactions} itself fails to manage a transaction:

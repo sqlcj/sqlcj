@@ -1,4 +1,4 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.type;
 
 import org.jspecify.annotations.Nullable;
 

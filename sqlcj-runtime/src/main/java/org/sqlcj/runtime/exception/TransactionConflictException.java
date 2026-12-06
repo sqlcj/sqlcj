@@ -1,4 +1,4 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.exception;
 
 /**
  * Thrown when the database could not run the transaction concurrently with

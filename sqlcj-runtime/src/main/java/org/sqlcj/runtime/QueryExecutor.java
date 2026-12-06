@@ -1,6 +1,9 @@
 package org.sqlcj.runtime;
 
 import org.jspecify.annotations.Nullable;
+import org.sqlcj.runtime.exception.QueryCardinalityException;
+import org.sqlcj.runtime.type.SqlArray;
+import org.sqlcj.runtime.type.UntypedText;
 
 import java.util.List;
 import java.util.Optional;

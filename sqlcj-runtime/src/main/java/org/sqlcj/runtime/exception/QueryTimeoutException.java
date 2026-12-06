@@ -1,4 +1,4 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.exception;
 
 /**
  * Thrown when the statement was cancelled before it finished, which PostgreSQL

@@ -1,6 +1,7 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.type;
 
 import org.jspecify.annotations.Nullable;
+import org.sqlcj.runtime.JdbcQueryExecutor;
 
 /**
  * A text argument that carries no declared SQL type.

@@ -1,6 +1,7 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.exception;
 
 import org.jspecify.annotations.Nullable;
+import org.sqlcj.runtime.type.NotNullColumn;
 
 import java.sql.SQLException;
 

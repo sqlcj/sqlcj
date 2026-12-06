@@ -1,6 +1,18 @@
 package org.sqlcj.runtime;
 
 import org.jspecify.annotations.Nullable;
+import org.sqlcj.runtime.exception.CheckViolationException;
+import org.sqlcj.runtime.exception.ConstraintViolationException;
+import org.sqlcj.runtime.exception.ForeignKeyViolationException;
+import org.sqlcj.runtime.exception.NotNullViolationException;
+import org.sqlcj.runtime.exception.QueryCardinalityException;
+import org.sqlcj.runtime.exception.QueryExecutionException;
+import org.sqlcj.runtime.exception.QueryTimeoutException;
+import org.sqlcj.runtime.exception.TransactionConflictException;
+import org.sqlcj.runtime.exception.UniqueViolationException;
+import org.sqlcj.runtime.exception.UnmappableValueException;
+import org.sqlcj.runtime.type.SqlArray;
+import org.sqlcj.runtime.type.UntypedText;
 
 import javax.sql.DataSource;
 import java.sql.Connection;

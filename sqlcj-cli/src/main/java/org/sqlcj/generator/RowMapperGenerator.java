@@ -22,13 +22,13 @@ final class RowMapperGenerator {
      * The runtime class every read of a component or single-column value the
      * model states non-null goes through.
      */
-    private static final String NOT_NULL_COLUMN = "org.sqlcj.runtime.NotNullColumn";
+    private static final String NOT_NULL_COLUMN = "org.sqlcj.runtime.type.NotNullColumn";
 
     /** The runtime interface every generated row mapper implements. */
     private static final String ROW_MAPPER = "org.sqlcj.runtime.RowMapper";
 
     /** The runtime class one embedded nullable row's absence is read with. */
-    private static final String SQL_ROW = "org.sqlcj.runtime.SqlRow";
+    private static final String SQL_ROW = "org.sqlcj.runtime.type.SqlRow";
 
     /**
      * The indentation, inside the member a generated row mapper is, of the
