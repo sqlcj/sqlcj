@@ -58,3 +58,54 @@ jobs:
           SQLCJ_SAMPLE_DB_USER: quickstart
           SQLCJ_SAMPLE_DB_PASSWORD: quickstart
         run: scripts/verify-release.sh
+
+  integration:
+    name: Maven plugin integration tests on Maven ${{ matrix.maven-version }} and Java ${{ matrix.java-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        java-version: ["17", "21"]
+        maven-version: ["3.8.7", "3.9.16", "3.10.2"]
+        include:
+          # The SHA-512 digest published beside each pinned Maven archive.
+          # Embedding it keeps a download from being verified by the host that
+          # served it.
+          - maven-version: "3.8.7"
+            maven-sha512: 21c2be0a180a326353e8f6d12289f74bc7cd53080305f05358936f3a1b6dd4d91203f4cc799e81761cf5c53c5bbe9dcc13bdb27ec8f57ecf21b2f9ceec3c8d27
+          - maven-version: "3.9.16"
+            maven-sha512: 831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6
+          - maven-version: "3.10.2"
+            maven-sha512: 57d2db6b37e7582119137ade544557bba741b29e62109ef81539a2bdfd6d0e641fdd5d8edb014af1816d0510deac6fac8f347433b3a1aa36316ba85aa77b8119
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Java ${{ matrix.java-version }}
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java-version }}
+          cache: maven
+          cache-dependency-path: pom.xml
+
+      - name: Install Maven ${{ matrix.maven-version }} for the forked builds
+        env:
+          MAVEN_VERSION: ${{ matrix.maven-version }}
+          MAVEN_SHA512: ${{ matrix.maven-sha512 }}
+        run: |
+          archive="${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
+          curl --fail --location --silent --show-error --output "${archive}" \
+            "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
+          echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --strict
+          tar --extract --gzip --file "${archive}" --directory "${RUNNER_TEMP}"
+          echo "FORKED_MAVEN_HOME=${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}" >> "${GITHUB_ENV}"
+
+      - name: Run the Maven plugin integration tests
+        run: >-
+          mvn --batch-mode --no-transfer-progress
+          -pl sqlcj-maven-plugin -am -DskipTests verify
+          "-Dinvoker.mavenHome=${FORKED_MAVEN_HOME}"
