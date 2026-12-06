@@ -20,10 +20,11 @@ command line tool.
 ## 1. Prerequisites
 
 - A full JDK 17 or later on the `PATH`.
-- Maven 3.8.7 or any later 3.x release, for sections 1 to 12. Those sections
-  are verified on 3.8.7, 3.9.16, and 3.10.2.
+- Maven 3.8.7 or any later 3.x release, for sections 1 to 12. The sqlcj plugin,
+  bill of materials, runtime, and starter those sections use are verified on
+  3.8.7, 3.9.16, and 3.10.2.
 - Gradle 8.14.8 or 9.9.3, for section 13 alone, which are the Gradle releases
-  its build file is verified on.
+  its generation recipe is verified on.
 - Docker, or another way to reach a PostgreSQL 16 server.
 
 ## 2. Get the sqlcj artifacts

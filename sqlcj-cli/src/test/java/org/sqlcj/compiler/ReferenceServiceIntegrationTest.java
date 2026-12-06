@@ -300,6 +300,25 @@ class ReferenceServiceIntegrationTest {
     }
 
     /**
+     * Regenerating the reference service over its own output rewrites every
+     * generated source and the manifest byte for byte.
+     */
+    @Test
+    void shouldRegenerateTheReferenceServiceByteIdentically() throws Exception {
+        Path generatedDirectory = tempDir.resolve("regenerated");
+
+        generate(List.of(migrations().toString()), generatedDirectory);
+
+        Map<String, byte[]> firstRun = generatedFiles(generatedDirectory);
+
+        assertEquals(GENERATED_FILES, firstRun.keySet());
+
+        generate(List.of(migrations().toString()), generatedDirectory);
+
+        assertIdentical(firstRun, generatedFiles(generatedDirectory));
+    }
+
+    /**
      * Asserts that no line of one generated tree passes 120 columns, which is
      * the limit a generated declaration, bound-argument list, and value row
      * mapper is written within. A line inside a SQL text block is exempt,
