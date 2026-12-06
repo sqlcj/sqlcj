@@ -1,0 +1,90 @@
+// Post-build check of the plain-Java project. The invoker binds 'basedir' to
+// the cloned project, 'localRepositoryPath' to its isolated local repository,
+// and 'sqlcjVersion' to the reactor's version.
+
+def fail = { String message -> throw new AssertionError(message) }
+
+File buildLog = new File(basedir, 'build.log')
+String mavenVersion = buildLog.readLines().find { it.startsWith('Apache Maven ') }
+
+if (mavenVersion == null) {
+    fail("build.log names no Maven version")
+}
+
+println "Forked build: ${mavenVersion}"
+
+// The runtime classpath must be the staged runtime and one JSpecify artifact.
+File classpathFile = new File(basedir, 'target/runtime-classpath.txt')
+
+if (!classpathFile.isFile()) {
+    fail("no runtime classpath was written to ${classpathFile}")
+}
+
+List<File> classpath = classpathFile.text.trim()
+    .split(File.pathSeparator)
+    .findAll { !it.isBlank() }
+    .collect { new File(it).canonicalFile }
+
+if (classpath.size() != 2) {
+    fail("the runtime classpath holds ${classpath.size()} artifacts instead of 2: ${classpath}")
+}
+
+File stagedRuntime = new File(
+    localRepositoryPath,
+    "org/sqlcj/sqlcj-runtime/${sqlcjVersion}/sqlcj-runtime-${sqlcjVersion}.jar"
+).canonicalFile
+
+if (!classpath.contains(stagedRuntime)) {
+    fail("the runtime classpath does not hold the staged runtime ${stagedRuntime}: ${classpath}")
+}
+
+File jspecifyDirectory = new File(localRepositoryPath, 'org/jspecify/jspecify').canonicalFile
+List<File> jspecify = classpath.findAll {
+    it.path.startsWith(jspecifyDirectory.path + File.separator) && it.name.endsWith('.jar')
+}
+
+if (jspecify.size() != 1) {
+    fail("the runtime classpath holds ${jspecify.size()} JSpecify artifacts instead of 1: ${classpath}")
+}
+
+// The plugin generated the repository.
+File repository = new File(
+    basedir,
+    'target/generated-sources/sqlcj/com/example/app/db/repositories/AuthorRepository.java'
+)
+
+if (!repository.isFile()) {
+    fail("the plugin generated no repository at ${repository}")
+}
+
+// The tests ran, and none failed, errored, or was skipped.
+File reportsDirectory = new File(basedir, 'target/surefire-reports')
+List<File> reports = (reportsDirectory.listFiles() ?: [] as File[]).findAll {
+    it.name.startsWith('TEST-') && it.name.endsWith('.xml')
+}
+
+int tests = 0
+int failures = 0
+int errors = 0
+int skipped = 0
+
+reports.each { report ->
+    def suite = new groovy.xml.XmlSlurper().parse(report)
+
+    tests += suite.@tests.toInteger()
+    failures += suite.@failures.toInteger()
+    errors += suite.@errors.toInteger()
+    skipped += suite.@skipped.toInteger()
+}
+
+if (tests == 0 || failures != 0 || errors != 0 || skipped != 0) {
+    fail(
+        "expected tests to run with no failures, errors, or skips, but ran ${tests} "
+            + "with ${failures} failures, ${errors} errors, and ${skipped} skips"
+    )
+}
+
+println "Runtime classpath: ${classpath}"
+println "Tests: ${tests}, failures: ${failures}, errors: ${errors}, skipped: ${skipped}"
+
+return true
