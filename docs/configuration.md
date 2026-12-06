@@ -16,7 +16,7 @@ sqlcj generate
 
 Neither name takes precedence over the other. A directory that holds both
 files, and a directory that holds neither, end the run before any file is read,
-with one diagnostic on standard error and status `1`; nothing is generated and
+with one diagnostic on standard error and status `1`. Nothing is generated, and
 output from an earlier run is left unchanged.
 
 `--config <path>` reads exactly the file it names, whatever its extension, so
@@ -40,8 +40,8 @@ The `generate` goal of `org.sqlcj:sqlcj-maven-plugin` finds its file by the same
 rule, in the project's base directory, the directory of its `pom.xml`, wherever
 `mvn` itself is run from. What `--config` is to the command, the goal's
 `configFile` parameter is to the goal, on the Maven command line as
-`-Dsqlcj.config`: it reads exactly the file it names, with neither discovery
-nor the conflict check, and a relative value is resolved against that base
+`-Dsqlcj.config`. It reads exactly the file it names, with neither discovery
+nor the conflict check. A relative value is resolved against that base
 directory, while relative paths inside the file keep resolving against the
 file's own directory. The conflict diagnostic therefore names each caller's
 own override: the goal's ends `remove one or set configFile (-Dsqlcj.config)`
@@ -185,10 +185,10 @@ The order never depends on how the filesystem lists the directory. sqlcj only
 reads the files, so a Flyway placeholder, a configured file-name prefix, and a
 repeatable migration have no meaning of their own. One line does: a line MyBatis
 Migrations reads as its undo marker, such as `-- //@UNDO`, ends what sqlcj reads
-of a schema file, by MyBatis's own rule that the line's first non-blank
-characters are `--` or `//`, followed by `//` and then the case-sensitive
-`@UNDO`, with spaces or tabs allowed between those parts and any text allowed
-after them, so the undo section MyBatis skips is never applied.
+of a schema file. It is recognized by MyBatis's own rule that the line's first
+non-blank characters are `--` or `//`, followed by `//` and then the
+case-sensitive `@UNDO`. Spaces or tabs are allowed between those parts, and any
+text is allowed after them, so the undo section MyBatis skips is never applied.
 
 The statements of the files are applied in that order to one schema model, so a
 later migration alters the tables an earlier file created and a schema failure
@@ -249,7 +249,7 @@ them unqualified, as a Flyway history with `defaultSchema: billing` writes
 them, or qualified with `billing.`, as a `pg_dump --schema-only` snapshot writes
 them. A query of the entry names those tables the same two ways.
 
-Every other schema is ignored, `public` included: a schema statement whose own
+Every other schema is ignored, `public` included. A schema statement whose own
 table or type stands there leaves the model unchanged, and a query that names
 such a table is rejected rather than resolved to the modeled table of the same
 unqualified name; see [Query Sources](queries.md#query-sources). One entry
@@ -288,9 +288,9 @@ generated Java enum to `<java.package>.enums`. Those three names are fixed and
 have no setting.
 
 Generated code therefore imports every generated type it names, each by its
-fully qualified name, and uses it by its simple name: a repository imports every
+fully qualified name, and uses it by its simple name. A repository imports every
 row record it returns or embeds and the generated enum of every enum type its
-queries read or bind, and a row record imports the generated enum of each of its
+queries read or bind. A row record imports the generated enum of each of its
 enum components. An application imports from up to three packages, one per kind
 of generated type it names itself.
 
@@ -318,8 +318,8 @@ generated/dev/example/generated/repositories/AuthorRepository.java
 A relative `queries`, `java.out`, or listed `schema` path is resolved against
 the directory that contains the configuration file, whether that file is a
 `sqlcj.yaml` or `sqlcj.yml` found in the working directory or one named by
-`--config`, and not against the process working directory at a later point in
-time. An absolute path is used as-is.
+`--config`. It is not resolved against the process working directory at a later
+point in time. An absolute path is used as-is.
 
 Resolved paths are normalized lexically, so `../sql/schema.sql` is supported.
 Resolution does not require `java.out` to exist, does not expand `~`,
@@ -353,9 +353,9 @@ Both repositories may contain a query named `GetById`, because each name is
 resolved inside its own repository.
 
 The entries share one `java.package`, so they also share its `rows` and `enums`
-subpackages: a table whose complete row both entries return generates one
+subpackages. A table whose complete row both entries return generates one
 `<TableName>Row` file in `dev.example.generated.rows` that both repositories
-import and return, and an enum type both entries use generates one Java enum
+import and return. An enum type both entries use generates one Java enum
 file in `dev.example.generated.enums` that both repositories import and use.
 
 ## Generated Java Names
@@ -367,7 +367,7 @@ SQL identifier delimiters are removed before a name is converted, so the quoted
 column `"user id"` has the JDBC label `user id` and generates the component
 `userId`. The executed SQL keeps the query as written apart from its
 placeholders, its written type hints, and the columns of each expanded
-wildcard, which are written under the name PostgreSQL stores, so a `*` over
+wildcard, which are written under the name PostgreSQL stores. So a `*` over
 that table lists the column as `"user id"`; see
 [Wildcards in the executed statement](queries.md#wildcards-in-the-executed-statement).
 
@@ -445,13 +445,13 @@ The rules are applied as follows:
   name or projection alias, so `created_at` generates `createdAt`,
 - a parameter group's record is the upper camel form of the group name, nested
   in the repository, and its method parameter is the lower camel form of that
-  name, while its components and its builder's setters are the lower camel
-  forms of the group's fields, so `:search_criteria.created_at` generates the
+  name. Its components and its builder's setters are the lower camel
+  forms of the group's fields. So `:search_criteria.created_at` generates the
   record `SearchCriteria`, the parameter `searchCriteria`, and the component
   and setter `createdAt`; see
   [Parameter groups](queries.md#parameter-groups),
 - a query's parameter record is the upper camel form of the query name followed
-  by `Params`, nested in the repository, and its components and its builder's
+  by `Params`, nested in the repository. Its components and its builder's
   setters are the lower camel forms of the query's parameters, so a
   `:batchexec` query `record_article_views` generates the record
   `RecordArticleViewsParams` and the component and setter `articleId`. The
@@ -577,7 +577,7 @@ unreadable SQL sources, an edited output manifest, and output that cannot be
 written or cleaned up make `sqlcj generate` print a single message on standard
 error and exit with status `1`. The message names the configuration file or the
 directory searched and, when available, the offending field, value, source
-path, or output path, and ends with the fact that explains the failure, such as
+path, or output path. It ends with the fact that explains the failure, such as
 the reason the filesystem reports or the problem the YAML parser reports with
 its line and column:
 
@@ -609,7 +609,7 @@ left unchanged.
 
 A configuration failure, an unreadable source, and a schema failure end the run
 at once, because the work that follows them depends on what they failed to
-produce; a schema failure reports the rejected queries of the entries analyzed
+produce. A schema failure reports the rejected queries of the entries analyzed
 before it and then itself. A rejected query does not end the run: every query of
 every entry is analyzed, and every rejected query is reported, one diagnostic
 each, in configuration order and then header-line order. The checks that follow
@@ -652,7 +652,7 @@ as `# config: ` and that file's path relative to `java.out`, with `/` between
 its name elements. Every line after it is one generated file, repositories, row
 records, and enums alike, as a path relative to `java.out`, sorted, one per
 line. The next successful run of that package deletes the files the previous
-manifest listed that it did not generate itself, so a renamed or removed
+manifest listed that it did not generate itself. So a renamed or removed
 configuration entry leaves no stale repository behind, and a row record no
 entry returns anymore, and an enum no entry uses anymore, are deleted too.
 

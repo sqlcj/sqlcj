@@ -1,10 +1,10 @@
 # Spring
 
 Generated code depends on the sqlcj runtime alone, which brings the JSpecify
-annotations the generated sources state their nullness with, so a generated
-repository is an ordinary Java object in a Spring application: it runs its
-queries through the `org.sqlcj.runtime.QueryExecutor` it was constructed with.
-All a Spring application decides is which executor that is and how the
+annotations the generated sources state their nullness with. A generated
+repository is therefore an ordinary Java object in a Spring application: it runs
+its queries through the `org.sqlcj.runtime.QueryExecutor` it was constructed
+with. All a Spring application decides is which executor that is and how the
 repositories become beans.
 
 This guide covers four cases:
@@ -130,8 +130,8 @@ is committed at once and survives the rollback of the transaction it ran in.
 ### When a repository is missing at startup
 
 An application that asks for a generated repository the starter did not
-register fails to start, as it would for any missing bean, and the startup
-report names the starter's own decision that left it unregistered and the fix
+register fails to start, as it would for any missing bean. The startup report
+then names the starter's own decision that left it unregistered and the fix
 this guide documents for it, in place of Spring Boot's generic
 `Consider defining a bean of type ...`. A missing type that carries no
 `@GeneratedRepository` is none of the starter's business and keeps Spring
@@ -192,8 +192,8 @@ configured by Spring Boot's own `spring.datasource.*` properties.
 
 A generated operation on the starter's executor fails with the
 `org.springframework.dao.DataAccessException` that a `JdbcTemplate` over the
-same `DataSource` raises for the same failure, so a `@Transactional` service
-method catches a duplicate key as Spring's `DuplicateKeyException` and an
+same `DataSource` raises for the same failure. So a `@Transactional` service
+method catches a duplicate key as Spring's `DuplicateKeyException`, and an
 application's existing handlers, retry rules, and rollback rules treat a
 generated repository as they treat the rest of its data layer:
 
@@ -210,11 +210,11 @@ Over PostgreSQL and Spring's own SQLSTATE translation, that makes `23505` a
 `40001` a `CannotAcquireLockException`.
 
 The cause is the driver's `SQLException`, as from `JdbcTemplate`, so a handler
-that reads the constraint name off a `PSQLException` works unchanged; for a
-cardinality failure it is the runtime's `QueryCardinalityException` and for an
-unmappable value its `UnmappableValueException`, which keeps the database type
-and the value. The message begins with the runtime's, which names the query and
-its repository, and Spring appends the SQL and the driver's message to it:
+that reads the constraint name off a `PSQLException` works unchanged. For a
+cardinality failure the cause is the runtime's `QueryCardinalityException`, and
+for an unmappable value its `UnmappableValueException`, which keeps the database
+type and the value. The message begins with the runtime's, which names the query
+and its repository, and Spring appends the SQL and the driver's message to it:
 
 ```text
 Failed to execute query 'CreateAuthor' in AuthorRepository; SQL [INSERT INTO authors ...]; ERROR: duplicate key value violates unique constraint "authors_name_key"
@@ -223,9 +223,10 @@ Failed to execute query 'CreateAuthor' in AuthorRepository; SQL [INSERT INTO aut
 The translator is the one Spring Boot's own `JdbcTemplate` uses: the
 application's `SQLExceptionTranslator` bean when it defines exactly one, and
 otherwise the translator a `JdbcTemplate` over the application's `DataSource`
-chooses, which reads a `sql-error-codes.xml` at the root of the class path when
-there is one and falls back to the SQLSTATE otherwise. So one database error
-raises one class from the generated repository and from `JdbcTemplate` alike.
+chooses. That chosen translator reads a `sql-error-codes.xml` at the root of the
+class path when there is one and falls back to the SQLSTATE otherwise. So one
+database error raises one class from the generated repository and from
+`JdbcTemplate` alike.
 
 An application's own `QueryExecutor` bean is translated by nothing, because the
 starter backs off from it entirely. Such an application wraps its executor in
@@ -305,9 +306,9 @@ public class GeneratedRepositoryConfiguration {
 ```
 
 `@Import` registers each class under its fully qualified class name, which is
-the name the starter would have used, and a generated repository has one
-constructor taking one `QueryExecutor`, so each imported repository is built
-from the starter's executor and injected like a registered one. An imported
+the name the starter would have used. A generated repository has one constructor
+taking one `QueryExecutor`, so each imported repository is built from the
+starter's executor and injected like a registered one. An imported
 repository is itself a bean definition of its type, so a repository the starter
 does scan after all ends up as one bean rather than two.
 
@@ -320,7 +321,7 @@ where Spring Boot looks for JPA entities and Spring Data repositories.
 Each database gets its own configuration file and Java package, because a
 `java` block holds one package and one `java.out`. The two configurations may
 share one `java.out`, because each package of an output directory has a
-manifest of its own and a run cleans up its own package alone; generating the
+manifest of its own and a run cleans up its own package alone. Generating the
 same package into the same `java.out` from two configuration files is refused
 with a diagnostic. The configurations below keep one output directory each:
 
@@ -459,9 +460,9 @@ Those repositories still run on the starter's executor: it is the only default
 covers the first database, while `@Transactional("second")` names the second
 database's manager by its qualifier and covers the second. Each transaction
 covers one database: a repository takes part only in a transaction of the
-`DataSource` its executor was built over, so a method whose transaction covers
-one database leaves a write it makes through the other database's repository
-outside that transaction, committed on its own connection.
+`DataSource` its executor was built over. A method whose transaction covers one
+database therefore leaves a write it makes through the other database's
+repository outside that transaction, committed on its own connection.
 
 ## Spring Framework and Spring Boot Without the Starter
 
