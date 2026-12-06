@@ -1,0 +1,173 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.example</groupId>
+    <artifactId>sqlcj-spring-boot-it</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+
+    <!--
+        A Spring Boot consumer of the staged sqlcj artifacts. It depends on the
+        starter alone, generates its sources with the sqlcj Maven plugin from
+        the 'sqlcj.yaml' beside this file, and its one test starts the
+        application against PostgreSQL. The '@...@' tokens are replaced with
+        the reactor's values when the invoker clones this project.
+
+        Each invocation of 'invoker.properties' supplies its own
+        'spring-boot.version', which this POM never declares, and writes its
+        output under a build directory of that version, so the post-build check
+        reads both lines' evidence after the last invocation.
+    -->
+
+    <properties>
+        <maven.compiler.release>17</maven.compiler.release>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!--
+                JUnit's BOM is imported ahead of Spring Boot's so that the test
+                runs on the reactor's JUnit rather than the one Spring Boot
+                manages.
+            -->
+            <dependency>
+                <groupId>org.junit</groupId>
+                <artifactId>junit-bom</artifactId>
+                <version>@junit.version@</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!--
+                Testcontainers' BOM is imported ahead of Spring Boot's so that
+                both lines run one version of Testcontainers: Spring Boot
+                manages its core at 2.0.x, under which the reactor's PostgreSQL
+                module would not run.
+            -->
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers-bom</artifactId>
+                <version>@testcontainers.version@</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!--
+                Testcontainers pulls commons-compress 1.24.0, which carries
+                CVE-2024-25710 and CVE-2024-26308, so the reactor's version is
+                managed here too.
+            -->
+            <dependency>
+                <groupId>org.apache.commons</groupId>
+                <artifactId>commons-compress</artifactId>
+                <version>@commons-compress.version@</version>
+            </dependency>
+            <!--
+                Spring Boot's BOM decides every Spring Boot version of the
+                line, including the driver's.
+            -->
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-dependencies</artifactId>
+                <version>${spring-boot.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-bom</artifactId>
+                <version>@project.version@</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.sqlcj</groupId>
+            <artifactId>sqlcj-spring-boot-starter</artifactId>
+        </dependency>
+        <!--
+            The application never names the driver, so it is a runtime
+            dependency of the project, which the test also runs on.
+        -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <!--
+            Each invocation builds into its own directory, so the second line
+            neither overwrites nor reuses the first line's classes, runtime
+            classpath, or test reports.
+        -->
+        <directory>${project.basedir}/target/spring-boot-${spring-boot.version}</directory>
+        <plugins>
+            <!--
+                The goal runs in the 'generate-sources' phase and registers its
+                output directory as a source root of the project, so the
+                compiler needs no configuration of its own.
+            -->
+            <plugin>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-maven-plugin</artifactId>
+                <version>@project.version@</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>generate</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.15.0</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.5.6</version>
+            </plugin>
+            <!--
+                Writes the runtime classpath, which the post-build check
+                requires to come only from the isolated local repository and to
+                hold this line's Spring Boot and exactly the staged starter and
+                runtime of sqlcj.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <version>3.8.1</version>
+                <executions>
+                    <execution>
+                        <id>runtime-classpath</id>
+                        <goals>
+                            <goal>build-classpath</goal>
+                        </goals>
+                        <configuration>
+                            <includeScope>runtime</includeScope>
+                            <outputFile>${project.build.directory}/runtime-classpath.txt</outputFile>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>
