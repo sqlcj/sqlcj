@@ -109,3 +109,134 @@ jobs:
           mvn --batch-mode --no-transfer-progress
           -pl sqlcj-maven-plugin -am -DskipTests verify
           "-Dinvoker.mavenHome=${FORKED_MAVEN_HOME}"
+
+  gradle:
+    name: Gradle recipe check on Gradle ${{ matrix.gradle-version }} and Java ${{ matrix.java-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        java-version: ["17", "21"]
+        gradle-version: ["8.14.8", "9.9.3"]
+        include:
+          # The SHA-256 digest published beside each pinned Gradle
+          # distribution. Embedding it keeps a download from being verified by
+          # the host that served it.
+          - gradle-version: "8.14.8"
+            gradle-sha256: 94da89692fc3ca6d2d0ce6bb48548762ea0f1897ba444286f5c7f3759c7af651
+          - gradle-version: "9.9.3"
+            gradle-sha256: 4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Java ${{ matrix.java-version }}
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java-version }}
+          cache: maven
+          cache-dependency-path: pom.xml
+
+      - name: Install Gradle ${{ matrix.gradle-version }} for the recipe build
+        env:
+          GRADLE_VERSION: ${{ matrix.gradle-version }}
+          GRADLE_SHA256: ${{ matrix.gradle-sha256 }}
+        run: |
+          archive="${RUNNER_TEMP}/gradle-${GRADLE_VERSION}-bin.zip"
+          curl --fail --location --silent --show-error --output "${archive}" \
+            "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
+          echo "${GRADLE_SHA256}  ${archive}" | sha256sum --check --strict
+          unzip -q "${archive}" -d "${RUNNER_TEMP}"
+          launcher="${RUNNER_TEMP}/gradle-${GRADLE_VERSION}/bin/gradle"
+          "${launcher}" --quiet --version > "${RUNNER_TEMP}/gradle-version.txt"
+          banner=$(grep --max-count=1 '^Gradle ' "${RUNNER_TEMP}/gradle-version.txt")
+          echo "${banner}"
+          if [ "${banner}" != "Gradle ${GRADLE_VERSION}" ]; then
+            echo "the pinned launcher reports '${banner}' instead of Gradle ${GRADLE_VERSION}"
+            exit 1
+          fi
+          echo "GRADLE_LAUNCHER=${launcher}" >> "${GITHUB_ENV}"
+
+      # Staging cannot be separated from the invoker projects, so this also
+      # reruns them. The recipe build resolves 'org.sqlcj' from the repository
+      # it writes and from nowhere else.
+      - name: Stage the sqlcj artifacts for the recipe build
+        run: >-
+          mvn --batch-mode --no-transfer-progress
+          -pl sqlcj-maven-plugin -am -DskipTests verify
+
+      - name: Read the staged sqlcj version
+        run: |
+          staged_repository="${GITHUB_WORKSPACE}/sqlcj-maven-plugin/target/local-repo"
+          versions=$(
+            find "${staged_repository}/org/sqlcj/sqlcj-cli" \
+              -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort
+          )
+          if [ "$(printf '%s\n' "${versions}" | grep --count .)" -ne 1 ]; then
+            echo "the staged command line tool has versions '${versions}' instead of exactly one"
+            exit 1
+          fi
+          echo "the staged sqlcj version is ${versions}"
+          echo "SQLCJ_STAGED_REPOSITORY=${staged_repository}" >> "${GITHUB_ENV}"
+          echo "SQLCJ_STAGED_VERSION=${versions}" >> "${GITHUB_ENV}"
+
+      # Gradle runs on a copy outside the repository, with a Gradle user home
+      # of its own, so the tree gains no 'build/' and no '.gradle/'.
+      - name: Generate, compile, and test through the Gradle recipe
+        run: |
+          project="${RUNNER_TEMP}/gradle-recipe"
+          cp -R sqlcj-cli/src/it/gradle-recipe "${project}"
+          echo "GRADLE_RECIPE_PROJECT=${project}" >> "${GITHUB_ENV}"
+          "${GRADLE_LAUNCHER}" \
+            --no-daemon \
+            --console=plain \
+            --warning-mode=fail \
+            --gradle-user-home "${RUNNER_TEMP}/gradle-home" \
+            "-Dmaven.repo.local=${SQLCJ_STAGED_REPOSITORY}" \
+            "-PsqlcjVersion=${SQLCJ_STAGED_VERSION}" \
+            --project-dir "${project}" \
+            build
+          report="${project}/build/test-results/test/TEST-com.example.app.AuthorRepositoryTest.xml"
+          if [ ! -f "${report}" ]; then
+            echo "the build left no test report at ${report}"
+            exit 1
+          fi
+          # Gradle passes a build whose tests never ran, so the report has to
+          # hold the one test, run and passed.
+          suite=$(grep --max-count=1 '<testsuite ' "${report}")
+          for expected in 'tests="1"' 'skipped="0"' 'failures="0"' 'errors="0"'; do
+            case "${suite}" in
+              *"${expected}"*) ;;
+              *)
+                echo "the test report does not report ${expected}: ${suite}"
+                exit 1
+                ;;
+            esac
+          done
+          echo "the test report reports ${suite}"
+
+      # 'shell: bash' runs the script with '-o pipefail', so a failed Gradle
+      # exit is not hidden by the exit status of 'tee'.
+      - name: Check that the second build skips generation
+        shell: bash
+        run: |
+          output="${RUNNER_TEMP}/second-build.log"
+          "${GRADLE_LAUNCHER}" \
+            --no-daemon \
+            --console=plain \
+            --warning-mode=fail \
+            --gradle-user-home "${RUNNER_TEMP}/gradle-home" \
+            "-Dmaven.repo.local=${SQLCJ_STAGED_REPOSITORY}" \
+            "-PsqlcjVersion=${SQLCJ_STAGED_VERSION}" \
+            --project-dir "${GRADLE_RECIPE_PROJECT}" \
+            build 2>&1 | tee "${output}"
+          if ! grep --quiet --fixed-strings --line-regexp \
+            '> Task :generateSqlcj UP-TO-DATE' "${output}"; then
+            echo "the second build did not report ':generateSqlcj' up to date:"
+            cat "${output}"
+            exit 1
+          fi
