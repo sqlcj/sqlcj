@@ -58,15 +58,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * Proves the cookbook's SQL recipes against a real PostgreSQL 16 instance: the
- * newsletter fixture's migration and query file generate with no rejected
- * query, the generated tree compiles together with the recipes' hand-written
- * Java, and each recipe returns the rows its section claims against a seeded
+ * Proves the newsletter service against a real PostgreSQL 16 instance: its
+ * migration and its named queries generate with no rejected query, the
+ * generated tree compiles together with the service's hand-written Java, and
+ * each of its ten services returns the rows it claims against a seeded
  * database.
  *
- * <p>The fixture under {@code src/test/resources/cookbook} is the cookbook's
- * single source: its migration, its named SQL, and the ten recipe classes,
- * which live in the hand-written root package and import the generated
+ * <p>The fixture under {@code src/test/resources/cookbook} is the scenario's
+ * single source: its migration, its named SQL, and the ten hand-written
+ * service classes, which live in the root package and import the generated
  * repository, row records, and enum from its subpackages.
  *
  * <p>The whole class is skipped when Docker is unavailable, so that
@@ -75,7 +75,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  * turns an unavailable Docker into a failure instead of a skip.
  */
 @EnabledIf("dockerAvailable")
-class CookbookIntegrationTest {
+class NewsletterServiceIntegrationTest {
 
     /**
      * System property that forbids skipping these tests. Continuous
@@ -180,7 +180,7 @@ class CookbookIntegrationTest {
 
         classLoader = new URLClassLoader(
             new URL[] { generateAndCompile().toUri().toURL() },
-            CookbookIntegrationTest.class.getClassLoader()
+            NewsletterServiceIntegrationTest.class.getClassLoader()
         );
     }
 
@@ -706,7 +706,7 @@ class CookbookIntegrationTest {
 
     /** One cookbook fixture file, resolved from the test classpath. */
     private static Path resource(String name) throws Exception {
-        URL url = CookbookIntegrationTest.class.getResource("/" + name);
+        URL url = NewsletterServiceIntegrationTest.class.getResource("/" + name);
 
         assertNotNull(url, "missing cookbook fixture: " + name);
 
