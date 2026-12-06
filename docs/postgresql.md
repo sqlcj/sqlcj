@@ -153,10 +153,9 @@ outcome of the surrounding call does not change it.
 The helper covers one transaction over one connection. Anything else a
 transaction may need, such as a `setTransactionIsolation` level, a savepoint, or
 a `SET LOCAL` statement, is applied by the application on a connection it
-obtains and owns itself, with repositories bound over
-`new JdbcQueryExecutor(connection)` and with `commit` or `rollback` called by
-the application, as the table above describes. sqlcj has no API of its own for
-any of them.
+obtains and owns itself. The application binds its repositories over
+`new JdbcQueryExecutor(connection)` and calls `commit` or `rollback` itself, as
+the table above describes. sqlcj has no API of its own for any of them.
 
 In both paths the `PreparedStatement` and any `ResultSet` opened for an
 operation are closed before that operation returns, on success, on a cardinality
@@ -211,11 +210,11 @@ driver reported:
 | any other code, or none | any other failure | `QueryExecutionException` |
 
 `QueryExecutionException.sqlState()` returns the SQLSTATE of the underlying
-`SQLException`, so a code no row above covers stays reachable all the same,
-and `null` when the cause is no `SQLException`, as for a cardinality failure,
-or when the driver reported no code, and `null` as well for a failure no
-database reported at all, such as the read of a column the model states
-non-null that found a SQL `NULL`, which is described below.
+`SQLException`, so a code no row above covers stays reachable all the same.
+It returns `null` when the cause is no `SQLException`, as for a cardinality
+failure, or when the driver reported no code. It returns `null` as well for a
+failure no database reported at all, such as the read of a column the model
+states non-null that found a SQL `NULL`, which is described below.
 
 The exceptions carry no constraint name: the JDBC API does not expose one, and
 the runtime depends on no driver. The name PostgreSQL reported is in the
@@ -265,10 +264,10 @@ A read of a column or value the model states non-null fails where it is read
 when the database returns SQL `NULL` there all the same. The generated mapper
 reads such a column through `NotNullColumn`, so the failure is
 raised instead of a `null` reaching a component the generated API declares
-non-null. Nullness is the model's rather than the declaration's: a column a
+non-null. Nullness is the model's rather than the declaration's. A column a
 null-extended source contributes on its own is nullable however its table
 declares it, so it keeps its plain read and reads back as `null` for an
-unmatched row, while a whole row such a source contributes is instead the
+unmatched row. A whole row such a source contributes is instead the
 nullable component, guarded by `SqlRow.isNull`, whose own `NOT NULL` columns
 are read through `NotNullColumn` inside that guard. For a direct column the
 model states non-null, which is a column
@@ -288,7 +287,7 @@ database refusing a write of `NULL` into a `NOT NULL` column, reported as
 `23502`.
 
 An unchecked failure of the row mapper of a `:one`, `:optional`, or `:many`
-read is reported the same way: it is rethrown as a plain
+read is reported the same way. It is rethrown as a plain
 `QueryExecutionException` naming the query and the repository, with the
 mapper's own exception as its cause, so a mapping failure says which call it
 belongs to. One such failure carries more than its message. An enum label the
@@ -333,18 +332,17 @@ an empty array. Its transaction handling follows the connection it runs on:
 - On a caller-owned connection the batch never commits, rolls back, or changes
   auto-commit, as no other operation does either. With the PostgreSQL driver a
   failed batch on a caller-owned connection in auto-commit mode is not atomic
-  and may leave the rows written before the failing one committed, so a batch
-  on a caller-owned connection is run with auto-commit disabled or through
-  `JdbcTransactions`.
+  and may leave the rows written before the failing one committed. Such a batch
+  is therefore run with auto-commit disabled or through `JdbcTransactions`.
 
 Every `SQLException` a batch raises, a `java.sql.BatchUpdateException`
 included, is translated exactly as every other operation's is, by the SQLSTATE
-of that exception itself, and a failure to roll back, to restore auto-commit,
+of that exception itself. A failure to roll back, to restore auto-commit,
 or to close the obtained connection that follows it is attached to that
 failure as a suppressed `QueryExecutionException`. An unchecked failure of a batch on a
 connection obtained from a `DataSource` is rethrown unchanged, as the same
 instance, after the batch is rolled back, when auto-commit was disabled for it,
-and the connection is closed, with a rollback, restore, or close failure
+and the connection is closed. A rollback, restore, or close failure is
 attached to it as a suppressed `QueryExecutionException`.
 
 The counts a batch returns are the driver's own. The PostgreSQL driver reports
@@ -352,7 +350,7 @@ the exact affected-row count of each statement of the batch, `0` for a
 statement that affected no row included. With `reWriteBatchedInserts=true` it
 rewrites a group of batched inserts into one multi-row insert and then reports
 `java.sql.Statement.SUCCESS_NO_INFO`, which is `-2`, for every row of that
-group, while a row left outside the rewritten group reports its real count: a
+group. A row left outside the rewritten group reports its real count, so a
 three-row insert batch reports `-2`, `-2`, `1`. Batched updates and deletes are
 never rewritten and report exact counts.
 
@@ -403,7 +401,7 @@ The `org.sqlcj:sqlcj-spring-boot-starter` configures exactly this executor for
 a Spring Boot 4 application and registers its generated repositories as beans.
 It also wraps the executor so that a failure raises the Spring
 `DataAccessException` a `JdbcTemplate` over the same `DataSource` raises,
-rather than the exception of the mapping above; [Spring](spring.md) documents
+rather than the exception of the mapping above. [Spring](spring.md) documents
 the starter, that translation, and the configurations an application writes
 itself. Neither the runtime nor the generated code depends on Spring or
 on a JPA provider, which sqlcj's own tests use to verify the behavior above.
@@ -490,7 +488,7 @@ order the files are read in.
   `RENAME VALUE` forms listed in [Enum Types](#enum-types), and the
   `CREATE DOMAIN`, `ALTER DOMAIN ... RENAME TO`, and `DROP DOMAIN` forms listed
   in [Domain Types](#domain-types) update the schema
-  model, and every other statement a schema file records is accepted and
+  model. Every other statement a schema file records is accepted and
   leaves it unchanged. Only the few
   statements listed in [Ignored Statements](#ignored-statements) are rejected
   instead, because sqlcj cannot tell what they would do to the model.
@@ -512,9 +510,9 @@ order the files are read in.
   compared without its SQL identifier delimiters and case-insensitively, as
   every other name is.
 - A table or a type qualified with any other schema is invisible, `public`
-  included when the group models another: sqlcj never models it, every
+  included when the group models another: sqlcj never models it. Every
   statement whose own table or type stands there is ignored before anything it
-  names is resolved, and a query that names such a table is rejected as
+  names is resolved. A query that names such a table is rejected as
   `<schema>.<t> belongs to schema <schema>, which this query group does not
   model; it models schema <modeled>. Set sql[].namespace to <schema> to model
   that schema instead.`, whether or not the snapshot creates it.
@@ -554,9 +552,9 @@ over an operator and one with a `COLLATE` and a `NOT NULL DEFAULT`; see
 
 A dump writes a partition as a plain `CREATE TABLE` followed by
 `ALTER TABLE ONLY ... ATTACH PARTITION`, so the partition is modeled with its
-own columns and then linked to its partitioned table, and it qualifies every
-table, type, and column type with the schema it stands in, which the group
-models when `sql[].namespace` names it. A dump of a database built by a
+own columns and then linked to its partitioned table. A dump also qualifies
+every table, type, and column type with the schema it stands in, which the
+group models when `sql[].namespace` names it. A dump of a database built by a
 migration history that changes the schema only through statements sqlcj reads
 therefore generates the same Java as that history, whether that history writes
 its names unqualified, as a migration tool with a default schema applies them,
@@ -661,12 +659,12 @@ and what sqlcj reads of it.
 ## Names
 
 A table, column, or alias name works unquoted wherever PostgreSQL itself accepts
-it unquoted: a word that is no PostgreSQL keyword at all, such as `settings` or
-`uuid`, and a word its `pg_get_keywords()` lists in category `U` or `C`, which
-are the 370 keywords PostgreSQL does not reserve, such as `comment`, `prior`,
-`position`, and `day`. sqlcj's own SQL parser keeps keywords of its own, so such
-a word is classified as a name from the tokens around it before the statement is
-parsed.
+it unquoted. That covers a word that is no PostgreSQL keyword at all, such as
+`settings` or `uuid`. It covers a word its `pg_get_keywords()` lists in category
+`U` or `C` as well, which are the 370 keywords PostgreSQL does not reserve, such
+as `comment`, `prior`, `position`, and `day`. sqlcj's own SQL parser keeps
+keywords of its own, so such a word is classified as a name from the tokens
+around it before the statement is parsed.
 
 The rule holds as a table or a column name in every schema statement sqlcj
 models — the `CREATE TABLE`, `ALTER TABLE`, and `DROP TABLE` forms of
@@ -678,10 +676,10 @@ whose defining query follows the query rule. An
 positions a query reads such a name in, and the few that still fail, are listed
 in [Queries](queries.md#names).
 
-Nothing is rewritten to read a name: no name is quoted, moved, or folded, so the
+Nothing is rewritten to read a name: no name is quoted, moved, or folded. So the
 executable SQL keeps every name exactly as the schema and the query write it,
-each `<path>:<line>:` location of a diagnostic stands at the written line and
-column, and a word keeps its keyword meaning wherever it is one, as in
+and each `<path>:<line>:` location of a diagnostic stands at the written line
+and column. A word keeps its keyword meaning wherever it is one, as in
 `extract(day FROM at)` and `interval '1' day`.
 
 `current` is the one exception. sqlcj's parser reads `current` and a following
@@ -768,7 +766,7 @@ Each mapped type listed above and `SqlInterval` is imported by the file that
 names it — `java.time.LocalDate`, `java.time.LocalTime`,
 `java.time.LocalDateTime`, `java.time.OffsetDateTime`, `java.math.BigDecimal`,
 `java.util.UUID`, `java.util.List` for an array component or parameter, and
-`org.sqlcj.runtime.SqlInterval` — and is written there by its simple name; the
+`org.sqlcj.runtime.SqlInterval` — and is written there by its simple name. The
 remaining types need no import. A generated enum belongs to
 `<java.package>.enums`, so it is imported from there and used by its simple
 name: by the repository whose queries read or bind that enum type, and by a row
@@ -944,8 +942,8 @@ left:
 
 An `ALTER TYPE` written in a form sqlcj's parser cannot read, such as a
 qualified `RENAME TO` target, several actions joined by commas, or
-`SET (...)`, is rejected as unreadable type DDL, unless its own type is
-qualified with a schema other than the modeled one, which is ignored; see
+`SET (...)`, is rejected as unreadable type DDL. It is ignored instead when its
+own type is qualified with a schema other than the modeled one; see
 [Ignored Statements](#ignored-statements).
 
 Type names are matched case-insensitively, after their SQL identifier
@@ -954,7 +952,7 @@ models one namespace, a type name resolves by its unqualified name, so under
 the default `CREATE TYPE public.stage_setting` and
 `CREATE TYPE "public"."stage_setting"` declare the type `stage_setting` and
 replace a modeled `stage_setting` rather
-than adding a second enum, and `ADD VALUE`, `RENAME VALUE`, and `RENAME TO`
+than adding a second enum. `ADD VALUE`, `RENAME VALUE`, and `RENAME TO`
 written through `public.stage_setting` act on that one type and name it
 unqualified in their diagnostics. A statement that repeats a label, or that
 refers to a type or a label that is not modeled, is rejected as PostgreSQL
@@ -1077,7 +1075,7 @@ generates `List<String> tags` and `List<StageSetting> past`.
   `TEXT`, or `CITEXT` column, so an array column is rejected there.
 - A reference written with a subscript or a slice, such as `tags[1]`,
   `tags[1:2]`, or `s.tags[1]`, reads one element or one range rather than the
-  column, so it is not a direct column anywhere: it types no result column and
+  column, so it is not a direct column anywhere. It types no result column and
   no placeholder, and a cast states the type of either. See
   [Queries](queries.md#projections).
 - The `= ANY` list predicate is the one analyzed array operator: a placeholder
@@ -1107,7 +1105,7 @@ connection the operation runs on and binds it with
 `PreparedStatement.setArray`. A nullable array column is read with
 `SqlArray.getList(resultSet, position, <Type>.class)`, which reads each element
 as a scalar of that type is read, a `String` element with `getString`, for the
-same reason a scalar of one of those types is; an array of an enum is read as
+same reason a scalar of one of those types is. An array of an enum is read as
 `SqlArray.getList(resultSet, position, String.class, <EnumType>::fromValue)`,
 and an array of `INTERVAL` as
 `SqlArray.getList(resultSet, position, String.class, SqlInterval::parse)`. A
@@ -1163,7 +1161,7 @@ are recorded with their declared type; see
 A primary key affects generated Java solely by making every column it lists
 non-null; see [Nulls](#nulls). Beyond that, a recorded primary-key or unique
 constraint is kept in the parsed schema model without being read further in the
-compilation pipeline, so a unique constraint, and a primary key in every other
+compilation pipeline. So a unique constraint, and a primary key in every other
 respect, changes no generated type, method, parameter, or result component.
 "Ignored" means the construct is accepted as valid schema input and is not
 carried into the model at all.
@@ -1189,7 +1187,7 @@ name, so a name qualified with the modeled schema, such as `public.t` under the
 default, is `t`. Such a name qualified with any other schema names a table
 sqlcj leaves unmodeled rather than a modeled `t`: a `LIKE` or `PARTITION OF`
 source fails as `Table not found in schema: <schema>.<t>`, because the created
-table's columns would otherwise be unknown, and an `ATTACH` or
+table's columns would otherwise be unknown. An `ATTACH` or
 `DETACH PARTITION` partition is ignored, like any other partition sqlcj does not
 model.
 
@@ -1239,7 +1237,7 @@ looks them up, after their SQL identifier delimiters are removed.
 
 PostgreSQL applies every column change of a partitioned table to its partitions,
 so a partition created by `PARTITION OF`, or attached by `ATTACH PARTITION` when
-sqlcj models its table, stays linked to its parent: `ADD COLUMN`,
+sqlcj models its table, stays linked to its parent. `ADD COLUMN`,
 `DROP COLUMN`, `RENAME COLUMN`, `ALTER COLUMN ... TYPE`, `SET NOT NULL`, and
 `DROP NOT NULL` on the parent are applied to its partitions as well,
 recursively, so a nested partition follows too. A partition keeps its own name
@@ -1307,7 +1305,7 @@ they state beside the recorded schema, which stays as it stood:
   which table column a view column reads. A view created after the statement
   keeps the nullness its own analysis states.
 - `ALTER TYPE <enum> RENAME TO <new>` renames the enum type of the columns of
-  every view recorded before it, and several renames are applied in the order
+  every view recorded before it. Several renames are applied in the order
   they are stated, so a view column of the renamed type is generated as the
   enum of its newest name. The recorded schema keeps the name the type had,
   because the defining query may name it by that name, as a `'calm'::mood`
@@ -1336,7 +1334,7 @@ names, so a snapshot input models the rename.
 ## Ignored Statements
 
 A schema file records the whole history of a database, not only its tables, so
-one rule decides every statement it states: a statement sqlcj models is applied,
+one rule decides every statement it states. A statement sqlcj models is applied,
 and every other statement is accepted and leaves the schema model exactly as the
 statements and files before it left it. There is no list of accepted kinds to
 keep up to date.
@@ -1383,7 +1381,7 @@ Everything else a migration history holds is ignored, including
   `ALTER SCHEMA`, `CREATE AGGREGATE`, or `CREATE CAST`.
 
 An ignored statement is not resolved against the schema at all, so it may name a
-table or a column the snapshot does not model: a `TRUNCATE` of one is accepted,
+table or a column the snapshot does not model. A `TRUNCATE` of one is accepted,
 and so is a view over one, which is recorded with its own query and fails only
 a query that reads it; see [Views](#views).
 
@@ -1467,7 +1465,7 @@ appends `age` and records nothing else.
 sqlcj's parser has no form of its own for the table-level actions listed from
 `OWNER TO` down in the table above. It reports such an action as the text that
 runs to the end of the statement, so sqlcj splits that text at the commas
-outside parentheses, with its own SQL lexer, and every action in it must be one
+outside parentheses, with its own SQL lexer. Every action in it must be one
 of those. `SET SCHEMA` is not among them: written as the statement's sole
 action, the only form PostgreSQL accepts, it is applied as
 [Ordered Table DDL](#ordered-table-ddl) states, and written beside another
@@ -1557,9 +1555,9 @@ describes.
 
 The column a `JOIN ... USING (...)` or a `NATURAL JOIN` merges is nullable by
 the value PostgreSQL exposes for it, read from both sides before that join
-null-extends either of them: an inner join reads the pair's equal values and a
+null-extends either of them. An inner join reads the pair's equal values and a
 full join coalesces them, so their merged column is nullable only when both
-sides are; a left join reads the left column and a right join the right column,
+sides are. A left join reads the left column and a right join the right column,
 so the merged column is nullable exactly when that side is. No join
 null-extends the columns it merges itself, while a later `RIGHT` or `FULL` join
 of the same group null-extends them, as it does every other source written
@@ -1669,7 +1667,7 @@ parenthesized type arguments removed — followed by `[]` for each declared arra
 dimension, so `xml` is recorded as `XML`, `jsonb[]` as `JSONB[]`,
 and `integer[][]` as `INTEGER[][]`. A `FLOAT` precision PostgreSQL rejects is
 the one type argument kept, so `float(54)` is recorded as `FLOAT(54)` and
-`float(0)[]` as `FLOAT(0)[]`, because `FLOAT` alone names a mapped type; the
+`float(0)[]` as `FLOAT(0)[]`, because `FLOAT` alone names a mapped type. The
 precision of a mapped `FLOAT` is removed like any other type argument, so
 `float(24)[][]` is recorded as `FLOAT[][]`.
 
@@ -1696,7 +1694,7 @@ the column without using its type, such as `WHERE tags IS NULL`.
 An unsupported statement or a schema sqlcj cannot parse stops compilation where
 it stands, because the queries of that entry cannot be analyzed without its
 schema. A query that uses a column of an unmapped type is that query's
-rejection alone: every query of every entry is analyzed, and `sqlcj generate`
+rejection alone. Every query of every entry is analyzed, and `sqlcj generate`
 prints one message per rejected query on standard error, in configuration order
 and then header-line order, before exiting with status `1`. A schema failure
 prints the rejected queries of the entries analyzed before it and then itself.
