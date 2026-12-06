@@ -3,7 +3,7 @@ package com.example.newsletter;
 import com.example.newsletter.enums.ArticleStatus;
 import com.example.newsletter.repositories.NewsletterRepository;
 import com.example.newsletter.rows.ArticlesRow;
-import org.sqlcj.runtime.UniqueViolationException;
+import org.sqlcj.runtime.exception.UniqueViolationException;
 
 import java.time.OffsetDateTime;
 import java.util.Optional;

@@ -1,4 +1,4 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.type;
 
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;

@@ -1,6 +1,9 @@
 package org.sqlcj.runtime;
 
 import org.jspecify.annotations.Nullable;
+import org.sqlcj.runtime.exception.QueryExecutionException;
+import org.sqlcj.runtime.exception.TransactionConflictException;
+import org.sqlcj.runtime.exception.TransactionException;
 
 import javax.sql.DataSource;
 import java.sql.Connection;

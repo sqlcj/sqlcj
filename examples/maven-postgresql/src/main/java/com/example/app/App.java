@@ -7,8 +7,8 @@ import com.example.app.db.rows.BooksRow;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.sqlcj.runtime.JdbcTransactions;
-import org.sqlcj.runtime.QueryCardinalityException;
 import org.sqlcj.runtime.QueryExecutor;
+import org.sqlcj.runtime.exception.QueryCardinalityException;
 
 import javax.sql.DataSource;
 import java.util.List;

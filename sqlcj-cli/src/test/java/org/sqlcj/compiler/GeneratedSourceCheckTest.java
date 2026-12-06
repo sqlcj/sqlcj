@@ -95,8 +95,8 @@ class GeneratedSourceCheckTest {
     /**
      * Error Prone with every check but NullAway disabled, and NullAway in
      * JSpecify mode over the types a {@code @NullMarked} annotation marks,
-     * which is every type generated code declares and the runtime's one
-     * package.
+     * which is every type generated code declares and the runtime's three
+     * packages.
      */
     private static final String ERROR_PRONE_PLUGIN = "-Xplugin:ErrorProne"
         + " -XepDisableAllChecks"

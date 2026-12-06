@@ -2,7 +2,7 @@ package com.example.newsletter;
 
 import org.sqlcj.runtime.JdbcTransactions;
 import org.sqlcj.runtime.TransactionCallback;
-import org.sqlcj.runtime.TransactionConflictException;
+import org.sqlcj.runtime.exception.TransactionConflictException;
 
 /**
  * A bounded retry of a transaction the database could not run concurrently

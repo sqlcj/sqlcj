@@ -13,19 +13,19 @@ import org.postgresql.util.PSQLException;
 import org.sqlcj.config.Config;
 import org.sqlcj.config.JavaConfig;
 import org.sqlcj.config.SqlConfig;
-import org.sqlcj.runtime.CheckViolationException;
-import org.sqlcj.runtime.ForeignKeyViolationException;
 import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.sqlcj.runtime.JdbcTransactions;
-import org.sqlcj.runtime.NotNullViolationException;
-import org.sqlcj.runtime.QueryCardinalityException;
-import org.sqlcj.runtime.QueryExecutionException;
 import org.sqlcj.runtime.QueryExecutor;
-import org.sqlcj.runtime.QueryTimeoutException;
-import org.sqlcj.runtime.SqlInterval;
-import org.sqlcj.runtime.TransactionConflictException;
-import org.sqlcj.runtime.UniqueViolationException;
-import org.sqlcj.runtime.UnmappableValueException;
+import org.sqlcj.runtime.exception.CheckViolationException;
+import org.sqlcj.runtime.exception.ForeignKeyViolationException;
+import org.sqlcj.runtime.exception.NotNullViolationException;
+import org.sqlcj.runtime.exception.QueryCardinalityException;
+import org.sqlcj.runtime.exception.QueryExecutionException;
+import org.sqlcj.runtime.exception.QueryTimeoutException;
+import org.sqlcj.runtime.exception.TransactionConflictException;
+import org.sqlcj.runtime.exception.UniqueViolationException;
+import org.sqlcj.runtime.exception.UnmappableValueException;
+import org.sqlcj.runtime.type.SqlInterval;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
@@ -4986,10 +4986,11 @@ class PostgresIntegrationTest {
 
     /**
      * Proves that an {@code INTERVAL} round trips through generated code as the
-     * exact {@code org.sqlcj.runtime.SqlInterval} value PostgreSQL stores: a
-     * value holding months, days, and a time part, a negative value, an array
-     * holding a null element, and a null scalar are all written and read back
-     * unchanged, and a read filters on {@code now() - :age::interval}.
+     * exact {@code org.sqlcj.runtime.type.SqlInterval} value PostgreSQL
+     * stores: a value holding months, days, and a time part, a negative value,
+     * an array holding a null element, and a null scalar are all written and
+     * read back unchanged, and a read filters on
+     * {@code now() - :age::interval}.
      *
      * <p>One row is written on a caller-owned connection whose session
      * {@code IntervalStyle} is {@code sql_standard} and read back on the

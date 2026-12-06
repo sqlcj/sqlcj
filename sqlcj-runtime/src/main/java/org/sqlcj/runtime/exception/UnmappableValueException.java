@@ -1,6 +1,7 @@
-package org.sqlcj.runtime;
+package org.sqlcj.runtime.exception;
 
 import org.jspecify.annotations.Nullable;
+import org.sqlcj.runtime.JdbcQueryExecutor;
 
 /**
  * Thrown when a value the database returned has no representation in the

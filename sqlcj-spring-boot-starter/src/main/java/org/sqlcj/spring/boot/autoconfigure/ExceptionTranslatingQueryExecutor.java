@@ -9,11 +9,11 @@ import org.springframework.dao.TypeMismatchDataAccessException;
 import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.SQLExceptionTranslator;
-import org.sqlcj.runtime.QueryCardinalityException;
-import org.sqlcj.runtime.QueryExecutionException;
 import org.sqlcj.runtime.QueryExecutor;
 import org.sqlcj.runtime.RowMapper;
-import org.sqlcj.runtime.UnmappableValueException;
+import org.sqlcj.runtime.exception.QueryCardinalityException;
+import org.sqlcj.runtime.exception.QueryExecutionException;
+import org.sqlcj.runtime.exception.UnmappableValueException;
 
 import java.sql.SQLException;
 import java.util.List;

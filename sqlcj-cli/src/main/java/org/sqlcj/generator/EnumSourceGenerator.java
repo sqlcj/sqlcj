@@ -13,7 +13,7 @@ import java.util.stream.IntStream;
 final class EnumSourceGenerator {
 
     /** The runtime failure one unmapped enum label is reported with. */
-    private static final String UNMAPPABLE_VALUE_EXCEPTION = "org.sqlcj.runtime.UnmappableValueException";
+    private static final String UNMAPPABLE_VALUE_EXCEPTION = "org.sqlcj.runtime.exception.UnmappableValueException";
 
     /** The generator these generated sources belong to. */
     private final JavaCodeGenerator generator;

@@ -16,9 +16,9 @@ import java.time.OffsetDateTime;
  * opens, and it binds its own repository over that transaction's executor, so
  * both writes take part in the same transaction. A normal return commits it;
  * any failure, such as the
- * {@link org.sqlcj.runtime.UniqueViolationException} of a replacement whose
- * slug is already taken, rolls the archiving back too and reaches the caller
- * unchanged.
+ * {@link org.sqlcj.runtime.exception.UniqueViolationException} of a
+ * replacement whose slug is already taken, rolls the archiving back too and
+ * reaches the caller unchanged.
  */
 public final class ArticleReplacement {
 
