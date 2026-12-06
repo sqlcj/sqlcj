@@ -63,15 +63,21 @@
             <scope>provided</scope>
         </dependency>
         <!--
-            The integration-test projects under src/it consume the runtime and
-            the bill of materials. Declaring them here makes the reactor build
-            them before this module and lets the invoker stage them into its
-            isolated local repository. Test scope is not transitive, so a
-            plugin user resolves nothing more.
+            The integration-test projects under src/it consume the runtime, the
+            Spring Boot starter, and the bill of materials. Declaring them here
+            makes the reactor build them before this module and lets the
+            invoker stage them into its isolated local repository. Test scope
+            is not transitive, so a plugin user resolves nothing more.
         -->
         <dependency>
             <groupId>org.sqlcj</groupId>
             <artifactId>sqlcj-runtime</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.sqlcj</groupId>
+            <artifactId>sqlcj-spring-boot-starter</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
