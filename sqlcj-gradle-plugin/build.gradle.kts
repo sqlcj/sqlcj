@@ -4,6 +4,7 @@ import org.xml.sax.InputSource
 
 plugins {
     `java-gradle-plugin`
+    `maven-publish`
 }
 
 /**
