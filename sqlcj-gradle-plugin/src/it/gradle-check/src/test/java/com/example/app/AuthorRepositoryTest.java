@@ -24,10 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Runs the repository the staged command line tool generated from this
- * project's {@code sqlcj.yaml}, through the Gradle recipe's
- * {@code generateSqlcj} task, against PostgreSQL and the staged runtime's
- * {@link JdbcQueryExecutor}.
+ * Runs the repository the Gradle plugin's {@code generateSqlcj} task
+ * generated from this project's {@code sqlcj.yaml}, against PostgreSQL and the
+ * staged runtime's {@link JdbcQueryExecutor}.
  */
 class AuthorRepositoryTest {
 

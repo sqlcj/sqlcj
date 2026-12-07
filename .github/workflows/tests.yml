@@ -90,7 +90,7 @@ jobs:
           "-Dinvoker.mavenHome=${FORKED_MAVEN_HOME}"
 
   gradle:
-    name: Gradle recipe check on Gradle ${{ matrix.gradle-version }} and Java ${{ matrix.java-version }}
+    name: Gradle plugin check on Gradle ${{ matrix.gradle-version }} and Java ${{ matrix.java-version }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -120,7 +120,7 @@ jobs:
           cache: maven
           cache-dependency-path: pom.xml
 
-      - name: Install Gradle ${{ matrix.gradle-version }} for the recipe build
+      - name: Install Gradle ${{ matrix.gradle-version }} for the plugin and the check
         env:
           GRADLE_VERSION: ${{ matrix.gradle-version }}
           GRADLE_SHA256: ${{ matrix.gradle-sha256 }}
@@ -141,9 +141,9 @@ jobs:
           echo "GRADLE_LAUNCHER=${launcher}" >> "${GITHUB_ENV}"
 
       # Staging cannot be separated from the invoker projects, so this also
-      # reruns them. The recipe build resolves 'org.sqlcj' from the repository
-      # it writes and from nowhere else.
-      - name: Stage the sqlcj artifacts for the recipe build
+      # reruns them. The Gradle builds below resolve 'org.sqlcj' from the
+      # repository it writes and from nowhere else.
+      - name: Stage the sqlcj artifacts for the Gradle builds
         run: >-
           mvn --batch-mode --no-transfer-progress
           -pl sqlcj-maven-plugin -am -DskipTests verify
@@ -165,8 +165,10 @@ jobs:
 
       # The plugin is a Gradle build of its own beside the reactor. It builds
       # at the staged version and resolves 'org.sqlcj' from the staged
-      # repository, which its functional projects resolve from too.
-      - name: Build and test the Gradle plugin
+      # repository, which its functional projects resolve from too. Publishing
+      # the tested plugin and its marker into that repository is what lets the
+      # check below resolve it as a published plugin.
+      - name: Build, test, and stage the Gradle plugin
         run: |
           "${GRADLE_LAUNCHER}" \
             --no-daemon \
@@ -175,7 +177,7 @@ jobs:
             --gradle-user-home "${RUNNER_TEMP}/gradle-home" \
             "-Dmaven.repo.local=${SQLCJ_STAGED_REPOSITORY}" \
             --project-dir sqlcj-gradle-plugin \
-            build
+            build publishToMavenLocal
           report="sqlcj-gradle-plugin/build/test-results/test/TEST-org.sqlcj.gradle.SqlcjPluginFunctionalTest.xml"
           if [ ! -f "${report}" ]; then
             echo "the build left no test report at ${report}"
@@ -197,15 +199,16 @@ jobs:
 
       # Gradle runs on a copy outside the repository, with a Gradle user home
       # of its own, so the tree gains no 'build/' and no '.gradle/'.
-      - name: Generate, compile, and test through the Gradle recipe
+      - name: Generate, compile, and test through the Gradle plugin
         run: |
-          project="${RUNNER_TEMP}/gradle-recipe"
-          cp -R sqlcj-compiler/src/it/gradle-recipe "${project}"
-          echo "GRADLE_RECIPE_PROJECT=${project}" >> "${GITHUB_ENV}"
+          project="${RUNNER_TEMP}/gradle-check"
+          cp -R sqlcj-gradle-plugin/src/it/gradle-check "${project}"
+          echo "GRADLE_CHECK_PROJECT=${project}" >> "${GITHUB_ENV}"
           "${GRADLE_LAUNCHER}" \
             --no-daemon \
             --console=plain \
             --warning-mode=fail \
+            --configuration-cache \
             --gradle-user-home "${RUNNER_TEMP}/gradle-home" \
             "-Dmaven.repo.local=${SQLCJ_STAGED_REPOSITORY}" \
             "-PsqlcjVersion=${SQLCJ_STAGED_VERSION}" \
@@ -232,7 +235,7 @@ jobs:
 
       # 'shell: bash' runs the script with '-o pipefail', so a failed Gradle
       # exit is not hidden by the exit status of 'tee'.
-      - name: Check that the second build skips generation
+      - name: Check that the second build reuses its caches
         shell: bash
         run: |
           output="${RUNNER_TEMP}/second-build.log"
@@ -240,11 +243,18 @@ jobs:
             --no-daemon \
             --console=plain \
             --warning-mode=fail \
+            --configuration-cache \
             --gradle-user-home "${RUNNER_TEMP}/gradle-home" \
             "-Dmaven.repo.local=${SQLCJ_STAGED_REPOSITORY}" \
             "-PsqlcjVersion=${SQLCJ_STAGED_VERSION}" \
-            --project-dir "${GRADLE_RECIPE_PROJECT}" \
+            --project-dir "${GRADLE_CHECK_PROJECT}" \
             build 2>&1 | tee "${output}"
+          if ! grep --quiet --fixed-strings \
+            'Reusing configuration cache' "${output}"; then
+            echo "the second build did not reuse the configuration cache:"
+            cat "${output}"
+            exit 1
+          fi
           if ! grep --quiet --fixed-strings --line-regexp \
             '> Task :generateSqlcj UP-TO-DATE' "${output}"; then
             echo "the second build did not report ':generateSqlcj' up to date:"
