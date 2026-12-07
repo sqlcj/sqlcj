@@ -163,6 +163,38 @@ jobs:
           echo "SQLCJ_STAGED_REPOSITORY=${staged_repository}" >> "${GITHUB_ENV}"
           echo "SQLCJ_STAGED_VERSION=${versions}" >> "${GITHUB_ENV}"
 
+      # The plugin is a Gradle build of its own beside the reactor. It builds
+      # at the staged version and resolves 'org.sqlcj' from the staged
+      # repository, which its functional projects resolve from too.
+      - name: Build and test the Gradle plugin
+        run: |
+          "${GRADLE_LAUNCHER}" \
+            --no-daemon \
+            --console=plain \
+            --warning-mode=fail \
+            --gradle-user-home "${RUNNER_TEMP}/gradle-home" \
+            "-Dmaven.repo.local=${SQLCJ_STAGED_REPOSITORY}" \
+            --project-dir sqlcj-gradle-plugin \
+            build
+          report="sqlcj-gradle-plugin/build/test-results/test/TEST-org.sqlcj.gradle.SqlcjPluginFunctionalTest.xml"
+          if [ ! -f "${report}" ]; then
+            echo "the build left no test report at ${report}"
+            exit 1
+          fi
+          # Gradle passes a build whose tests never ran, so the report has to
+          # hold the functional tests, run and passed.
+          suite=$(grep --max-count=1 '<testsuite ' "${report}")
+          for expected in 'skipped="0"' 'failures="0"' 'errors="0"'; do
+            case "${suite}" in
+              *"${expected}"*) ;;
+              *)
+                echo "the test report does not report ${expected}: ${suite}"
+                exit 1
+                ;;
+            esac
+          done
+          echo "the test report reports ${suite}"
+
       # Gradle runs on a copy outside the repository, with a Gradle user home
       # of its own, so the tree gains no 'build/' and no '.gradle/'.
       - name: Generate, compile, and test through the Gradle recipe
