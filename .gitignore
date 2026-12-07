@@ -1,2 +1,4 @@
 target/
 .idea/
+sqlcj-gradle-plugin/build/
+sqlcj-gradle-plugin/.gradle/

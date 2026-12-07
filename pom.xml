@@ -159,6 +159,18 @@
                 <version>${spotless.plugin.version}</version>
                 <configuration>
                     <java>
+                        <!--
+                            The default source directories of every module,
+                            plus those of the Gradle plugin, which is a Gradle
+                            build of its own beside this reactor and is
+                            therefore reached from here.
+                        -->
+                        <includes>
+                            <include>src/main/java/**/*.java</include>
+                            <include>src/test/java/**/*.java</include>
+                            <include>sqlcj-gradle-plugin/src/main/java/**/*.java</include>
+                            <include>sqlcj-gradle-plugin/src/test/java/**/*.java</include>
+                        </includes>
                         <eclipse>
                             <version>${spotless.eclipse.version}</version>
                             <file>${spotless.java.config}</file>
