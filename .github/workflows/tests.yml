@@ -152,11 +152,11 @@ jobs:
         run: |
           staged_repository="${GITHUB_WORKSPACE}/sqlcj-maven-plugin/target/local-repo"
           versions=$(
-            find "${staged_repository}/org/sqlcj/sqlcj-cli" \
+            find "${staged_repository}/org/sqlcj/sqlcj-compiler" \
               -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort
           )
           if [ "$(printf '%s\n' "${versions}" | grep --count .)" -ne 1 ]; then
-            echo "the staged command line tool has versions '${versions}' instead of exactly one"
+            echo "the staged compiler has versions '${versions}' instead of exactly one"
             exit 1
           fi
           echo "the staged sqlcj version is ${versions}"
@@ -168,7 +168,7 @@ jobs:
       - name: Generate, compile, and test through the Gradle recipe
         run: |
           project="${RUNNER_TEMP}/gradle-recipe"
-          cp -R sqlcj-cli/src/it/gradle-recipe "${project}"
+          cp -R sqlcj-compiler/src/it/gradle-recipe "${project}"
           echo "GRADLE_RECIPE_PROJECT=${project}" >> "${GITHUB_ENV}"
           "${GRADLE_LAUNCHER}" \
             --no-daemon \

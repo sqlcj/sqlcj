@@ -10,9 +10,9 @@
         <version>0.1.0-SNAPSHOT</version>
     </parent>
 
-    <artifactId>sqlcj-cli</artifactId>
+    <artifactId>sqlcj-compiler</artifactId>
 
-    <name>sqlcj cli</name>
+    <name>sqlcj compiler</name>
     <description>SQL compiler and type-safe code generator command line tool</description>
 
     <properties>

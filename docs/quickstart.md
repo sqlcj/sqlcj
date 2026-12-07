@@ -45,8 +45,8 @@ dependency:
 - `org.sqlcj:sqlcj-spring-boot-starter`, which the Spring Boot application of
   section 12 uses in its place;
 - `org.sqlcj:sqlcj-maven-plugin`, which generates inside a Maven build;
-- `org.sqlcj:sqlcj-cli`, the executable command line tool, which the Gradle
-  build of section 13 runs;
+- `org.sqlcj:sqlcj-compiler`, the compiler and its command line tool, which the
+  Gradle build of section 13 runs;
 - `org.sqlcj:sqlcj-bom`, the bill of materials that holds the other four at one
   version.
 
@@ -992,7 +992,7 @@ dependencies {
     implementation("org.postgresql:postgresql:42.7.14")
 
     sqlcj(platform("org.sqlcj:sqlcj-bom:$sqlcjVersion"))
-    sqlcj("org.sqlcj:sqlcj-cli")
+    sqlcj("org.sqlcj:sqlcj-compiler")
 }
 
 /*
@@ -1045,14 +1045,14 @@ coming from Maven Central. After publication `mavenCentral()` on its own is
 enough, and the whole block becomes `repositories { mavenCentral() }`.
 
 The rest is the Maven project's three details in Gradle's terms. The bill of
-materials is imported as a platform, once for the application's own
-classpath and once for the `sqlcj` configuration the tool is resolved through,
-so `sqlcj-runtime` and `sqlcj-cli` are both the one version `gradle.properties`
-names. `generateSqlcj` runs that tool over `sqlcj.yaml` and declares the
-configuration file and the `sql` directory as its inputs, so Gradle regenerates
-when either changes and skips generation when neither has. The generated
-directory is a source directory of the main source set, named by the task that
-produces it, so every compilation generates first.
+materials is imported as a platform, once for the application's own classpath
+and once for the `sqlcj` configuration the tool is resolved through, so
+`sqlcj-runtime` and `sqlcj-compiler` are both the one version
+`gradle.properties` names. `generateSqlcj` runs that tool over `sqlcj.yaml`
+and declares the configuration file and the `sql` directory as its inputs, so
+Gradle regenerates when either changes and skips generation when neither has.
+The generated directory is a source directory of the main source set, named by
+the task that produces it, so every compilation generates first.
 
 Gradle cannot read `java.out` from `sqlcj.yaml`, so the task repeats it in its
 `outputs.dir`. The two values have to agree: an `outputs.dir` that names another
