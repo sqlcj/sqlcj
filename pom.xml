@@ -14,7 +14,7 @@
 
     <modules>
         <module>sqlcj-runtime</module>
-        <module>sqlcj-cli</module>
+        <module>sqlcj-compiler</module>
         <module>sqlcj-maven-plugin</module>
         <module>sqlcj-spring-boot-starter</module>
         <module>sqlcj-bom</module>

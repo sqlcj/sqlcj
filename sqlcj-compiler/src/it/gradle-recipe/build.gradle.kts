@@ -37,7 +37,7 @@ dependencies {
     implementation("org.sqlcj:sqlcj-runtime")
 
     sqlcj(platform("org.sqlcj:sqlcj-bom:$sqlcjVersion"))
-    sqlcj("org.sqlcj:sqlcj-cli")
+    sqlcj("org.sqlcj:sqlcj-compiler")
 
     testImplementation(platform("org.junit:junit-bom:6.1.2"))
     testImplementation("org.junit.jupiter:junit-jupiter")

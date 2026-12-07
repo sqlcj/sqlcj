@@ -57,7 +57,7 @@ class BillOfMaterialsTest {
             List.of(
                 "org.sqlcj:sqlcj-runtime:${project.version}",
                 "org.sqlcj:sqlcj-spring-boot-starter:${project.version}",
-                "org.sqlcj:sqlcj-cli:${project.version}",
+                "org.sqlcj:sqlcj-compiler:${project.version}",
                 "org.sqlcj:sqlcj-maven-plugin:${project.version}"
             ),
             managedDependencies(bom)

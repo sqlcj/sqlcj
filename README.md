@@ -66,7 +66,7 @@ release procedure yet either.
 
 | Artifact | What it is |
 | --- | --- |
-| `org.sqlcj:sqlcj-cli:0.1.0-SNAPSHOT` | The executable command line tool, at `sqlcj-cli/target/sqlcj-cli-0.1.0-SNAPSHOT.jar`. It bundles its own dependencies and starts `org.sqlcj.Main`. |
+| `org.sqlcj:sqlcj-compiler:0.1.0-SNAPSHOT` | The compiler and its executable command line tool, at `sqlcj-compiler/target/sqlcj-compiler-0.1.0-SNAPSHOT.jar`. It bundles its own dependencies and starts `org.sqlcj.Main`. |
 | `org.sqlcj:sqlcj-maven-plugin:0.1.0-SNAPSHOT` | The Maven plugin. Its `generate` goal runs in the `generate-sources` phase, writes what the CLI writes, and registers the generated directory as a compile source root. |
 | `org.sqlcj:sqlcj-runtime:0.1.0-SNAPSHOT` | The dependency of generated code. Its one dependency is `org.jspecify:jspecify`, the annotation-only artifact the runtime and the generated sources state their nullness with, so compiler, YAML, and SQL-parser libraries never reach an application. |
 | `org.sqlcj:sqlcj-spring-boot-starter:0.1.0-SNAPSHOT` | The Spring Boot 4 starter, released at the runtime's version. It brings the runtime, auto-configures the executor over the application's `DataSource`, and registers the generated repositories as beans. |
@@ -78,14 +78,14 @@ the runtime, and refuses to generate against a runtime of another version.
 ## Commands
 
 ```bash
-java -jar sqlcj-cli-0.1.0-SNAPSHOT.jar version          # print the tool version
-java -jar sqlcj-cli-0.1.0-SNAPSHOT.jar --version        # the same, as an option
-java -jar sqlcj-cli-0.1.0-SNAPSHOT.jar -v               # the same, short
-java -jar sqlcj-cli-0.1.0-SNAPSHOT.jar generate         # compile sqlcj.yaml into Java
-java -jar sqlcj-cli-0.1.0-SNAPSHOT.jar                  # list the commands
-java -jar sqlcj-cli-0.1.0-SNAPSHOT.jar --help           # the same, as an option
-java -jar sqlcj-cli-0.1.0-SNAPSHOT.jar -h               # the same, short
-java -jar sqlcj-cli-0.1.0-SNAPSHOT.jar generate --help  # usage of one command
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar version          # print the tool version
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar --version        # the same, as an option
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar -v               # the same, short
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar generate         # compile sqlcj.yaml into Java
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar                  # list the commands
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar --help           # the same, as an option
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar -h               # the same, short
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar generate --help  # usage of one command
 ```
 
 Every version and help form above prints on standard output and exits with
@@ -100,7 +100,7 @@ neither, ends the run with one diagnostic and status `1`.
 from any working directory:
 
 ```bash
-java -jar sqlcj-cli-0.1.0-SNAPSHOT.jar generate --config ../project/sqlcj.yaml
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar generate --config ../project/sqlcj.yaml
 ```
 
 An explicit `--config` path is read exactly as named, with no discovery and no
