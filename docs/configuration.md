@@ -45,8 +45,12 @@ nor the conflict check. A relative value is resolved against that base
 directory, while relative paths inside the file keep resolving against the
 file's own directory. The conflict diagnostic therefore names each caller's
 own override: the goal's ends `remove one or set configFile (-Dsqlcj.config)`
-where the command's ends `remove one or pass --config`. The quickstart's Gradle
-build runs the command line tool, so it passes `--config` itself.
+where the command's ends `remove one or pass --config`. The `org.sqlcj` Gradle
+plugin finds its file by that same rule, in the project directory, wherever
+`gradle` itself is run from; its override is the `sqlcj` block's `configFile`
+property, as in `sqlcj { configFile = file("sqlcj-config.yaml") }`, resolved
+against that same directory, and its conflict diagnostic ends
+`remove one or set sqlcj.configFile`.
 
 ## Version and Help
 
