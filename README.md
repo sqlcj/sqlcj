@@ -55,25 +55,29 @@ release procedure yet either.
 - Java 17 or later for the CLI and for applications that use the generated code.
 - Maven 3.8.7 or any later 3.x release, to build sqlcj and to build a consuming
   project through the Maven plugin. A Gradle project generates with the
-  documented Gradle recipe over the CLI instead, verified on Gradle 8.14.8 and
-  9.9.3.
+  `org.sqlcj` Gradle plugin instead, which needs Gradle 8.14 or a later 8.x or
+  9.x release and is verified on 8.14.8 and 9.9.3.
 - PostgreSQL, reached through the application's own PostgreSQL JDBC driver.
   sqlcj does not ship a driver. Behavior is verified against PostgreSQL 16.
 
 ## Artifacts
 
-`mvn -DskipTests install` produces all five artifacts from this repository:
+`mvn -DskipTests install` produces the five Maven artifacts of this repository.
+The Gradle plugin is a Gradle build of its own beside them, installed at the
+same version by
+`gradle --project-dir sqlcj-gradle-plugin publishToMavenLocal`:
 
 | Artifact | What it is |
 | --- | --- |
 | `org.sqlcj:sqlcj-compiler:0.1.0-SNAPSHOT` | The compiler and its executable command line tool, at `sqlcj-compiler/target/sqlcj-compiler-0.1.0-SNAPSHOT.jar`. It bundles its own dependencies and starts `org.sqlcj.Main`. |
 | `org.sqlcj:sqlcj-maven-plugin:0.1.0-SNAPSHOT` | The Maven plugin. Its `generate` goal runs in the `generate-sources` phase, writes what the CLI writes, and registers the generated directory as a compile source root. |
+| `org.sqlcj:sqlcj-gradle-plugin:0.1.0-SNAPSHOT` | The Gradle plugin, applied as the plugin id `org.sqlcj`. Applying it applies the `java` plugin, registers the `generateSqlcj` task, which writes what the CLI writes, and adds the generated directory to the main source set. |
 | `org.sqlcj:sqlcj-runtime:0.1.0-SNAPSHOT` | The dependency of generated code. Its one dependency is `org.jspecify:jspecify`, the annotation-only artifact the runtime and the generated sources state their nullness with, so compiler, YAML, and SQL-parser libraries never reach an application. |
 | `org.sqlcj:sqlcj-spring-boot-starter:0.1.0-SNAPSHOT` | The Spring Boot 4 starter, released at the runtime's version. It brings the runtime, auto-configures the executor over the application's `DataSource`, and registers the generated repositories as beans. |
 | `org.sqlcj:sqlcj-bom:0.1.0-SNAPSHOT` | The bill of materials. A project imports it once and declares no sqlcj dependency version. |
 
-A project uses one version for every sqlcj artifact; the plugin enforces it for
-the runtime, and refuses to generate against a runtime of another version.
+A project uses one version for every sqlcj artifact; both plugins enforce it for
+the runtime, and refuse to generate against a runtime of another version.
 
 ## Commands
 
@@ -134,8 +138,8 @@ It then builds the same queries into a Spring Boot application on the Spring
 Boot starter, which declares no sqlcj bean of its own and commits and rolls back
 its generated writes with `@Transactional`; see [Spring](docs/spring.md) for the
 Spring configurations in full. Its last step builds the plain application once
-more as a Gradle project, where one task runs the CLI and Gradle compiles its
-output.
+more as a Gradle project, where applying the `org.sqlcj` Gradle plugin is the
+whole generation step.
 
 From there, the [Cookbook](docs/cookbook.md) holds one tested recipe per
 everyday task, each with its SQL, the generated method it calls, and its Java.

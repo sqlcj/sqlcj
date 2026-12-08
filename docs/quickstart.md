@@ -14,8 +14,8 @@ Sections 1 to 11 build that application on the runtime alone. Section 12 then
 builds a second application from the same configuration, the same SQL, and the
 same database, on the `org.sqlcj:sqlcj-spring-boot-starter` instead, where
 Spring Boot owns the data source and the transactions. Section 13 builds the
-plain application once more in Gradle, which generates through the packaged
-command line tool.
+plain application once more in Gradle, which generates through the `org.sqlcj`
+Gradle plugin.
 
 ## 1. Prerequisites
 
@@ -23,8 +23,9 @@ command line tool.
 - Maven 3.8.7 or any later 3.x release, for sections 1 to 12. The sqlcj plugin,
   bill of materials, runtime, and starter those sections use are verified on
   3.8.7, 3.9.16, and 3.10.2.
-- Gradle 8.14.8 or 9.9.3, for section 13 alone, which are the Gradle releases
-  its generation recipe is verified on.
+- Gradle 8.14 or a later 8.x or 9.x release, to build the Gradle plugin in
+  section 2 and to build the Gradle project of section 13. The plugin is
+  verified on 8.14.8 and 9.9.3.
 - Docker, or another way to reach a PostgreSQL 16 server.
 
 ## 2. Get the sqlcj artifacts
@@ -35,34 +36,44 @@ repository:
 
 ```bash
 mvn -f /path/to/sqlcj/pom.xml -DskipTests install
+gradle --project-dir /path/to/sqlcj/sqlcj-gradle-plugin publishToMavenLocal
 ```
 
-That command installs all five sqlcj artifacts at `0.1.0-SNAPSHOT` into the
-local Maven repository, where the projects below resolve them like any other
-dependency:
+The first command installs the five Maven artifacts at `0.1.0-SNAPSHOT` into the
+local Maven repository. The Gradle plugin is a Gradle build of its own beside
+them, so the second command installs it, together with the marker Gradle
+resolves it by, at that same version. The projects below resolve all six like
+any other dependency:
 
 - `org.sqlcj:sqlcj-runtime`, the dependency of generated code;
 - `org.sqlcj:sqlcj-spring-boot-starter`, which the Spring Boot application of
   section 12 uses in its place;
 - `org.sqlcj:sqlcj-maven-plugin`, which generates inside a Maven build;
+- `org.sqlcj:sqlcj-gradle-plugin`, applied as the plugin id `org.sqlcj`, which
+  generates inside a Gradle build, as section 13 does;
 - `org.sqlcj:sqlcj-compiler`, the compiler and its command line tool, which the
-  Gradle build of section 13 runs;
-- `org.sqlcj:sqlcj-bom`, the bill of materials that holds the other four at one
-  version.
+  two plugins run;
+- `org.sqlcj:sqlcj-bom`, the bill of materials that holds the runtime, the
+  starter, the Maven plugin, and the compiler at one version.
 
 Nothing is copied into the new project: there is no `tools` directory and no
 JAR to keep in step by hand.
 
 One project uses one sqlcj version. The generator and the runtime the generated
 code calls must be that same version, so each project below names it once, in
-one property: `sqlcj.version` in a POM, `sqlcjVersion` in `gradle.properties`.
-The imported bill of materials and the generator both take it. The Maven
-plugin checks the runtime the project resolved before it generates anything,
-and refuses a mismatch:
+one property: `sqlcj.version` in a POM, taken by the imported bill of materials
+and the Maven plugin, and `sqlcjVersion` in `gradle.properties`, taken by the
+applied `org.sqlcj` plugin and the imported bill of materials. Each plugin
+checks the runtime the project resolved before it generates anything, and
+refuses a mismatch:
 
 ```text
 [ERROR] sqlcj: The project uses sqlcj-runtime 0.0.1, but sqlcj-maven-plugin is 0.1.0-SNAPSHOT; use one sqlcj version for both, for example by importing org.sqlcj:sqlcj-bom 0.1.0-SNAPSHOT and setting the plugin to the same version
 ```
+
+The Gradle plugin refuses the same mismatch, with the same advice in Gradle's
+terms: import the bill of materials as a platform and apply the plugin at that
+version.
 
 ## 3. Create the project layout
 
@@ -909,10 +920,10 @@ Spring Framework or Spring Boot 3 without the starter.
 
 ## 13. The Gradle build
 
-Gradle has no sqlcj plugin yet, so a Gradle build generates by running the
-packaged command line tool, which writes byte-identical output. This section
-builds the plain application of sections 1 to 11 a third time, with the same
-SQL and the same `App.java`, in a Gradle project beside the other two:
+A Gradle project generates by applying the `org.sqlcj` Gradle plugin, which
+writes what the Maven plugin writes. This section builds the plain application
+of sections 1 to 11 a third time, with the same SQL and the same `App.java`, in
+a Gradle project beside the other two:
 
 ```bash
 cd ..
@@ -954,14 +965,24 @@ java:
 `settings.gradle.kts`:
 
 ```kotlin
+pluginManagement {
+    repositories {
+        mavenLocal()
+    }
+
+    plugins {
+        id("org.sqlcj") version providers.gradleProperty("sqlcjVersion").get()
+    }
+}
+
 rootProject.name = "my-gradle-app"
 ```
 
 `gradle.properties`:
 
 ```properties
-# The one sqlcj version of this project, taken by both the runtime dependency
-# and the command line tool through the bill of materials.
+# The one sqlcj version of this project, taken by both the plugin applied above
+# and the bill of materials the runtime dependency comes from.
 sqlcjVersion=0.1.0-SNAPSHOT
 ```
 
@@ -970,6 +991,7 @@ sqlcjVersion=0.1.0-SNAPSHOT
 ```kotlin
 plugins {
     application
+    id("org.sqlcj")
 }
 
 repositories {
@@ -982,50 +1004,10 @@ repositories {
 
 val sqlcjVersion = providers.gradleProperty("sqlcjVersion").get()
 
-// The command line tool runs in a JVM of its own, so it is resolved through a
-// configuration of its own and never reaches the application's classpath.
-val sqlcj = configurations.create("sqlcj")
-
 dependencies {
     implementation(platform("org.sqlcj:sqlcj-bom:$sqlcjVersion"))
     implementation("org.sqlcj:sqlcj-runtime")
     implementation("org.postgresql:postgresql:42.7.14")
-
-    sqlcj(platform("org.sqlcj:sqlcj-bom:$sqlcjVersion"))
-    sqlcj("org.sqlcj:sqlcj-compiler")
-}
-
-/*
- * Generation is one task that runs the command line tool over the
- * configuration file beside this one. The configuration file and the SQL it
- * names are the task's inputs, matched by their paths relative to the project,
- * and the 'java.out' directory of that configuration file is its output, so
- * Gradle regenerates when the SQL or the configuration changes and skips
- * generation when neither has. Gradle cannot read 'java.out' from
- * 'sqlcj.yaml', so the task repeats it; a value that disagrees with the
- * configuration file leaves the generated sources out of the compilation.
- */
-val generateSqlcj = tasks.register<JavaExec>("generateSqlcj") {
-    classpath = sqlcj
-    mainClass.set("org.sqlcj.Main")
-    args("generate", "--config", "sqlcj.yaml")
-
-    inputs.file("sqlcj.yaml")
-        .withPropertyName("sqlcjConfiguration")
-        .withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.dir("sql")
-        .withPropertyName("sqlDirectory")
-        .withPathSensitivity(PathSensitivity.RELATIVE)
-    outputs.dir(layout.buildDirectory.dir("generated-sources/sqlcj"))
-}
-
-// The generated directory is a source directory of the main source set, named
-// by the task that produces it, so every compilation generates first and the
-// compiler needs no configuration of its own.
-sourceSets {
-    main {
-        java.srcDir(generateSqlcj)
-    }
 }
 
 tasks.compileJava {
@@ -1038,25 +1020,34 @@ application {
 }
 ```
 
-The `repositories` block takes `org.sqlcj` from the local Maven repository
-alone, because nothing is published yet and section 2 installed the artifacts
-there; `exclusiveContent` keeps every other dependency, the driver included,
-coming from Maven Central. After publication `mavenCentral()` on its own is
-enough, and the whole block becomes `repositories { mavenCentral() }`.
+Applying `org.sqlcj` is the whole generation step. The plugin applies Gradle's
+`java` plugin, registers a `generateSqlcj` task over the configuration file in
+the project directory, and adds the directory that task writes to the main
+source set, so every compilation generates first and the Java compilation needs
+no configuration of its own.
 
-The rest is the Maven project's three details in Gradle's terms. The bill of
-materials is imported as a platform, once for the application's own classpath
-and once for the `sqlcj` configuration the tool is resolved through, so
-`sqlcj-runtime` and `sqlcj-compiler` are both the one version
-`gradle.properties` names. `generateSqlcj` runs that tool over `sqlcj.yaml`
-and declares the configuration file and the `sql` directory as its inputs, so
-Gradle regenerates when either changes and skips generation when neither has.
-The generated directory is a source directory of the main source set, named by
-the task that produces it, so every compilation generates first.
+Nothing in the build repeats `sqlcj.yaml`: not the schema and query paths it
+names, and not its `java.out` directory. The plugin reads the file itself, and
+declares the file and the SQL it names as the task's inputs and the configured
+`java.out` directory as its output, so Gradle regenerates when the SQL or the
+configuration changes and skips generation when neither has. The compiler it
+runs is the plugin's own version, resolved through a `sqlcjCompiler`
+configuration of its own, so the command line tool runs in a JVM of its own and
+never reaches the application's classpath.
 
-Gradle cannot read `java.out` from `sqlcj.yaml`, so the task repeats it in its
-`outputs.dir`. The two values have to agree: an `outputs.dir` that names another
-directory leaves the generated sources out of the compilation.
+Both local repositories are there only because nothing is published yet.
+`pluginManagement` resolves the plugin from the local Maven repository, where
+section 2's second command installed it, at the version `gradle.properties`
+names; the `repositories` block takes the `org.sqlcj` artifacts from the same
+place, while `exclusiveContent` keeps every other dependency, the driver
+included, coming from Maven Central. After publication the `pluginManagement`
+block is no longer needed, and the whole `repositories` block becomes
+`repositories { mavenCentral() }`.
+
+The rest is the Maven project's details in Gradle's terms: the bill of materials
+is imported as a platform, so `sqlcj-runtime` is declared without a version and
+`sqlcjVersion` is this project's single sqlcj version, which the plugin and the
+runtime it generates against therefore share.
 
 Empty the two tables the Spring Boot run filled, so that this application starts
 from the same state the plain one did:
