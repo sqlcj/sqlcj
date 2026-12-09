@@ -39,9 +39,9 @@ final class ViewParser {
     );
 
     /** The parser these views are recorded for. */
-    private final DefaultSchemaParser parser;
+    private final DdlSchemaParser parser;
 
-    ViewParser(DefaultSchemaParser parser) {
+    ViewParser(DdlSchemaParser parser) {
         this.parser = parser;
     }
 
@@ -300,7 +300,7 @@ final class ViewParser {
         int index = nameEnd + 1;
 
         while (true) {
-            if (index >= tokens.size() || !DefaultSchemaParser.IDENTIFIER.matcher(tokens.get(index)).matches()) {
+            if (index >= tokens.size() || !DdlSchemaParser.IDENTIFIER.matcher(tokens.get(index)).matches()) {
                 return List.of();
             }
 

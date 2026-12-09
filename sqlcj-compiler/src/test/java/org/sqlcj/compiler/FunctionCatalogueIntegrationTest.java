@@ -10,8 +10,8 @@ import org.postgresql.ds.PGSimpleDataSource;
 import org.sqlcj.config.Config;
 import org.sqlcj.config.JavaConfig;
 import org.sqlcj.config.SqlConfig;
-import org.sqlcj.parser.DefaultQueryParser;
 import org.sqlcj.parser.Query;
+import org.sqlcj.parser.QueryParser;
 import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.sqlcj.runtime.type.SqlInterval;
 import org.testcontainers.DockerClientFactory;
@@ -630,7 +630,7 @@ class FunctionCatalogueIntegrationTest {
     private Map<String, String> queryStatements() throws Exception {
         Map<String, String> statements = new LinkedHashMap<>();
 
-        for (Query query : new DefaultQueryParser().parse(Files.readString(queries())).queries()) {
+        for (Query query : new QueryParser().parse(Files.readString(queries())).queries()) {
             statements.put(
                 query.name(),
                 query.sql()

@@ -203,7 +203,7 @@ final class RowMapperGenerator {
                     .formatted(scope.type(NOT_NULL_COLUMN), position, enumTypeName);
         }
 
-        if (generator.support.isUntypedText(column.type())) {
+        if (column.type().isUntypedText()) {
             return column.nullable()
                 ? "resultSet.getString(%d)".formatted(position)
                 : "%s.getString(resultSet, %d)"
@@ -222,7 +222,7 @@ final class RowMapperGenerator {
                     );
         }
 
-        String javaType = scope.type(generator.support.javaTypeQualifiedName(column.type()));
+        String javaType = scope.type(generator.support.javaTypeMapping.qualifiedName(column.type()));
 
         return column.nullable()
             ? "resultSet.getObject(%d, %s.class)".formatted(position, javaType)
@@ -262,6 +262,6 @@ final class RowMapperGenerator {
         }
 
         return "%s.getList(resultSet, %d, %s.class)"
-            .formatted(reader, position, scope.type(generator.support.javaTypeQualifiedName(column.type())));
+            .formatted(reader, position, scope.type(generator.support.javaTypeMapping.qualifiedName(column.type())));
     }
 }

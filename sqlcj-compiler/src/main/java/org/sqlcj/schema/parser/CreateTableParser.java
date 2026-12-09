@@ -30,9 +30,9 @@ import java.util.Locale;
 final class CreateTableParser {
 
     /** The parser these tables are created for. */
-    private final DefaultSchemaParser parser;
+    private final DdlSchemaParser parser;
 
-    CreateTableParser(DefaultSchemaParser parser) {
+    CreateTableParser(DdlSchemaParser parser) {
         this.parser = parser;
     }
 

@@ -4,6 +4,10 @@ import org.sqlcj.schema.Schema;
 
 import java.util.List;
 
+/**
+ * The compiler takes its schema parser through this interface so that its tests
+ * can substitute one that fails.
+ */
 public interface SchemaParser {
 
     /**

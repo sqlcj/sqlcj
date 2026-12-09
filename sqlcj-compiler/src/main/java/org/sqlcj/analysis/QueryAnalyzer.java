@@ -1332,41 +1332,8 @@ public final class QueryAnalyzer {
      * declared name, and {@code []} after the element name of an array.
      */
     private String sqlTypeName(QueryParameter parameter) {
-        String name = parameter.blankPadded() && parameter.type() == ColumnType.VARCHAR
-            ? "bpchar"
-            : scalarSqlTypeName(parameter);
-
         return parameter.array()
-            ? name + "[]"
-            : name;
-    }
-
-    private String scalarSqlTypeName(QueryParameter parameter) {
-        return switch (parameter.type()) {
-            case INTEGER -> "int4";
-            case BIGINT -> "int8";
-            case SMALLINT -> "int2";
-            case BOOLEAN -> "bool";
-            case VARCHAR -> "varchar";
-            case TEXT -> "text";
-            case DATE -> "date";
-            case TIME -> "time";
-            case TIMESTAMP -> "timestamp";
-            case TIMESTAMP_WITH_TIME_ZONE -> "timestamptz";
-            case DECIMAL -> "numeric";
-            case REAL -> "float4";
-            case DOUBLE_PRECISION -> "float8";
-            case UUID -> "uuid";
-            case BYTEA -> "bytea";
-            case JSON -> "json";
-            case JSONB -> "jsonb";
-            case CITEXT -> "citext";
-            case INET -> "inet";
-            case CIDR -> "cidr";
-            case MACADDR -> "macaddr";
-            case MACADDR8 -> "macaddr8";
-            case INTERVAL -> "interval";
-            case ENUM -> parameter.enumType();
-        };
+            ? parameter.scalarTypeName() + "[]"
+            : parameter.scalarTypeName();
     }
 }

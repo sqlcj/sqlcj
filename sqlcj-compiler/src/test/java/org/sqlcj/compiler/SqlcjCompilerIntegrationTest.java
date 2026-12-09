@@ -24,7 +24,7 @@ import org.sqlcj.runtime.QueryExecutor;
 import org.sqlcj.runtime.RowMapper;
 import org.sqlcj.runtime.exception.QueryCardinalityException;
 import org.sqlcj.schema.Schema;
-import org.sqlcj.schema.parser.DefaultSchemaParser;
+import org.sqlcj.schema.parser.DdlSchemaParser;
 import org.sqlcj.schema.parser.SchemaParser;
 import org.sqlcj.sql.SqlParser;
 
@@ -3807,7 +3807,7 @@ class SqlcjCompilerIntegrationTest {
         CompilationException exception = assertThrows(
             CompilationException.class,
             () -> compileSeamQueries(
-                new DefaultSchemaParser(),
+                new DdlSchemaParser(),
                 (query, schema) -> {
                     throw failure;
                 },
@@ -3844,7 +3844,7 @@ class SqlcjCompilerIntegrationTest {
         CompilationException exception = assertThrows(
             CompilationException.class,
             () -> compileSeamQueries(
-                new DefaultSchemaParser(),
+                new DdlSchemaParser(),
                 defaultQueryAnalysis(),
                 packageName -> new FailingCodeGenerator(
                     new JavaCodeGenerator(packageName),
@@ -3876,7 +3876,7 @@ class SqlcjCompilerIntegrationTest {
         CompilationException exception = assertThrows(
             CompilationException.class,
             () -> compileSeamQueries(
-                new DefaultSchemaParser(),
+                new DdlSchemaParser(),
                 defaultQueryAnalysis(),
                 packageName -> new FailingCodeGenerator(
                     new JavaCodeGenerator(packageName),
@@ -6440,7 +6440,7 @@ class SqlcjCompilerIntegrationTest {
         CompilationException exception = assertThrows(
             CompilationException.class,
             () -> new SqlcjCompiler(
-                new DefaultSchemaParser(),
+                new DdlSchemaParser(),
                 (query, schema) -> {
                     if (query.name().equals("ListUsers")) {
                         throw new NullPointerException("secret");
