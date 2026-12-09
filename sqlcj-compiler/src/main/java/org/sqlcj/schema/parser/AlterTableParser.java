@@ -29,9 +29,9 @@ import java.util.List;
 final class AlterTableParser {
 
     /** The parser these tables are altered for. */
-    private final DefaultSchemaParser parser;
+    private final DdlSchemaParser parser;
 
-    AlterTableParser(DefaultSchemaParser parser) {
+    AlterTableParser(DdlSchemaParser parser) {
         this.parser = parser;
     }
 

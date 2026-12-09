@@ -637,7 +637,7 @@ final class RepositoryMethodGenerator {
             return generateUntypedTextArgument(parameter, name, "format", scope);
         }
 
-        if (generator.support.isUntypedText(parameter.type())) {
+        if (parameter.type().isUntypedText()) {
             return "new " + scope.type(UNTYPED_TEXT) + "(" + name + ")";
         }
 
@@ -687,7 +687,7 @@ final class RepositoryMethodGenerator {
             return "%s.of(%s, %s, %s::format)"
                 .formatted(
                     scope.type(JavaCodeGenerator.SQL_ARRAY),
-                    generator.support.generateStringLiteral(elementTypeName(parameter)),
+                    generator.support.generateStringLiteral(parameter.scalarTypeName()),
                     name,
                     scope.type(JavaCodeGenerator.SQL_INTERVAL)
                 );
@@ -696,48 +696,9 @@ final class RepositoryMethodGenerator {
         return "new %s(%s, %s)"
             .formatted(
                 scope.type(JavaCodeGenerator.SQL_ARRAY),
-                generator.support.generateStringLiteral(elementTypeName(parameter)),
+                generator.support.generateStringLiteral(parameter.scalarTypeName()),
                 name
             );
-    }
-
-    /**
-     * The PostgreSQL name of one array element type, which is the name
-     * {@code Connection.createArrayOf} resolves the array type from. Only the
-     * element types sqlcj maps an array of have one. A blank-padded character
-     * element is named {@code bpchar} rather than {@code varchar}, because
-     * PostgreSQL compares a {@code bpchar} array only with another one.
-     */
-    private String elementTypeName(QueryParameter parameter) {
-        if (parameter.blankPadded() && parameter.type() == ColumnType.VARCHAR) {
-            return "bpchar";
-        }
-
-        return switch (parameter.type()) {
-            case INTEGER -> "int4";
-            case BIGINT -> "int8";
-            case SMALLINT -> "int2";
-            case BOOLEAN -> "bool";
-            case VARCHAR -> "varchar";
-            case TEXT -> "text";
-            case DATE -> "date";
-            case TIME -> "time";
-            case TIMESTAMP -> "timestamp";
-            case TIMESTAMP_WITH_TIME_ZONE -> "timestamptz";
-            case DECIMAL -> "numeric";
-            case REAL -> "float4";
-            case DOUBLE_PRECISION -> "float8";
-            case UUID -> "uuid";
-            case CITEXT -> "citext";
-            case INET -> "inet";
-            case CIDR -> "cidr";
-            case MACADDR -> "macaddr";
-            case MACADDR8 -> "macaddr8";
-            case INTERVAL -> "interval";
-            default -> throw new IllegalStateException(
-                "Column type has no array element type: " + parameter.type()
-            );
-        };
     }
 
     /**

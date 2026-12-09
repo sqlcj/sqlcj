@@ -8,9 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class DefaultQueryParserTest {
+class QueryParserTest {
 
-    private final QueryParser parser = new DefaultQueryParser();
+    private final QueryParser parser = new QueryParser();
 
     /** The names of the accepted queries, in order. */
     private static List<String> names(ParsedQueries parsed) {

@@ -14,7 +14,7 @@ import org.sqlcj.io.GeneratedOutputManifest;
 import org.sqlcj.parser.Query;
 import org.sqlcj.parser.QueryRejection;
 import org.sqlcj.schema.Schema;
-import org.sqlcj.schema.parser.DefaultSchemaParser;
+import org.sqlcj.schema.parser.DdlSchemaParser;
 import org.sqlcj.schema.parser.SchemaParseException;
 import org.sqlcj.schema.parser.SchemaParser;
 import org.sqlcj.sql.ParsedSql;
@@ -41,7 +41,7 @@ public final class SqlcjCompiler {
      */
     private static final String INTERNAL_ERROR_SUFFIX = "; please report this sqlcj defect";
 
-    private final SourceLoader sourceLoader = new DefaultSourceLoader();
+    private final SourceLoader sourceLoader = new SourceLoader();
     private final ParameterGroups parameterGroups = new ParameterGroups();
     private final GeneratedFileWriter generatedFileWriter = new GeneratedFileWriter();
     private final GeneratedOutputManifest generatedOutputManifest = new GeneratedOutputManifest();
@@ -56,7 +56,7 @@ public final class SqlcjCompiler {
 
     public SqlcjCompiler() {
         this(
-            new DefaultSchemaParser(),
+            new DdlSchemaParser(),
             defaultQueryAnalysis(),
             JavaCodeGenerator::new
         );

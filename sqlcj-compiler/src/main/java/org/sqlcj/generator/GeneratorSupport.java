@@ -4,6 +4,7 @@ import org.sqlcj.analysis.QueryColumn;
 import org.sqlcj.analysis.QueryModel;
 import org.sqlcj.parser.QueryType;
 import org.sqlcj.schema.ColumnType;
+import org.sqlcj.type.JavaTypeMapping;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -30,6 +31,9 @@ final class GeneratorSupport {
 
     /** The generator these generated sources belong to. */
     private final JavaCodeGenerator generator;
+
+    /** The Java type each mapped column type is read and bound as. */
+    final JavaTypeMapping javaTypeMapping = new JavaTypeMapping();
 
     GeneratorSupport(JavaCodeGenerator generator) {
         this.generator = generator;
@@ -111,34 +115,6 @@ final class GeneratorSupport {
     }
 
     /**
-     * The fully qualified Java type one mapped column type is read and bound
-     * as, which the file naming it resolves to the name it writes. A
-     * {@code BYTEA} is a primitive array, which belongs to no package.
-     */
-    String javaTypeQualifiedName(ColumnType type) {
-        return switch (type) {
-            case INTEGER -> "java.lang.Integer";
-            case BIGINT -> "java.lang.Long";
-            case SMALLINT -> "java.lang.Short";
-            case BOOLEAN -> "java.lang.Boolean";
-            case VARCHAR, TEXT, JSON, JSONB, CITEXT, INET, CIDR, MACADDR, MACADDR8 -> JavaCodeGenerator.STRING;
-            case DATE -> "java.time.LocalDate";
-            case TIME -> "java.time.LocalTime";
-            case TIMESTAMP -> "java.time.LocalDateTime";
-            case TIMESTAMP_WITH_TIME_ZONE -> "java.time.OffsetDateTime";
-            case DECIMAL -> "java.math.BigDecimal";
-            case REAL -> "java.lang.Float";
-            case DOUBLE_PRECISION -> "java.lang.Double";
-            case UUID -> "java.util.UUID";
-            case BYTEA -> "byte[]";
-            case INTERVAL -> JavaCodeGenerator.SQL_INTERVAL;
-            case ENUM -> throw new IllegalArgumentException(
-                "An enum column has no mapped Java type; its generated enum type is named by the generator"
-            );
-        };
-    }
-
-    /**
      * Indents one member of a generated type, leaving a blank line inside it
      * blank rather than indented, so the generated source carries no trailing
      * whitespace. A line of a generated SQL text block never ends in a space or
@@ -170,7 +146,7 @@ final class GeneratorSupport {
     ) {
         String elementType = type == ColumnType.ENUM
             ? generator.enumTypeQualifiedName(enumType)
-            : javaTypeQualifiedName(type);
+            : javaTypeMapping.qualifiedName(type);
 
         if (array) {
             return (nullable ? nullable(JavaCodeGenerator.LIST, scope) : scope.type(JavaCodeGenerator.LIST))
@@ -291,19 +267,5 @@ final class GeneratorSupport {
                 .replace("\\", "\\\\")
                 .replace("\"", "\\\"")
             + "\"";
-    }
-
-    /**
-     * Reports whether a type's Java text is bound and read as text the database
-     * types itself rather than through the JDBC type of {@code String}.
-     */
-    boolean isUntypedText(ColumnType type) {
-        return type == ColumnType.JSON
-            || type == ColumnType.JSONB
-            || type == ColumnType.CITEXT
-            || type == ColumnType.INET
-            || type == ColumnType.CIDR
-            || type == ColumnType.MACADDR
-            || type == ColumnType.MACADDR8;
     }
 }

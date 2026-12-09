@@ -12,7 +12,7 @@ import org.sqlcj.config.JavaConfig;
 import org.sqlcj.config.SqlConfig;
 import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.sqlcj.schema.Schema;
-import org.sqlcj.schema.parser.DefaultSchemaParser;
+import org.sqlcj.schema.parser.DdlSchemaParser;
 import org.sqlcj.schema.parser.SchemaParseException;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -710,7 +710,7 @@ class KeywordNamesIntegrationTest {
     }
 
     private static Schema parseSchema(String sql) {
-        return new DefaultSchemaParser().parse(
+        return new DdlSchemaParser().parse(
             new Schema(List.of(), List.of(), List.of(), List.of(), "public"),
             sql
         );

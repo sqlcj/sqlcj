@@ -1,8 +1,7 @@
 package org.sqlcj.analysis;
 
 import org.sqlcj.schema.ColumnType;
-import org.sqlcj.type.DefaultTypeResolver;
-import org.sqlcj.type.TypeResolver;
+import org.sqlcj.type.JavaTypeMapping;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -28,7 +27,7 @@ import java.util.Set;
  */
 public final class ParameterGroups {
 
-    private final TypeResolver typeResolver = new DefaultTypeResolver();
+    private final JavaTypeMapping javaTypeMapping = new JavaTypeMapping();
 
     /**
      * The conflicts the analyzed queries of one repository state about their
@@ -78,8 +77,8 @@ public final class ParameterGroups {
                 && parameter.enumType().equalsIgnoreCase(occurrence.enumType());
         }
 
-        return typeResolver.resolve(parameter.type())
-            .equals(typeResolver.resolve(occurrence.type()));
+        return javaTypeMapping.qualifiedName(parameter.type())
+            .equals(javaTypeMapping.qualifiedName(occurrence.type()));
     }
 
     /**
@@ -94,11 +93,20 @@ public final class ParameterGroups {
                 : parameter.enumType();
         }
 
-        String javaType = typeResolver.resolve(parameter.type());
+        String javaType = simpleName(javaTypeMapping.qualifiedName(parameter.type()));
 
         return parameter.array()
             ? "List<" + javaType + ">"
             : javaType;
+    }
+
+    /**
+     * The simple name of one qualified Java type, which a diagnostic writes
+     * because it describes a type rather than naming one to import. A primitive
+     * array, which belongs to no package, is already its own simple name.
+     */
+    private String simpleName(String qualifiedName) {
+        return qualifiedName.substring(qualifiedName.lastIndexOf('.') + 1);
     }
 
     /**

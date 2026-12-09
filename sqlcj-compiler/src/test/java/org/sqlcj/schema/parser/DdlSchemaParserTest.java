@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class DefaultSchemaParserTest {
+class DdlSchemaParserTest {
 
     /** The schema the ordered-DDL tests apply their statements to. */
     private static final String BASE_SCHEMA = """
@@ -133,7 +133,7 @@ class DefaultSchemaParserTest {
         ALTER TABLE stage ADD COLUMN opened_at TIMESTAMP NOT NULL DEFAULT now();
         """;
 
-    private final SchemaParser parser = new DefaultSchemaParser();
+    private final SchemaParser parser = new DdlSchemaParser();
 
     @Test
     void shouldParseTable() {

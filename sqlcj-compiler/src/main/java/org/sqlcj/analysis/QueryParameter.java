@@ -84,6 +84,45 @@ public record QueryParameter(
         this(index, name, type, enumType, array, blankPadded, nullable, null);
     }
 
+    /**
+     * The PostgreSQL name of this parameter's type, which is the name of its
+     * element type for an array. It is the name PostgreSQL gives the type the
+     * runtime binds the parameter as, a blank-padded character type's own
+     * {@code bpchar} included, and an enum type's declared name.
+     */
+    public String scalarTypeName() {
+        if (blankPadded && type == ColumnType.VARCHAR) {
+            return "bpchar";
+        }
+
+        return switch (type) {
+            case INTEGER -> "int4";
+            case BIGINT -> "int8";
+            case SMALLINT -> "int2";
+            case BOOLEAN -> "bool";
+            case VARCHAR -> "varchar";
+            case TEXT -> "text";
+            case DATE -> "date";
+            case TIME -> "time";
+            case TIMESTAMP -> "timestamp";
+            case TIMESTAMP_WITH_TIME_ZONE -> "timestamptz";
+            case DECIMAL -> "numeric";
+            case REAL -> "float4";
+            case DOUBLE_PRECISION -> "float8";
+            case UUID -> "uuid";
+            case BYTEA -> "bytea";
+            case JSON -> "json";
+            case JSONB -> "jsonb";
+            case CITEXT -> "citext";
+            case INET -> "inet";
+            case CIDR -> "cidr";
+            case MACADDR -> "macaddr";
+            case MACADDR8 -> "macaddr8";
+            case INTERVAL -> "interval";
+            case ENUM -> enumType;
+        };
+    }
+
     /** The same parameter, nullable. */
     public QueryParameter asNullable() {
         return nullable

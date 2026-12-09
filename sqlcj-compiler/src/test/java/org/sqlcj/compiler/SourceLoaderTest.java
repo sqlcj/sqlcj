@@ -19,9 +19,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
-class DefaultSourceLoaderTest {
+class SourceLoaderTest {
 
-    private final SourceLoader sourceLoader = new DefaultSourceLoader();
+    private final SourceLoader sourceLoader = new SourceLoader();
 
     @TempDir
     Path tempDir;

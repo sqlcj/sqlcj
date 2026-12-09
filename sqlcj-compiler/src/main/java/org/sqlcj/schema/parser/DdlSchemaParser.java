@@ -28,7 +28,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
-public class DefaultSchemaParser implements SchemaParser {
+public class DdlSchemaParser implements SchemaParser {
 
     /**
      * The words PostgreSQL allows between the verb and {@code TABLE} of a table

@@ -91,7 +91,7 @@ final class SchemaParserSupport {
      */
     int afterTypeName(List<String> tokens, int index) {
         while (true) {
-            if (index >= tokens.size() || !DefaultSchemaParser.IDENTIFIER.matcher(tokens.get(index)).matches()) {
+            if (index >= tokens.size() || !DdlSchemaParser.IDENTIFIER.matcher(tokens.get(index)).matches()) {
                 return -1;
             }
 

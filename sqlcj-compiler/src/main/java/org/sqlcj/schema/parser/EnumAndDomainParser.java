@@ -31,9 +31,9 @@ import java.util.List;
 final class EnumAndDomainParser {
 
     /** The parser these types are applied for. */
-    private final DefaultSchemaParser parser;
+    private final DdlSchemaParser parser;
 
-    EnumAndDomainParser(DefaultSchemaParser parser) {
+    EnumAndDomainParser(DdlSchemaParser parser) {
         this.parser = parser;
     }
 
