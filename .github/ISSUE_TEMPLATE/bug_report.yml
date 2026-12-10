@@ -1,0 +1,70 @@
+name: Bug or wrong result
+description: Report a crash, a misleading diagnostic, generated code that does not compile, or a query that returns the wrong result.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please fill in every field. A report without the schema, the query, and
+        the version is rarely reproducible.
+
+        If sqlcj rejects a query it should accept, use the rejected query form
+        instead. For a suspected security vulnerability, use private
+        vulnerability reporting rather than this form.
+  - type: input
+    id: sqlcj-version
+    attributes:
+      label: sqlcj version
+      description: The version printed by `java -jar sqlcj-compiler-<version>.jar version`, or the `sqlcj.version` or `sqlcjVersion` of your build.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: how-sqlcj-runs
+    attributes:
+      label: How sqlcj runs
+      description: Where generation ran, or which integration the failing code used.
+      options:
+        - Command line
+        - Maven plugin
+        - Gradle plugin
+        - Spring Boot starter
+    validations:
+      required: true
+  - type: input
+    id: postgresql-version
+    attributes:
+      label: PostgreSQL version
+      placeholder: "16.4"
+    validations:
+      required: true
+  - type: textarea
+    id: configuration
+    attributes:
+      label: sqlcj.yaml
+      description: The configuration used for the failing generation.
+      render: yaml
+    validations:
+      required: true
+  - type: textarea
+    id: schema
+    attributes:
+      label: Relevant schema statements
+      description: Only the statements the query depends on, as sqlcj reads them.
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: query
+    attributes:
+      label: The query
+      description: The named query, with its annotation line.
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: The diagnostic, or the wrong result and what you expected
+      description: Paste the full message, or describe the result you observed and the result you expected.
+    validations:
+      required: true

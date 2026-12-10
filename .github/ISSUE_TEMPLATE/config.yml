@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/sqlcj/sqlcj/security/advisories/new
+    about: Report a suspected vulnerability privately through GitHub private vulnerability reporting, not in a public issue.
