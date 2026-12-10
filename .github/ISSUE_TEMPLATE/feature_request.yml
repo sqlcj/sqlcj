@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest a query form, a generated API, or a behavior sqlcj does not have yet.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, and where sqlcj gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: What sqlcj should do instead, including the generated API or the runtime behavior you expect.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example SQL
+      description: A schema and a query that show the request concretely.
+      render: sql
+    validations:
+      required: true

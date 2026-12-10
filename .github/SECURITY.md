@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-sqlcj is a pre-1.0 project and currently has no supported release line. Security fixes target the current code on the `master` branch.
+Until `1.0`, only the newest `0.x` minor release receives security fixes. An older `0.x` minor release receives none, so upgrade to the newest minor release before reporting a vulnerability against an older one.
 
 ## Reporting a Vulnerability
 

@@ -1,0 +1,17 @@
+version: 2
+updates:
+  # The Maven reactor, whose root POM declares every dependency version.
+  - package-ecosystem: maven
+    directory: "/"
+    schedule:
+      interval: weekly
+  # The Gradle plugin, which is a build of its own beside the reactor.
+  - package-ecosystem: gradle
+    directory: "/sqlcj-gradle-plugin"
+    schedule:
+      interval: weekly
+  # The workflow actions, which are pinned by commit.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
