@@ -28,7 +28,7 @@
         <spotless.java.config>${project.basedir}/config/eclipse-java-formatter.xml</spotless.java.config>
         <jspecify.version>1.0.1</jspecify.version>
         <picocli.version>4.7.7</picocli.version>
-        <jackson.version>3.2.4</jackson.version>
+        <jackson.version>3.3.0</jackson.version>
         <jsqlparser.version>5.4</jsqlparser.version>
         <junit.version>6.1.2</junit.version>
         <h2.version>2.4.240</h2.version>
