@@ -31,7 +31,7 @@
         <jackson.version>3.2.4</jackson.version>
         <jsqlparser.version>5.4</jsqlparser.version>
         <junit.version>6.1.2</junit.version>
-        <h2.version>2.4.240</h2.version>
+        <h2.version>2.5.252</h2.version>
         <testcontainers.version>1.21.4</testcontainers.version>
         <postgresql.version>42.7.14</postgresql.version>
         <commons-compress.version>1.28.0</commons-compress.version>
