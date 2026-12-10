@@ -17,7 +17,7 @@
 
     <properties>
         <spotless.java.config>${project.basedir}/../config/eclipse-java-formatter.xml</spotless.java.config>
-        <spring-boot.version>4.0.9</spring-boot.version>
+        <spring-boot.version>4.2.0</spring-boot.version>
     </properties>
 
     <dependencyManagement>
