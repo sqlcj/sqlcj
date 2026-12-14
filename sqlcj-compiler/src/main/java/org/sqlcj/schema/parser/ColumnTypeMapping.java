@@ -88,9 +88,24 @@ public final class ColumnTypeMapping {
         List<DomainType> domains,
         SchemaNamespace namespace
     ) {
-        String elementText = elementText(declaredType.getDataType());
+        return map(declaredType.getDataType(), arrayDimensions(declaredType), enums, domains, namespace);
+    }
+
+    /**
+     * Maps one declared SQL type from the element spelling the statement writes
+     * for it and the array dimensions it states, which is what a schema
+     * statement declares its columns and its domains with, read by the same
+     * rules every declared type is.
+     */
+    MappedType map(
+        String declaredType,
+        int arrayDimensions,
+        List<EnumType> enums,
+        List<DomainType> domains,
+        SchemaNamespace namespace
+    ) {
+        String elementText = elementText(declaredType);
         String typeName = typeName(elementText);
-        int arrayDimensions = arrayDimensions(declaredType);
         boolean array = arrayDimensions == 1;
 
         if (typeName.equals("FLOAT")) {
@@ -354,13 +369,21 @@ public final class ColumnTypeMapping {
      * Returns the canonical spelling of a declared element type: upper case,
      * without type arguments such as a length or a precision, and with single
      * spaces between the remaining words.
+     *
+     * <p>An {@code INTERVAL} keeps its name alone, because the field qualifier
+     * PostgreSQL allows after it, such as {@code YEAR TO MONTH}, selects which
+     * fields a value holds rather than which type it is.
      */
     private String typeName(String elementText) {
-        return TYPE_ARGUMENTS
+        String typeName = TYPE_ARGUMENTS
             .matcher(elementText.toUpperCase(Locale.ROOT))
             .replaceAll(" ")
             .replaceAll("\\s+", " ")
             .trim();
+
+        return typeName.startsWith("INTERVAL ")
+            ? "INTERVAL"
+            : typeName;
     }
 
     /** The mapped type of declared spelling, or {@code null} if unmapped. */

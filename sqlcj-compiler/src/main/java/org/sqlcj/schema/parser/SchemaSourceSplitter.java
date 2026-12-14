@@ -1,41 +1,34 @@
 package org.sqlcj.schema.parser;
 
-import net.sf.jsqlparser.parser.CCJSqlParserConstants;
-import net.sf.jsqlparser.parser.CCJSqlParserTokenManager;
-import net.sf.jsqlparser.parser.SimpleCharStream;
-import net.sf.jsqlparser.parser.StringProvider;
-import net.sf.jsqlparser.parser.Token;
-import net.sf.jsqlparser.parser.TokenMgrException;
-import org.sqlcj.sql.SqlParseReason;
+import org.sqlcj.pgparser.PgParser;
+import org.sqlcj.pgparser.PgParserException;
+import org.sqlcj.pgparser.StatementLocation;
+import org.sqlcj.pgparser.nodes.ScanToken;
+import org.sqlcj.pgparser.nodes.Token;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Splits one schema source into the statements it states, so that each of them
- * is parsed alone and a statement the parser cannot read fails only itself.
+ * is parsed alone and a statement PostgreSQL cannot read fails only itself.
  *
- * <p>The boundaries come from the SQL parser's own token manager, which reports
- * a statement separator outside quoted strings, quoted identifiers, comments,
- * and the untagged {@code $$ ... $$} literal it lexes as one token. A tagged
- * delimiter such as {@code $body$} is lexed as an ordinary word instead, so a
- * tagged body is kept whole here by pairing its delimiters, as PostgreSQL pairs
- * them.
+ * <p>The boundaries and the tokens are PostgreSQL's own: its scanner finds
+ * where each statement begins and how long it is, and reads the whole source as
+ * the tokens the statement rules compare. A quoted string, a quoted
+ * identifier, a comment, and a dollar-quoted body are therefore kept whole as
+ * PostgreSQL keeps them, and a source the scanner rejects fails with
+ * PostgreSQL's own reason.
  *
  * <p>Two line-based rules decide which text of the source is SQL at all, and
- * both run before lexing: a psql meta-command line is blanked, and the first
+ * both run before scanning: a psql meta-command line is blanked, and the first
  * line MyBatis Migrations reads as its undo marker ends the source.
  */
 final class SchemaSourceSplitter {
-
-    /**
-     * The opening delimiter of a tagged dollar-quoted string, which the token
-     * manager may glue to the text that follows it.
-     */
-    private static final Pattern DOLLAR_QUOTE_TAG = Pattern.compile("\\$[A-Za-z_][A-Za-z0-9_]*\\$");
 
     /**
      * The beginning of a line MyBatis Migrations reads as the undo marker of a
@@ -45,191 +38,176 @@ final class SchemaSourceSplitter {
      */
     private static final Pattern UNDO_MARKER = Pattern.compile("[ \t]*(?:--|//)[ \t]*//[ \t]*@UNDO");
 
+    /** The tokens PostgreSQL's scanner reads that state no word of a statement. */
+    private static final Set<Token> SEPARATORS = Set.of(
+        Token.SQL_COMMENT,
+        Token.C_COMMENT,
+        Token.ASCII_59
+    );
+
     private SchemaSourceSplitter() {
     }
 
     /**
-     * One statement of a schema source: its own SQL text including the
-     * separator, the line and column it begins on in the whole source, and the
-     * images of its tokens without that separator.
-     */
-    record SourceStatement(String sql, int line, int column, List<String> tokens) {
-    }
-
-    /**
-     * The statements of one schema source, in order. A separator with no tokens
-     * before it states no statement, and text after the last separator is one
-     * statement of its own, which the parser then rejects as PostgreSQL does.
+     * The statements of one schema source, in order. A boundary with no tokens
+     * before it states no statement, and text PostgreSQL's scanner leaves
+     * outside every boundary, which is what an unclosed parenthesis leaves, is
+     * one statement of its own, which the parser then rejects as PostgreSQL
+     * does.
      *
      * <p>The source ends at the first line MyBatis Migrations reads as its undo
      * marker, so an undo section MyBatis skips states no statement here either.
      *
      * <p>A psql meta-command line, such as the {@code \restrict} lines recent
-     * {@code pg_dump} releases write, is blanked before lexing, because its
+     * {@code pg_dump} releases write, is blanked before scanning, because its
      * first character is a lexical error. Blanking keeps every later line and
      * column, and ending the source keeps every earlier one, so a reported
      * position is always a position in the source as the user wrote it.
      */
-    static List<SourceStatement> split(String source) {
-        String lexable = blankMetaCommandLines(endAtUndoMarker(source));
-        int[] lineStarts = lineStarts(lexable);
+    static List<SourceStatement> split(PgParser parser, String source) {
+        String scannable = blankMetaCommandLines(endAtUndoMarker(source));
+        SourcePositions positions = new SourcePositions(scannable);
 
-        List<SourceStatement> statements = new ArrayList<>();
-        List<String> tokens = new ArrayList<>();
-        int start = -1;
-
-        CCJSqlParserTokenManager tokenManager = tokenManager(lexable, 1, 1);
+        List<StatementLocation> locations;
+        List<ScanToken> tokens;
 
         try {
-            while (true) {
-                Token token = tokenManager.getNextToken();
-
-                if (token.kind == CCJSqlParserConstants.EOF) {
-                    break;
-                }
-
-                int tokenStart = offset(lineStarts, token.beginLine, token.beginColumn);
-
-                if (token.kind == CCJSqlParserConstants.ST_SEMICOLON) {
-                    if (start >= 0) {
-                        statements.add(
-                            statement(
-                                lexable,
-                                lineStarts,
-                                start,
-                                tokenStart + token.image.length(),
-                                tokens
-                            )
-                        );
-
-                        tokens = new ArrayList<>();
-                        start = -1;
-                    }
-
-                    continue;
-                }
-
-                if (start < 0) {
-                    start = tokenStart;
-                }
-
-                tokens.add(token.image);
-
-                String tag = dollarQuoteTag(token.image);
-
-                if (tag != null) {
-                    int bodyEnd = bodyEnd(lexable, tokenStart + tag.length(), tag, token);
-
-                    tokenManager = tokenManager(
-                        lexable.substring(bodyEnd),
-                        lineOf(lineStarts, bodyEnd),
-                        columnOf(lineStarts, bodyEnd)
-                    );
-                }
-            }
-        } catch (TokenMgrException e) {
-            throw new SchemaParseException(
-                SqlParseReason.of(e, true),
-                SqlParseReason.lineOf(e),
-                e
-            );
+            locations = parser.split(scannable);
+            tokens = words(parser.scan(scannable).tokens());
+        } catch (PgParserException failure) {
+            throw sourceFailure(scannable, positions, failure);
         }
 
-        if (start >= 0) {
-            statements.add(statement(lexable, lineStarts, start, lexable.length(), tokens));
+        List<SourceStatement> statements = new ArrayList<>();
+        int index = 0;
+
+        for (StatementLocation location : locations) {
+            int end = location.location() + location.length();
+
+            while (index < tokens.size() && tokens.get(index).start() < location.location()) {
+                index++;
+            }
+
+            int from = index;
+
+            while (index < tokens.size() && tokens.get(index).end() <= end) {
+                index++;
+            }
+
+            if (index > from) {
+                statements.add(
+                    statement(
+                        scannable,
+                        positions,
+                        tokens,
+                        from,
+                        index,
+                        location.location(),
+                        positions.charOffset(end)
+                    )
+                );
+            }
+        }
+
+        if (index < tokens.size()) {
+            statements.add(
+                statement(
+                    scannable,
+                    positions,
+                    tokens,
+                    index,
+                    tokens.size(),
+                    tokens.get(index).start(),
+                    scannable.length()
+                )
+            );
         }
 
         return statements;
     }
 
     /**
-     * The images of the tokens of one piece of SQL, in order, lexed with the
-     * same token manager {@link #split(String)} uses, so one SQL grammar reads
-     * every word sqlcj classifies. A lexical error fails as it does there.
+     * The scanner's tokens with the comments and the statement separators left
+     * out, because neither states a word of a statement.
      */
-    static List<String> tokens(String sql) {
-        CCJSqlParserTokenManager tokenManager = tokenManager(sql, 1, 1);
-        List<String> tokens = new ArrayList<>();
-
-        try {
-            while (true) {
-                Token token = tokenManager.getNextToken();
-
-                if (token.kind == CCJSqlParserConstants.EOF) {
-                    break;
-                }
-
-                tokens.add(token.image);
-            }
-        } catch (TokenMgrException e) {
-            throw new SchemaParseException(
-                SqlParseReason.of(e, true),
-                SqlParseReason.lineOf(e),
-                e
-            );
-        }
-
-        return tokens;
+    private static List<ScanToken> words(List<ScanToken> tokens) {
+        return tokens.stream()
+            .filter(token -> !SEPARATORS.contains(token.token()))
+            .toList();
     }
 
     /**
-     * A token manager over {@code text}, which begins at {@code line} and
-     * {@code column} of the whole source, so every token it reports carries a
-     * position in that source.
+     * One statement, from the tokens of {@code tokens} between {@code from} and
+     * {@code to}, whose text runs from the byte offset {@code startByte} to the
+     * character offset {@code endChar}.
      */
-    private static CCJSqlParserTokenManager tokenManager(String text, int line, int column) {
-        return new CCJSqlParserTokenManager(
-            new SimpleCharStream(new StringProvider(text), line, column)
-        );
-    }
-
     private static SourceStatement statement(
         String source,
-        int[] lineStarts,
-        int start,
-        int end,
-        List<String> tokens
+        SourcePositions positions,
+        List<ScanToken> tokens,
+        int from,
+        int to,
+        int startByte,
+        int endChar
     ) {
+        int count = to - from;
+
+        List<String> words = new ArrayList<>(count);
+        int[] byteStarts = new int[count];
+        int[] byteEnds = new int[count];
+        int[] charStarts = new int[count];
+        int[] charEnds = new int[count];
+
+        int charOffset = positions.charOffset(startByte);
+        String sql = source.substring(charOffset, endChar);
+
+        for (int index = 0; index < count; index++) {
+            ScanToken token = tokens.get(from + index);
+
+            byteStarts[index] = token.start() - startByte;
+            byteEnds[index] = token.end() - startByte;
+            charStarts[index] = positions.charOffset(token.start()) - charOffset;
+            charEnds[index] = positions.charOffset(token.end()) - charOffset;
+            words.add(sql.substring(charStarts[index], charEnds[index]));
+        }
+
+        int first = positions.charOffset(tokens.get(from).start());
+
         return new SourceStatement(
-            source.substring(start, end),
-            lineOf(lineStarts, start),
-            columnOf(lineStarts, start),
-            List.copyOf(tokens)
+            sql,
+            List.copyOf(words),
+            byteStarts,
+            byteEnds,
+            charStarts,
+            charEnds,
+            positions.line(first),
+            positions.column(first),
+            charOffset,
+            positions
         );
     }
 
     /**
-     * The opening delimiter of a tagged dollar-quoted string the token image
-     * begins with, or {@code null}. The token manager reports such a delimiter
-     * as an ordinary word, glued to neighboring text where there is no
-     * whitespace between them, as in {@code $fn$BEGIN}.
+     * The failure of a source PostgreSQL's scanner rejects, such as one with an
+     * unterminated dollar-quoted body, stated with PostgreSQL's own reason at
+     * the position in the file PostgreSQL stopped at.
      */
-    private static String dollarQuoteTag(String image) {
-        Matcher matcher = DOLLAR_QUOTE_TAG.matcher(image);
-
-        return matcher.lookingAt()
-            ? matcher.group()
-            : null;
-    }
-
-    /**
-     * The offset directly after the closing delimiter of a tagged
-     * dollar-quoted string, which PostgreSQL finds at the next occurrence of
-     * the opening delimiter. A body that is never closed fails the source at
-     * the delimiter that opened it.
-     */
-    private static int bodyEnd(String source, int searchFrom, String tag, Token opening) {
-        int closing = source.indexOf(tag, searchFrom);
-
-        if (closing < 0) {
-            throw new SchemaParseException(
-                "Unterminated dollar-quoted string at column %d".formatted(opening.beginColumn),
-                opening.beginLine,
-                null
-            );
+    private static SchemaParseException sourceFailure(
+        String source,
+        SourcePositions positions,
+        PgParserException failure
+    ) {
+        if (failure.cursorPosition() <= 0) {
+            return new SchemaParseException(SyntaxReason.of(failure), 0, failure);
         }
 
-        return closing + tag.length();
+        int offset = SourcePositions.charOffsetOfCodePoint(source, failure.cursorPosition());
+
+        return new SchemaParseException(
+            SyntaxReason.at(failure, positions.column(offset)),
+            positions.line(offset),
+            failure
+        );
     }
 
     /**
@@ -238,9 +216,9 @@ final class SchemaSourceSplitter {
      * script only as far as that line, so everything from it on, the undo
      * section of the script, states nothing here.
      *
-     * <p>The rule is MyBatis's own: it is decided line by line, before lexing,
-     * counting {@code \n}, {@code \r\n}, and {@code \r} as one line break, as
-     * the rest of the splitter counts them.
+     * <p>The rule is MyBatis's own: it is decided line by line, before
+     * scanning, counting {@code \n}, {@code \r\n}, and {@code \r} as one line
+     * break, as the rest of the splitter counts them.
      */
     private static String endAtUndoMarker(String source) {
         Matcher matcher = UNDO_MARKER.matcher(source);
@@ -309,62 +287,5 @@ final class SchemaSourceSplitter {
 
             return;
         }
-    }
-
-    /**
-     * The offset each line of the source begins at, counting {@code \n},
-     * {@code \r\n}, and {@code \r} as one line break, as the token manager
-     * counts them.
-     */
-    private static int[] lineStarts(String source) {
-        List<Integer> starts = new ArrayList<>();
-
-        starts.add(0);
-
-        for (int i = 0; i < source.length(); i++) {
-            char character = source.charAt(i);
-
-            if (character != '\n' && character != '\r') {
-                continue;
-            }
-
-            if (character == '\r' && i + 1 < source.length() && source.charAt(i + 1) == '\n') {
-                i++;
-            }
-
-            starts.add(i + 1);
-        }
-
-        int[] lineStarts = new int[starts.size()];
-
-        for (int i = 0; i < starts.size(); i++) {
-            lineStarts[i] = starts.get(i);
-        }
-
-        return lineStarts;
-    }
-
-    /**
-     * The offset of one line and column. The token manager counts a tab as one
-     * column, so a column is the position of a character within its line.
-     */
-    private static int offset(int[] lineStarts, int line, int column) {
-        return lineStarts[line - 1] + column - 1;
-    }
-
-    private static int lineOf(int[] lineStarts, int offset) {
-        return lineIndexOf(lineStarts, offset) + 1;
-    }
-
-    private static int columnOf(int[] lineStarts, int offset) {
-        return offset - lineStarts[lineIndexOf(lineStarts, offset)] + 1;
-    }
-
-    private static int lineIndexOf(int[] lineStarts, int offset) {
-        int index = Arrays.binarySearch(lineStarts, offset);
-
-        return index >= 0
-            ? index
-            : -index - 2;
     }
 }

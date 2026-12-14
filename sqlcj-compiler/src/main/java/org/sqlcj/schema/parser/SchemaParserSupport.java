@@ -1,7 +1,10 @@
 package org.sqlcj.schema.parser;
 
-import net.sf.jsqlparser.statement.alter.AlterExpression;
 import org.sqlcj.diagnostic.Suggestions;
+import org.sqlcj.pgparser.nodes.NodeList;
+import org.sqlcj.pgparser.nodes.RangeVar;
+import org.sqlcj.pgparser.nodes.StringValue;
+import org.sqlcj.pgparser.nodes.TypeName;
 import org.sqlcj.schema.Column;
 import org.sqlcj.schema.EnumType;
 import org.sqlcj.schema.Table;
@@ -41,77 +44,116 @@ final class SchemaParserSupport {
         return word.toUpperCase(Locale.ROOT);
     }
 
+    /** One written name without its SQL identifier delimiters. */
+    String unquote(String writtenName) {
+        if (
+            writtenName == null
+                || writtenName.length() < 2
+                || writtenName.charAt(0) != '"'
+                || writtenName.charAt(writtenName.length() - 1) != '"'
+        ) {
+            return writtenName;
+        }
+
+        return writtenName
+            .substring(1, writtenName.length() - 1)
+            .replace("\"\"", "\"");
+    }
+
     /**
-     * The declared names of one {@code DROP}, whose words must state
-     * {@code [IF EXISTS] <name> [, <name> ...] [CASCADE | RESTRICT]} from
-     * {@code index} on, or {@code null} when they state anything else.
-     * {@code index} stands after the dropped object's words, which are two for
-     * a {@code DROP DOMAIN} or a {@code DROP VIEW} and three for a
-     * {@code DROP MATERIALIZED VIEW}.
+     * The schema qualifier one relation of a parse tree states, or {@code null}
+     * where it states none, which PostgreSQL reports as the empty name.
      */
-    List<String> droppedNames(List<String> tokens, int index) {
-        if (statesWords(tokens, index, "IF", "EXISTS")) {
-            index += 2;
+    String declaredSchema(RangeVar relation) {
+        String schemaName = relation.schemaname();
+
+        return schemaName == null || schemaName.isEmpty()
+            ? null
+            : schemaName;
+    }
+
+    /** Reports whether sqlcj models the schema one relation stands in. */
+    boolean isModeled(RangeVar relation, SchemaNamespace namespace) {
+        return namespace.isModeled(declaredSchema(relation));
+    }
+
+    /**
+     * The name a diagnostic states for the table one statement names, as the
+     * statement writes it: its own name, qualified with its schema when sqlcj
+     * does not model that schema, each part without its SQL identifier
+     * delimiters. The stored name stands in where the tokens state no name.
+     */
+    String declaredName(WrittenText written, RangeVar relation, SchemaNamespace namespace) {
+        List<String> parts = written.nameParts(written.tokenAt(relation.location()));
+
+        if (parts == null || parts.isEmpty()) {
+            return isModeled(relation, namespace)
+                ? relation.relname()
+                : declaredSchema(relation) + "." + relation.relname();
         }
 
-        List<String> names = new ArrayList<>();
+        return isModeled(relation, namespace)
+            ? parts.get(parts.size() - 1)
+            : String.join(".", parts);
+    }
 
-        while (true) {
-            int end = afterTypeName(tokens, index);
+    /**
+     * The written name one relation of a parse tree was declared under, read
+     * from its own token because the tree reports only the name PostgreSQL
+     * stores, or that stored name where the tokens state no name.
+     */
+    String writtenName(WrittenText written, RangeVar relation, SchemaNamespace namespace) {
+        String declaredName = written.name(written.tokenAt(relation.location()));
+        String modeledName = declaredName == null
+            ? null
+            : namespace.modeledTypeName(declaredName);
 
-            if (end < 0) {
-                return null;
-            }
+        return modeledName == null
+            ? relation.relname()
+            : modeledName;
+    }
 
-            names.add(declaredName(tokens, index, end));
+    /**
+     * The modeled name one list of name parts of a parse tree states, which is
+     * how PostgreSQL reports the name of a type, a domain, or a dropped object,
+     * or {@code null} when the name stands in a schema sqlcj does not model or
+     * states more parts than a schema and a name.
+     */
+    String modeledName(Object name, SchemaNamespace namespace) {
+        List<String> parts = nameParts(name);
 
-            index = end;
-
-            if (!statesWords(tokens, index, ",")) {
-                break;
-            }
-
-            index++;
+        if (parts.size() == 1) {
+            return parts.get(0);
         }
 
-        if (statesWords(tokens, index, "CASCADE") || statesWords(tokens, index, "RESTRICT")) {
-            index++;
-        }
-
-        return index == tokens.size()
-            ? names
+        return parts.size() == 2 && namespace.isModeled(parts.get(0))
+            ? parts.get(1)
             : null;
     }
 
-    /**
-     * The index after the possibly qualified type name that begins at
-     * {@code index}, or {@code -1} when the words state no such name. Each
-     * part is one identifier, delimited or not, and the parts are separated by
-     * dots, as the lexer reports them.
-     */
-    int afterTypeName(List<String> tokens, int index) {
-        while (true) {
-            if (index >= tokens.size() || !DdlSchemaParser.IDENTIFIER.matcher(tokens.get(index)).matches()) {
-                return -1;
-            }
+    /** The parts of one name of a parse tree, in order. */
+    private List<String> nameParts(Object name) {
+        List<?> items;
 
-            index++;
-
-            if (!statesWords(tokens, index, ".")) {
-                return index;
-            }
-
-            index++;
+        if (name instanceof NodeList list) {
+            items = list.items();
+        } else if (name instanceof TypeName type) {
+            items = type.names();
+        } else if (name instanceof List<?> list) {
+            items = list;
+        } else {
+            return List.of();
         }
-    }
 
-    /**
-     * The declared name the words from {@code from} to {@code to} state,
-     * joined without spaces, so a qualified name reads as one text whatever
-     * whitespace was written around its dots.
-     */
-    String declaredName(List<String> tokens, int from, int to) {
-        return String.join("", tokens.subList(from, to));
+        List<String> parts = new ArrayList<>();
+
+        for (Object item : items) {
+            if (item instanceof StringValue value) {
+                parts.add(value.sval());
+            }
+        }
+
+        return parts;
     }
 
     /** The same column with the stated nullability. */
@@ -156,14 +198,14 @@ final class SchemaParserSupport {
      */
     int indexOfReferencedTable(
         List<Table> tables,
-        net.sf.jsqlparser.schema.Table referenced,
+        RangeVar referenced,
         SchemaNamespace namespace
     ) {
-        if (!namespace.isModeled(referenced)) {
+        if (!isModeled(referenced, namespace)) {
             return -1;
         }
 
-        return indexOfTable(tables, referenced.getUnquotedName());
+        return indexOfTable(tables, referenced.relname());
     }
 
     /** Enum type names are matched case-insensitively, as a column names them. */
@@ -185,10 +227,6 @@ final class SchemaParserSupport {
         }
 
         return -1;
-    }
-
-    boolean isNotEmpty(List<?> list) {
-        return list != null && !list.isEmpty();
     }
 
     /**
@@ -247,19 +285,8 @@ final class SchemaParserSupport {
 
     /**
      * The failure of one rejected {@code ALTER TABLE} action, quoting the action
-     * as the parser writes it back, with its whitespace runs collapsed to single
-     * spaces.
+     * as the statement writes it, with its whitespace runs written as one space.
      */
-    SchemaParseException unsupportedAlterTableAction(
-        int line,
-        AlterExpression expression
-    ) {
-        return unsupportedAlterTableAction(
-            line,
-            expression.toString().replaceAll("\\s+", " ").trim()
-        );
-    }
-
     SchemaParseException unsupportedAlterTableAction(int line, String action) {
         return new SchemaParseException(
             "Unsupported ALTER TABLE action: " + action,

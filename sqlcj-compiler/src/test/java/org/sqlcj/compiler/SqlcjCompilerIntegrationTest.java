@@ -5909,7 +5909,7 @@ class SqlcjCompilerIntegrationTest {
 
         assertEquals(
             "%s:4: Invalid schema source: ".formatted(broken)
-                + "Encountered unexpected token: \";\" "
+                + "syntax error at or near \";\" "
                 + "at column 1",
             exception.getMessage()
         );

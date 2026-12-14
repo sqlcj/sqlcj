@@ -2466,31 +2466,26 @@ class ReferenceServiceIntegrationTest {
     }
 
     /**
-     * The unsupported catalogue's {@code SET DATA TYPE}, applied after the
-     * history, is rejected with its file, line, and column, and nothing is
-     * written.
+     * {@code SET DATA TYPE} states the same type change {@code TYPE} does, so a
+     * migration that retypes a modeled column to the type it already carries
+     * generates exactly the files the history alone generates.
      */
     @Test
-    void shouldRejectTheUnsupportedSetDataTypeMigration() throws Exception {
-        Path unsupported = resource("unsupported/set_data_type.sql");
+    void shouldApplyASetDataTypeMigrationAfterTheHistory() throws Exception {
+        Path retyped = tempDir.resolve("V12__set_data_type.sql");
 
-        Path generatedDirectory = tempDir.resolve("generated-rejected");
-
-        CompilationException exception = assertThrows(
-            CompilationException.class,
-            () -> generate(
-                List.of(migrations().toString(), unsupported.toString()),
-                generatedDirectory
-            )
+        Files.writeString(
+            retyped,
+            "ALTER TABLE tasks ALTER COLUMN estimate_hours SET DATA TYPE numeric(8, 2);\n"
         );
 
-        assertEquals(
-            "%s:2: Invalid schema source: ".formatted(unsupported)
-                + "Encountered unexpected token: \"DATA\" at column 51",
-            exception.getMessage()
-        );
+        Path fromHistory = tempDir.resolve("generated-history");
+        Path fromRetyped = tempDir.resolve("generated-retyped");
 
-        assertFalse(Files.exists(generatedDirectory));
+        generate(List.of(migrations().toString()), fromHistory);
+        generate(List.of(migrations().toString(), retyped.toString()), fromRetyped);
+
+        assertIdentical(generatedFiles(fromHistory), generatedFiles(fromRetyped));
     }
 
     /**
