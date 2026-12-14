@@ -277,10 +277,12 @@ class SqlcjPluginFunctionalTest {
                     exclusiveContent {
                         forRepository { mavenLocal() }
                         filter {
-                            // The command line tool and the reactor POM it
-                            // states as its parent.
+                            // The command line tool, the reactor POM it
+                            // states as its parent, and the parser library
+                            // it depends on.
                             includeModule("org.sqlcj", "sqlcj-compiler")
                             includeModule("org.sqlcj", "sqlcj")
+                            includeModule("org.sqlcj", "pg-parser")
                         }
                     }
                     mavenCentral()
