@@ -35,6 +35,9 @@ jobs:
           cache: maven
           cache-dependency-path: pom.xml
 
+      - name: Install pg-parser from the pinned commit
+        uses: ./.github/actions/install-pg-parser
+
       - name: Run tests
         run: mvn --batch-mode --no-transfer-progress -Dsqlcj.test.requireDocker=true test
 
@@ -70,6 +73,9 @@ jobs:
           java-version: ${{ matrix.java-version }}
           cache: maven
           cache-dependency-path: pom.xml
+
+      - name: Install pg-parser from the pinned commit
+        uses: ./.github/actions/install-pg-parser
 
       - name: Install Maven ${{ matrix.maven-version }} for the forked builds
         env:
@@ -119,6 +125,9 @@ jobs:
           java-version: ${{ matrix.java-version }}
           cache: maven
           cache-dependency-path: pom.xml
+
+      - name: Install pg-parser from the pinned commit
+        uses: ./.github/actions/install-pg-parser
 
       - name: Install Gradle ${{ matrix.gradle-version }} for the plugin and the check
         env:

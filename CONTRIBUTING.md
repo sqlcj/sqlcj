@@ -10,6 +10,11 @@ owns PostgreSQL's rules, and how to report a query sqlcj rejects.
   because tests compile generated Java source.
 - Maven, installed on the system. The repository carries no Maven Wrapper, so
   `mvn` is the system installation.
+- `org.sqlcj:pg-parser`, PostgreSQL's own parser, installed in the local Maven
+  repository from the commit [pom.xml](pom.xml) pins; see
+  [Building and testing](#building-and-testing). Building that library needs a
+  JDK of 17.0.19 or later, or of 21.0.8 or later, because its build runs
+  NullAway's JSpecify mode.
 
 Verify the active toolchain:
 
@@ -20,6 +25,19 @@ mvn -version
 ```
 
 ## Building and testing
+
+PostgreSQL's own parser is not published yet, so install it once from the commit
+the `pg-parser.commit` property of [pom.xml](pom.xml) names:
+
+```bash
+git clone https://github.com/sqlcj/pg-parser.git
+cd pg-parser
+git checkout --detach <pg-parser.commit>
+./mvnw install -DskipTests
+```
+
+The library's own wrapper builds it, so that clone needs no system Maven.
+Install it again whenever `pg-parser.commit` changes.
 
 Run the whole suite:
 

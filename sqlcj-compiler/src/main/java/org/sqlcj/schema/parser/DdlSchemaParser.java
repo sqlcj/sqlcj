@@ -1,32 +1,30 @@
 package org.sqlcj.schema.parser;
 
-import net.sf.jsqlparser.JSQLParserException;
-import net.sf.jsqlparser.parser.CCJSqlParser;
-import net.sf.jsqlparser.parser.CCJSqlParserUtil;
-import net.sf.jsqlparser.statement.Statement;
-import net.sf.jsqlparser.statement.Statements;
-import net.sf.jsqlparser.statement.UnsupportedStatement;
-import net.sf.jsqlparser.statement.alter.Alter;
-import net.sf.jsqlparser.statement.alter.AlterDomain;
-import net.sf.jsqlparser.statement.alter.AlterType;
-import net.sf.jsqlparser.statement.create.domain.CreateDomain;
-import net.sf.jsqlparser.statement.create.table.CreateTable;
-import net.sf.jsqlparser.statement.create.type.CreateType;
-import net.sf.jsqlparser.statement.create.type.EnumTypeDefinition;
-import net.sf.jsqlparser.statement.drop.Drop;
+import org.sqlcj.pgparser.PgParser;
+import org.sqlcj.pgparser.PgParserException;
+import org.sqlcj.pgparser.nodes.AlterEnumStmt;
+import org.sqlcj.pgparser.nodes.AlterObjectSchemaStmt;
+import org.sqlcj.pgparser.nodes.AlterTableStmt;
+import org.sqlcj.pgparser.nodes.CreateDomainStmt;
+import org.sqlcj.pgparser.nodes.CreateEnumStmt;
+import org.sqlcj.pgparser.nodes.CreateForeignTableStmt;
+import org.sqlcj.pgparser.nodes.CreateStmt;
+import org.sqlcj.pgparser.nodes.CreateTableAsStmt;
+import org.sqlcj.pgparser.nodes.DropStmt;
+import org.sqlcj.pgparser.nodes.Node;
+import org.sqlcj.pgparser.nodes.ObjectType;
+import org.sqlcj.pgparser.nodes.RawStmt;
+import org.sqlcj.pgparser.nodes.RenameStmt;
+import org.sqlcj.pgparser.nodes.ViewStmt;
 import org.sqlcj.schema.DomainType;
 import org.sqlcj.schema.EnumType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.Table;
 import org.sqlcj.schema.View;
-import org.sqlcj.sql.KeywordNames;
-import org.sqlcj.sql.SqlParseReason;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.function.Consumer;
-import java.util.regex.Pattern;
 
 public class DdlSchemaParser implements SchemaParser {
 
@@ -41,17 +39,6 @@ public class DdlSchemaParser implements SchemaParser {
         "TEMPORARY",
         "UNLOGGED",
         "FOREIGN"
-    );
-
-    /**
-     * One SQL identifier, delimited or not, as the lexer reports it. The letter
-     * and digit classes are Unicode-aware, because PostgreSQL and the lexer
-     * both read an unquoted identifier written with non-ASCII letters, such as
-     * {@code café}, as one identifier.
-     */
-    static final Pattern IDENTIFIER = Pattern.compile(
-        "[\\p{Alpha}_][\\p{Alnum}_$]*|\"[^\"]*\"",
-        Pattern.UNICODE_CHARACTER_CLASS
     );
 
     /** Resolves the type a column declaration states. */
@@ -75,6 +62,10 @@ public class DdlSchemaParser implements SchemaParser {
     /**
      * Applies one schema source to the schema the sources before it left, in
      * the one namespace that schema models, which the returned schema keeps.
+     *
+     * <p>One parser of PostgreSQL's grammar reads the whole source and is closed
+     * after its last statement, so no parser and no thread of the library
+     * outlives a source.
      */
     @Override
     public Schema parse(Schema schema, String sql) {
@@ -85,44 +76,33 @@ public class DdlSchemaParser implements SchemaParser {
 
         SchemaNamespace namespace = new SchemaNamespace(schema.namespace());
 
-        for (SchemaSourceSplitter.SourceStatement statement : SchemaSourceSplitter.split(sql)) {
-            apply(statement, tables, enums, domains, views, namespace);
+        try (PgParser parser = new PgParser()) {
+            for (SourceStatement statement : SchemaSourceSplitter.split(parser, sql)) {
+                apply(parser, statement, tables, enums, domains, views, namespace);
+            }
         }
 
         return new Schema(tables, enums, domains, views, schema.namespace());
     }
 
     /**
-     * Parses one statement of a schema source alone and applies it, so that a
-     * statement the parser cannot read fails only itself.
+     * Parses one statement of a schema source alone with PostgreSQL's grammar
+     * and applies it from its tree, so that a statement PostgreSQL cannot read
+     * fails only itself.
      *
-     * <p>A statement the parser reads as exactly one statement of a kind of its
-     * own is applied as any parsed statement is. Every other statement is
-     * unreadable: the parser states a syntax failure for it, reports it only as
-     * opaque text, or reads it as several statements. An unreadable statement is
-     * ignored unless it opens as table or type DDL, which may change what the
-     * schema models; such a statement is ignored as well when it names its own
-     * table or type in a schema sqlcj does not model, and an unreadable
-     * {@code ALTER TABLE} when every one of its top-level actions cannot change
-     * a modeled column.
-     *
-     * <p>An unreadable {@code CREATE DOMAIN} and every {@code DROP DOMAIN},
-     * which the parser never reads at all, are classified by their words
-     * before the table and type openings, because both change the domains the
-     * schema models.
+     * <p>A statement PostgreSQL rejects is ignored unless it opens as table,
+     * type, or domain DDL, which may change what the schema models; such a
+     * statement is ignored as well when it names its own object in a schema
+     * sqlcj does not model. Every other rejected statement fails with
+     * PostgreSQL's own reason at the position in the file PostgreSQL stopped at.
      *
      * <p>A statement that creates a table named by a variable alone, or adds
      * constraints to one, is ignored before it is parsed at all; see
      * {@link #namesAVariableTable(List)}.
-     *
-     * <p>A view statement is classified by its words before it is parsed as
-     * well, because the parser reads only some of them and none of them states
-     * a column sqlcj models; see
-     * {@link ViewParser#appliesViewStatement(SchemaSourceSplitter.SourceStatement,
-     * List, List, List, List, SchemaNamespace)}.
      */
     private void apply(
-        SchemaSourceSplitter.SourceStatement statement,
+        PgParser parser,
+        SourceStatement statement,
         List<Table> tables,
         List<EnumType> enums,
         List<DomainType> domains,
@@ -133,126 +113,319 @@ public class DdlSchemaParser implements SchemaParser {
             return;
         }
 
-        if (viewParser.appliesViewStatement(statement, tables, enums, domains, views, namespace)) {
-            return;
-        }
-
-        Statements parsed = null;
-        JSQLParserException failure = null;
+        List<RawStmt> parsed;
 
         try {
-            parsed = CCJSqlParserUtil.parseStatements(
-                statement.sql(),
-                keywordNames(statement.tokens(), statement.sql())
-            );
-        } catch (JSQLParserException e) {
-            failure = e;
+            parsed = parser.parse(statement.sql()).stmts();
+        } catch (PgParserException failure) {
+            String opening = ddlOpening(statement.tokens());
+
+            if (opening == null || namesAnotherSchema(opening, statement.tokens(), namespace)) {
+                return;
+            }
+
+            throw syntaxFailure(statement, failure);
         }
 
-        if (
-            parsed != null
-                && parsed.size() == 1
-                && !(parsed.get(0) instanceof UnsupportedStatement)
-        ) {
-            apply(parsed.get(0), statement.line(), tables, enums, domains, views, namespace);
+        WrittenText written = new WrittenText(statement);
 
-            return;
+        for (RawStmt raw : parsed) {
+            if (raw.stmt() != null) {
+                apply(raw.stmt(), statement, written, tables, enums, domains, views, namespace);
+            }
         }
-
-        if (support.statesWords(statement.tokens(), 0, "CREATE", "DOMAIN")) {
-            enumAndDomainParser.applyUnreadableCreateDomain(statement, failure, enums, domains, namespace);
-
-            return;
-        }
-
-        if (support.statesWords(statement.tokens(), 0, "DROP", "DOMAIN")) {
-            enumAndDomainParser.applyDropDomain(statement, domains, namespace);
-
-            return;
-        }
-
-        String opening = tableOrTypeOpening(statement.tokens());
-
-        if (
-            opening == null
-                || namesAnotherSchema(opening, statement.tokens(), namespace)
-                || ignoresEveryAlterTableAction(opening, statement.tokens())
-        ) {
-            return;
-        }
-
-        if (failure != null) {
-            throw unreadableStatement(statement, failure);
-        }
-
-        throw support.unsupportedOpening(opening, statement.line());
     }
 
     /**
-     * The failure of an unreadable statement, stating the parser's reason at the
-     * position of the unexpected token in the file. The parser reads one
-     * statement at a time and therefore reports positions within it, so a
-     * rejected statement alone is parsed a second time preceded by the line
-     * breaks and spaces that stand before it in the file. A second parse that
-     * unexpectedly succeeds leaves the first reason, whose column names a
-     * position within the statement, at the statement's own line.
-     *
-     * <p>The padded text is classified for names itself, so the second parse
-     * reads the same words as names as the first one did.
+     * The failure of a statement PostgreSQL rejected, stating PostgreSQL's own
+     * reason at the line and column of the file its cursor position names. A
+     * failure PostgreSQL gives no position for is reported at the statement's
+     * own line, with no column.
      */
-    SchemaParseException unreadableStatement(
-        SchemaSourceSplitter.SourceStatement statement,
-        JSQLParserException failure
+    private SchemaParseException syntaxFailure(
+        SourceStatement statement,
+        PgParserException failure
     ) {
-        String padded = "\n".repeat(statement.line() - 1)
-            + " ".repeat(statement.column() - 1)
-            + statement.sql();
-
-        JSQLParserException located = failure;
-
-        try {
-            CCJSqlParserUtil.parseStatements(padded, keywordNames(statement.tokens(), padded));
-        } catch (JSQLParserException e) {
-            located = e;
+        if (failure.cursorPosition() <= 0) {
+            return new SchemaParseException(SyntaxReason.of(failure), statement.line(), failure);
         }
 
-        int line = SqlParseReason.lineOf(located);
-
         return new SchemaParseException(
-            SqlParseReason.of(located, true),
-            line > 0 ? line : statement.line(),
-            located
+            SyntaxReason.at(failure, statement.columnOf(failure.cursorPosition())),
+            statement.lineOf(failure.cursorPosition()),
+            failure
         );
     }
 
     /**
-     * The parser consumer that hands one statement's parser the words
-     * PostgreSQL does not reserve as names; see {@link KeywordNames}.
+     * Applies one statement of a schema source from its own parse tree.
      *
-     * <p>Only a {@code CREATE}, {@code ALTER}, or {@code DROP TABLE} statement
-     * states a table or a column name this way. Every other statement is parsed
-     * exactly as it is without the pass, and is applied or ignored as it is
-     * today, which the {@code null} the parser reads as no configuration at all
-     * states.
+     * <p>Only the statements sqlcj models are applied: {@code CREATE TABLE},
+     * {@code ALTER TABLE}, {@code DROP TABLE},
+     * {@code CREATE TYPE ... AS ENUM}, the {@code ALTER TYPE} actions,
+     * {@code CREATE DOMAIN}, {@code DROP DOMAIN}, the renames and the schema
+     * moves of either, and the views and materialized views of the modeled
+     * namespace. Every other statement a schema source may record is ignored
+     * and is not resolved against the schema at all.
+     *
+     * <p>A statement whose own table or type stands in a schema sqlcj does not
+     * model is ignored the same way, before anything it names is resolved; see
+     * {@link SchemaNamespace}. {@code DROP TABLE} and {@code DROP DOMAIN} are
+     * the statements that carry on, skipping such a name among their names.
+     *
+     * <p>A {@code CREATE FOREIGN TABLE} states its columns as a
+     * {@code CREATE TABLE} does and is modeled from them, and a
+     * {@code DROP FOREIGN TABLE} removes such a table as a {@code DROP TABLE}
+     * does, while an {@code ALTER TABLE} of a foreign table is rejected, because
+     * sqlcj does not model what its actions would change. An {@code ALTER TABLE}
+     * of any other relation, such as the attribute actions of a composite type,
+     * is ignored.
      */
-    private Consumer<CCJSqlParser> keywordNames(List<String> tokens, String sql) {
-        String opening = tableOrTypeOpening(tokens);
-
-        return opening != null && opening.endsWith("TABLE")
-            ? KeywordNames.tableStatementNames(sql, null)
-            : null;
+    private void apply(
+        Node node,
+        SourceStatement statement,
+        WrittenText written,
+        List<Table> tables,
+        List<EnumType> enums,
+        List<DomainType> domains,
+        List<View> views,
+        SchemaNamespace namespace
+    ) {
+        if (node instanceof CreateStmt create) {
+            createTableParser.applyCreateTable(create, statement, written, enums, domains, tables, namespace);
+        } else if (node instanceof AlterTableStmt alter) {
+            applyAlterTable(alter, statement, written, enums, domains, tables, views, namespace);
+        } else if (node instanceof DropStmt drop) {
+            applyDrop(drop, written, tables, domains, views, namespace);
+        } else if (node instanceof RenameStmt rename) {
+            applyRename(rename, statement, written, enums, domains, tables, views, namespace);
+        } else if (node instanceof AlterObjectSchemaStmt move) {
+            applyMoveToSchema(move, statement, written, tables, enums, namespace);
+        } else if (node instanceof CreateEnumStmt createEnum) {
+            enumAndDomainParser.applyCreateEnumType(createEnum, written, enums, domains, namespace);
+        } else if (node instanceof AlterEnumStmt alterEnum) {
+            enumAndDomainParser.applyAlterEnum(alterEnum, written, enums, namespace);
+        } else if (node instanceof CreateDomainStmt createDomain) {
+            enumAndDomainParser.applyCreateDomain(createDomain, written, enums, domains, namespace);
+        } else if (node instanceof ViewStmt view) {
+            viewParser.applyCreateView(view, statement, written, tables, enums, domains, views, namespace);
+        } else if (node instanceof CreateTableAsStmt createAs) {
+            applyCreateTableAs(createAs, statement, written, tables, enums, domains, views, namespace);
+        } else if (node instanceof CreateForeignTableStmt foreign && foreign.baseStmt() != null) {
+            createTableParser.applyCreateTable(
+                foreign.baseStmt(),
+                statement,
+                written,
+                enums,
+                domains,
+                tables,
+                namespace
+            );
+        }
     }
 
     /**
-     * Reports whether an unreadable statement names its own table or type in a
+     * Applies one {@code ALTER TABLE} of a table, and ignores one of any other
+     * relation except a foreign table, whose columns sqlcj cannot determine.
+     */
+    private void applyAlterTable(
+        AlterTableStmt alter,
+        SourceStatement statement,
+        WrittenText written,
+        List<EnumType> enums,
+        List<DomainType> domains,
+        List<Table> tables,
+        List<View> views,
+        SchemaNamespace namespace
+    ) {
+        if (alter.objtype() == ObjectType.OBJECT_FOREIGN_TABLE) {
+            throw support.unsupportedOpening("ALTER FOREIGN TABLE", statement.line());
+        }
+
+        if (alter.objtype() != ObjectType.OBJECT_TABLE || alter.relation() == null) {
+            return;
+        }
+
+        if (support.isModeled(alter.relation(), namespace)) {
+            alterTableParser.applyAlterTable(
+                alter,
+                written,
+                enums,
+                domains,
+                tables,
+                views,
+                namespace
+            );
+        }
+    }
+
+    /**
+     * Applies the one {@code DROP} statement of each object sqlcj models: the
+     * tables, a foreign table included, the domains, and the recorded views and
+     * materialized views. Every other {@code DROP}, {@code DROP TYPE} included,
+     * is ignored.
+     *
+     * <p>A {@code DROP FOREIGN TABLE} removes a modeled table exactly as a
+     * {@code DROP TABLE} does, because it is the inverse of the
+     * {@code CREATE FOREIGN TABLE} the table was modeled from.
+     */
+    private void applyDrop(
+        DropStmt drop,
+        WrittenText written,
+        List<Table> tables,
+        List<DomainType> domains,
+        List<View> views,
+        SchemaNamespace namespace
+    ) {
+        switch (drop.removeType()) {
+            case OBJECT_TABLE, OBJECT_FOREIGN_TABLE ->
+                alterTableParser.applyDropTable(drop, written, tables, namespace);
+            case OBJECT_DOMAIN -> enumAndDomainParser.applyDropDomain(drop, domains, namespace);
+            case OBJECT_VIEW, OBJECT_MATVIEW -> viewParser.applyDropView(drop, views, namespace);
+            default -> {
+            }
+        }
+    }
+
+    /**
+     * Applies the one {@code RENAME} of each object sqlcj models: a table, a
+     * column of a table, and a type, which is an enum type or a domain.
+     * {@code ALTER TYPE} and {@code ALTER DOMAIN} rename either alike. Every
+     * other rename, a constraint's and a composite type's attribute included,
+     * is ignored.
+     *
+     * <p>The new name comes from the statement's last token, because the tree
+     * reports only the name PostgreSQL would store for it.
+     */
+    private void applyRename(
+        RenameStmt rename,
+        SourceStatement statement,
+        WrittenText written,
+        List<EnumType> enums,
+        List<DomainType> domains,
+        List<Table> tables,
+        List<View> views,
+        SchemaNamespace namespace
+    ) {
+        String newName = support.unquote(written.lastName());
+
+        if (newName == null) {
+            return;
+        }
+
+        switch (rename.renameType()) {
+            case OBJECT_TABLE -> {
+                if (rename.relation() != null && support.isModeled(rename.relation(), namespace)) {
+                    alterTableParser.renameTable(rename, newName, written, tables, namespace);
+                }
+            }
+            case OBJECT_COLUMN -> {
+                if (
+                    rename.relationType() == ObjectType.OBJECT_TABLE
+                        && rename.relation() != null
+                        && support.isModeled(rename.relation(), namespace)
+                ) {
+                    alterTableParser.renameColumn(rename, written, tables, namespace);
+                }
+            }
+            case OBJECT_TYPE, OBJECT_DOMAIN -> enumAndDomainParser.renameType(
+                rename,
+                newName,
+                enums,
+                domains,
+                tables,
+                views,
+                namespace
+            );
+            default -> {
+            }
+        }
+    }
+
+    /**
+     * Applies the one {@code SET SCHEMA} of each object sqlcj models: a table,
+     * which leaves the modeled namespace, and a type, whose move is rejected
+     * because its columns would keep the type in a namespace sqlcj does not
+     * model.
+     */
+    private void applyMoveToSchema(
+        AlterObjectSchemaStmt move,
+        SourceStatement statement,
+        WrittenText written,
+        List<Table> tables,
+        List<EnumType> enums,
+        SchemaNamespace namespace
+    ) {
+        switch (move.objectType()) {
+            case OBJECT_TABLE -> {
+                if (move.relation() != null && support.isModeled(move.relation(), namespace)) {
+                    alterTableParser.moveTableToSchema(move, statement, written, tables, namespace);
+                }
+            }
+            case OBJECT_TYPE, OBJECT_DOMAIN -> enumAndDomainParser.moveTypeToSchema(
+                move,
+                statement,
+                written,
+                enums,
+                namespace
+            );
+            default -> {
+            }
+        }
+    }
+
+    /**
+     * Applies the one {@code CREATE ... AS SELECT} sqlcj records, a materialized
+     * view, and rejects a {@code CREATE TABLE AS SELECT}, whose columns stand
+     * nowhere in the schema source. Every other form, {@code SELECT INTO}
+     * included, is ignored.
+     */
+    private void applyCreateTableAs(
+        CreateTableAsStmt createAs,
+        SourceStatement statement,
+        WrittenText written,
+        List<Table> tables,
+        List<EnumType> enums,
+        List<DomainType> domains,
+        List<View> views,
+        SchemaNamespace namespace
+    ) {
+        if (createAs.objtype() == ObjectType.OBJECT_MATVIEW) {
+            viewParser.applyCreateMaterializedView(
+                createAs,
+                statement,
+                written,
+                tables,
+                enums,
+                domains,
+                views,
+                namespace
+            );
+
+            return;
+        }
+
+        if (
+            createAs.objtype() == ObjectType.OBJECT_TABLE
+                && !createAs.isSelectInto()
+                && createAs.into() != null
+                && createAs.into().rel() != null
+                && support.isModeled(createAs.into().rel(), namespace)
+        ) {
+            throw support.unsupportedCreateTableClause("AS SELECT", statement.line());
+        }
+    }
+
+    /**
+     * Reports whether a statement PostgreSQL rejected names its own object in a
      * schema sqlcj does not model, which is decided from the statement's tokens
      * alone: the qualifier before the dot of the name that follows the opening
      * words, the optional {@code IF [NOT] EXISTS}, and the optional
      * {@code ONLY}. Such a statement cannot change what the schema models and
      * is ignored, like a readable statement of the same name.
      *
-     * <p>{@code DROP TABLE} is excluded, because it may name a modeled table
-     * beside a table of another schema.
+     * <p>{@code DROP} is excluded, because it may name a modeled object beside
+     * one of another schema.
      */
     boolean namesAnotherSchema(
         String opening,
@@ -280,76 +453,11 @@ public class DdlSchemaParser implements SchemaParser {
     }
 
     /**
-     * Reports whether an unreadable statement is an {@code ALTER TABLE} whose
-     * every top-level action is ignored, which is decided from the statement's
-     * tokens alone, without rewriting it and without resolving its table.
-     *
-     * <p>None of those actions changes a modeled column's existence, name, or
-     * type, and PostgreSQL requires a column to be {@code NOT NULL} already
-     * before {@code ADD GENERATED ... AS IDENTITY}. A key sqlcj cannot read
-     * the columns of states none to mark non-null, so such a column keeps the
-     * nullability its own declaration states. Without this rule no
-     * {@code pg_dump} snapshot with an identity column loads, because the parser
-     * reads neither the identity form {@code pg_dump} writes nor an
-     * {@code EXCLUDE}, {@code DEFERRABLE INITIALLY DEFERRED},
-     * {@code UNIQUE USING INDEX}, or {@code NOT VALID} constraint, nor an
-     * unnamed {@code ADD CHECK}.
+     * The actions of one statement, split at the commas that stand outside
+     * parentheses, so a comma of a column or parameter list belongs to its
+     * action.
      */
-    private boolean ignoresEveryAlterTableAction(String opening, List<String> tokens) {
-        if (!"ALTER TABLE".equals(opening)) {
-            return false;
-        }
-
-        int index = afterAlteredTableName(tokens);
-
-        if (index < 0) {
-            return false;
-        }
-
-        return topLevelActions(tokens.subList(index, tokens.size())).stream()
-            .allMatch(this::ignoresAlterTableAction);
-    }
-
-    /**
-     * The index of the first action token of an {@code ALTER TABLE}, after the
-     * optional {@code IF EXISTS} and {@code ONLY} and the altered table's
-     * possibly qualified name, or {@code -1} when the statement ends inside
-     * that name.
-     */
-    private int afterAlteredTableName(List<String> tokens) {
-        int index = 2;
-
-        if (support.statesWords(tokens, index, "IF", "EXISTS")) {
-            index += 2;
-        }
-
-        if (support.statesWords(tokens, index, "ONLY")) {
-            index++;
-        }
-
-        if (index >= tokens.size()) {
-            return -1;
-        }
-
-        index++;
-
-        while (support.statesWords(tokens, index, ".")) {
-            if (index + 1 >= tokens.size()) {
-                return -1;
-            }
-
-            index += 2;
-        }
-
-        return index;
-    }
-
-    /**
-     * The actions of one {@code ALTER TABLE}, split at the commas that stand
-     * outside parentheses, so a comma of a column or parameter list belongs to
-     * its action.
-     */
-    List<List<String>> topLevelActions(List<String> tokens) {
+    private List<List<String>> topLevelActions(List<String> tokens) {
         List<List<String>> actions = new ArrayList<>();
         List<String> action = new ArrayList<>();
         int depth = 0;
@@ -375,56 +483,21 @@ public class DdlSchemaParser implements SchemaParser {
     }
 
     /**
-     * Reports whether one action of an unreadable {@code ALTER TABLE} begins as
-     * an added constraint or as {@code ALTER [COLUMN] <name> ADD GENERATED}. The
-     * words are compared case-insensitively, as PostgreSQL reads them.
-     */
-    private boolean ignoresAlterTableAction(List<String> action) {
-        if (support.statesWords(action, 0, "ADD")) {
-            return addsIgnoredConstraint(action);
-        }
-
-        if (!support.statesWords(action, 0, "ALTER")) {
-            return false;
-        }
-
-        int index = support.statesWords(action, 1, "COLUMN")
-            ? 2
-            : 1;
-
-        return index < action.size() && support.statesWords(action, index + 1, "ADD", "GENERATED");
-    }
-
-    private boolean addsIgnoredConstraint(List<String> action) {
-        if (support.statesWords(action, 1, "CONSTRAINT")) {
-            return action.size() > 2;
-        }
-
-        return support.statesWords(action, 1, "CHECK")
-            || support.statesWords(action, 1, "UNIQUE")
-            || support.statesWords(action, 1, "EXCLUDE")
-            || support.statesWords(action, 1, "PRIMARY", "KEY")
-            || support.statesWords(action, 1, "FOREIGN", "KEY");
-    }
-
-    /**
      * Reports whether a statement names its table by a variable alone, which
      * is decided from the statement's tokens alone, before the statement is
      * parsed: a {@code CREATE TABLE [IF NOT EXISTS] ${name} (}, or an
      * {@code ALTER TABLE [IF EXISTS] [ONLY] ${name}} whose every top-level
      * action adds a constraint. A variable is the token {@code $}, then an
      * opening brace, then one or more tokens, then the first closing brace, as
-     * the lexer reports the name MyBatis Migrations substitutes. The words are
-     * compared case-insensitively, as PostgreSQL reads them.
+     * PostgreSQL's scanner reads the name MyBatis Migrations substitutes. The
+     * words are compared case-insensitively, as PostgreSQL reads them.
      *
      * <p>Both statements are ignored, because such a table is named nowhere
      * else in a schema source and neither statement can change a modeled
      * column. They are the two statements of the changelog script
      * {@code migrate init} writes, which without this rule does not load at
-     * all: the parser rejects the {@code CREATE TABLE} at its opening brace and
-     * reads the {@code ALTER TABLE} as an alteration of a table named
-     * {@code $}, which fails resolving that table, so the rule must be decided
-     * before the statement is parsed.
+     * all: PostgreSQL rejects both of them, and the rule must therefore be
+     * decided before the statement is parsed.
      */
     private boolean namesAVariableTable(List<String> tokens) {
         boolean creates = support.statesWords(tokens, 0, "CREATE", "TABLE");
@@ -472,73 +545,35 @@ public class DdlSchemaParser implements SchemaParser {
     }
 
     /**
-     * Applies one statement to the tables and enum types the statements before
-     * it left.
-     *
-     * <p>Only the statements sqlcj models are applied: {@code CREATE TABLE},
-     * {@code ALTER TABLE}, {@code DROP TABLE},
-     * {@code CREATE TYPE ... AS ENUM}, {@code ALTER TYPE},
-     * {@code CREATE DOMAIN}, and {@code ALTER DOMAIN}. Every other
-     * statement a schema source may record is ignored and is not resolved
-     * against the schema at all.
-     *
-     * <p>A statement whose own table or type stands in a schema sqlcj does not
-     * model is ignored the same way, before anything it names is resolved; see
-     * {@link SchemaNamespace}. {@code DROP TABLE} is the one statement that
-     * carries on, skipping such a name among its names.
-     *
-     * <p>An {@code ALTER TABLE} and an {@code ALTER TYPE} are applied to the
-     * views recorded before them as well, because a {@code DROP NOT NULL} and
-     * an enum type rename reach the views PostgreSQL holds; see
-     * {@link ViewParser#markViewColumnsNullable(List)} and
-     * {@link ViewParser#recordViewEnumRename(List, String, String)}.
+     * Reports whether one action of an {@code ALTER TABLE} adds a constraint,
+     * which is what the changelog script's own {@code ALTER TABLE} does.
      */
-    private void apply(
-        Statement statement,
-        int line,
-        List<Table> tables,
-        List<EnumType> enums,
-        List<DomainType> domains,
-        List<View> views,
-        SchemaNamespace namespace
-    ) {
-        if (statement instanceof CreateTable createTable) {
-            if (namespace.isModeled(createTable.getTable())) {
-                createTableParser.applyCreateTable(createTable, line, enums, domains, tables, namespace);
-            }
-        } else if (statement instanceof Alter alter) {
-            if (namespace.isModeled(alter.getTable())) {
-                alterTableParser.applyAlterTable(alter, line, enums, domains, tables, views, namespace);
-            }
-        } else if (statement instanceof Drop drop && drop.getObjectType() == Drop.ObjectType.TABLE) {
-            alterTableParser.applyDropTable(drop, tables, namespace);
-        } else if (
-            statement instanceof CreateType createType
-                && createType.getDefinition() instanceof EnumTypeDefinition definition
-        ) {
-            enumAndDomainParser.applyCreateEnumType(createType, definition, enums, domains, namespace);
-        } else if (statement instanceof AlterType alterType) {
-            enumAndDomainParser.applyAlterType(alterType, line, enums, domains, tables, views, namespace);
-        } else if (statement instanceof CreateDomain createDomain) {
-            enumAndDomainParser.applyCreateDomain(createDomain, enums, domains, namespace);
-        } else if (statement instanceof AlterDomain alterDomain) {
-            enumAndDomainParser.applyAlterDomain(alterDomain, domains, namespace);
+    private boolean addsIgnoredConstraint(List<String> action) {
+        if (support.statesWords(action, 1, "CONSTRAINT")) {
+            return action.size() > 2;
         }
+
+        return support.statesWords(action, 1, "CHECK")
+            || support.statesWords(action, 1, "UNIQUE")
+            || support.statesWords(action, 1, "EXCLUDE")
+            || support.statesWords(action, 1, "PRIMARY", "KEY")
+            || support.statesWords(action, 1, "FOREIGN", "KEY");
     }
 
     /**
-     * The table or type DDL opening that {@code words} begin with, in upper case
-     * and separated by single spaces, or {@code null} when they begin with
-     * anything else. The words are compared case-insensitively, as PostgreSQL
-     * reads them.
+     * The table, type, or domain DDL opening that {@code words} begin with, in
+     * upper case and separated by single spaces, or {@code null} when they begin
+     * with anything else. The words are compared case-insensitively, as
+     * PostgreSQL reads them.
      *
      * <p>A table opening is {@code CREATE}, {@code ALTER}, or {@code DROP}, then
      * any of PostgreSQL's table modifiers, then {@code TABLE}. A type opening is
-     * {@code CREATE} or {@code ALTER}, then {@code TYPE}. A statement sqlcj
-     * cannot read is ignored unless it opens this way, because such a statement
-     * may change the tables or the enum types the schema models.
+     * {@code CREATE} or {@code ALTER}, then {@code TYPE}, and a domain opening
+     * any of the three verbs then {@code DOMAIN}. A statement PostgreSQL rejects
+     * is ignored unless it opens this way, because such a statement may change
+     * the tables, the enum types, or the domains the schema models.
      */
-    private String tableOrTypeOpening(List<String> words) {
+    private String ddlOpening(List<String> words) {
         if (words.isEmpty()) {
             return null;
         }
@@ -549,8 +584,12 @@ public class DdlSchemaParser implements SchemaParser {
             return null;
         }
 
-        if (!"DROP".equals(verb) && words.size() > 1 && "TYPE".equals(support.upperCase(words.get(1)))) {
-            return verb + " TYPE";
+        if (words.size() > 1) {
+            String object = support.upperCase(words.get(1));
+
+            if ("DOMAIN".equals(object) || (!"DROP".equals(verb) && "TYPE".equals(object))) {
+                return verb + " " + object;
+            }
         }
 
         int index = 1;

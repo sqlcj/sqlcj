@@ -70,6 +70,10 @@
             <groupId>com.github.jsqlparser</groupId>
             <artifactId>jsqlparser</artifactId>
         </dependency>
+        <dependency>
+            <groupId>org.sqlcj</groupId>
+            <artifactId>pg-parser</artifactId>
+        </dependency>
         <!--
             The runtime is not part of the command line tool. Tests use it to
             compile and execute generated source.

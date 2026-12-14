@@ -360,7 +360,7 @@ class KeywordNamesIntegrationTest {
         assertEquals(6, keyword.line(), "the failing statement stands on line 6");
 
         assertEquals(
-            "Encountered unexpected token: \")\" at column 38",
+            "syntax error at or near \")\" at column 38",
             keyword.getMessage()
         );
 

@@ -1,15 +1,14 @@
 package org.sqlcj.schema.parser;
 
-import net.sf.jsqlparser.JSQLParserException;
-import net.sf.jsqlparser.expression.StringValue;
-import net.sf.jsqlparser.parser.CCJSqlParserUtil;
-import net.sf.jsqlparser.schema.MultiPartName;
-import net.sf.jsqlparser.statement.Statements;
-import net.sf.jsqlparser.statement.alter.AlterDomain;
-import net.sf.jsqlparser.statement.alter.AlterType;
-import net.sf.jsqlparser.statement.create.domain.CreateDomain;
-import net.sf.jsqlparser.statement.create.type.CreateType;
-import net.sf.jsqlparser.statement.create.type.EnumTypeDefinition;
+import org.sqlcj.pgparser.nodes.AlterEnumStmt;
+import org.sqlcj.pgparser.nodes.AlterObjectSchemaStmt;
+import org.sqlcj.pgparser.nodes.CreateDomainStmt;
+import org.sqlcj.pgparser.nodes.CreateEnumStmt;
+import org.sqlcj.pgparser.nodes.DropStmt;
+import org.sqlcj.pgparser.nodes.Node;
+import org.sqlcj.pgparser.nodes.RenameStmt;
+import org.sqlcj.pgparser.nodes.StringValue;
+import org.sqlcj.pgparser.nodes.TypeName;
 import org.sqlcj.schema.Column;
 import org.sqlcj.schema.DomainType;
 import org.sqlcj.schema.EnumType;
@@ -23,12 +22,14 @@ import java.util.List;
  * Applies the enum type and domain statements of a schema source: the labels
  * one {@code CREATE TYPE ... AS ENUM} declares, every {@code ALTER TYPE}
  * action sqlcj models, and the base type one {@code CREATE DOMAIN} is declared
- * over, readable or not, with the renames and the removals the schema's
- * domains follow. It reads the parser it belongs to for the word matching,
- * the lookups, the diagnostics, the column type mapping, and the rules for an
- * unreadable statement.
+ * over, with the renames and the removals the schema's domains follow. It reads
+ * the parser it belongs to for the lookups, the diagnostics, and the column
+ * type mapping.
  */
 final class EnumAndDomainParser {
+
+    /** The token the name of a {@code CREATE} or {@code ALTER} stands at. */
+    private static final int NAME_TOKEN = 2;
 
     /** The parser these types are applied for. */
     private final DdlSchemaParser parser;
@@ -48,15 +49,18 @@ final class EnumAndDomainParser {
      *
      * <p>A modeled domain of the name is removed, because PostgreSQL holds one
      * type of a name at a time, so the declared enum takes the name over.
+     *
+     * <p>The declared name is read from the statement's own tokens, because the
+     * tree reports only the name PostgreSQL would store for it.
      */
     void applyCreateEnumType(
-        CreateType createType,
-        EnumTypeDefinition definition,
+        CreateEnumStmt createEnum,
+        WrittenText written,
         List<EnumType> enums,
         List<DomainType> domains,
         SchemaNamespace namespace
     ) {
-        String typeName = namespace.modeledTypeName(createType.getName());
+        String typeName = declaredTypeName(written, namespace);
 
         if (typeName == null) {
             return;
@@ -68,14 +72,16 @@ final class EnumAndDomainParser {
 
         List<String> labels = new ArrayList<>();
 
-        for (StringValue declaredLabel : definition.getLabels()) {
-            String label = declaredLabel.getNotExcapedValue();
-
-            if (labels.contains(label)) {
-                throw parser.support.labelAlreadyExists(typeName, label);
+        for (Node declaredLabel : createEnum.vals()) {
+            if (!(declaredLabel instanceof StringValue value)) {
+                continue;
             }
 
-            labels.add(label);
+            if (labels.contains(value.sval())) {
+                throw parser.support.labelAlreadyExists(typeName, value.sval());
+            }
+
+            labels.add(value.sval());
         }
 
         EnumType enumType = new EnumType(typeName, labels);
@@ -90,75 +96,72 @@ final class EnumAndDomainParser {
     }
 
     /**
-     * Applies one {@code ALTER TYPE} action, resolving the stated type name in
-     * the one namespace the query group models, so a name qualified with that
-     * schema resolves as its unqualified name and a type of any other schema is
-     * ignored.
-     *
-     * <p>An action that cannot change a modeled enum is ignored without the
-     * type being resolved at all: ownership and the attribute actions of a
-     * composite type. Every other action sqlcj models resolves the type, and an
-     * action sqlcj does not model is rejected naming the action.
-     *
-     * <p>{@code RENAME TO} is the one action a domain shares with an enum
-     * type, because PostgreSQL renames a domain through {@code ALTER TYPE} as
-     * well; every other action names an enum type.
+     * The written spelling of one modeled type name, read from the token after
+     * the statement's opening words, or the name PostgreSQL stores where the
+     * tokens state none. A type sqlcj does not model stays {@code null}.
      */
-    void applyAlterType(
-        AlterType alterType,
-        int line,
-        List<EnumType> enums,
-        List<DomainType> domains,
-        List<Table> tables,
-        List<View> views,
+    private String writtenTypeName(
+        String modeledName,
+        WrittenText written,
         SchemaNamespace namespace
     ) {
-        AlterType.Action action = alterType.getAction();
-
-        if (ignoresAlterTypeAction(action)) {
-            return;
+        if (modeledName == null) {
+            return null;
         }
 
-        String typeName = namespace.modeledTypeName(alterType.getName());
+        String declaredName = declaredTypeName(written, namespace);
+
+        return declaredName == null
+            ? modeledName
+            : declaredName;
+    }
+
+    /**
+     * The modeled name the statement declares its type or domain under, read
+     * from the token after its opening words, or {@code null} when the type
+     * stands in a schema sqlcj does not model.
+     */
+    private String declaredTypeName(WrittenText written, SchemaNamespace namespace) {
+        String declaredName = written.name(NAME_TOKEN);
+
+        return declaredName == null
+            ? null
+            : namespace.modeledTypeName(declaredName);
+    }
+
+    /**
+     * Applies one {@code ALTER TYPE} action on an enum type's labels: an added
+     * label, in its stated position, and a renamed label, in its position, so
+     * the modeled labels stay in PostgreSQL's sort order. A type of a schema
+     * sqlcj does not model is ignored.
+     *
+     * <p>The type is named as the statement writes it, so a diagnostic quotes
+     * the written spelling, while it is matched case-insensitively as every
+     * other name is.
+     */
+    void applyAlterEnum(
+        AlterEnumStmt alterEnum,
+        WrittenText written,
+        List<EnumType> enums,
+        SchemaNamespace namespace
+    ) {
+        String typeName = writtenTypeName(
+            parser.support.modeledName(alterEnum.typeName(), namespace),
+            written,
+            namespace
+        );
 
         if (typeName == null) {
             return;
         }
 
-        if (action == AlterType.Action.ADD_VALUE) {
-            applyAddEnumValue(alterType, typeName, enums);
+        if (alterEnum.oldVal().isEmpty()) {
+            applyAddEnumValue(alterEnum, typeName, enums);
 
             return;
         }
 
-        int index = parser.support.indexOfEnum(enums, typeName);
-
-        switch (action) {
-            case RENAME_VALUE -> renameEnumLabel(alterType, typeName, index, enums);
-            case RENAME -> renameType(
-                MultiPartName.unquote(alterType.getNewName()),
-                typeName,
-                index,
-                enums,
-                domains,
-                tables,
-                views
-            );
-            case SET_SCHEMA -> moveEnumTypeToSchema(alterType, line, index, namespace);
-            default -> throw parser.support.unsupportedAlterTypeAction(String.valueOf(action), line);
-        }
-    }
-
-    /**
-     * Reports whether one {@code ALTER TYPE} action cannot change a modeled
-     * enum type: {@code OWNER TO} and the attribute actions, which belong to a
-     * composite type.
-     */
-    private boolean ignoresAlterTypeAction(AlterType.Action action) {
-        return switch (action) {
-            case OWNER, RENAME_ATTRIBUTE, ATTRIBUTES -> true;
-            default -> false;
-        };
+        renameEnumLabel(alterEnum, typeName, parser.support.indexOfEnum(enums, typeName), enums);
     }
 
     /**
@@ -167,7 +170,7 @@ final class EnumAndDomainParser {
      * type already has both fail, as PostgreSQL rejects them.
      */
     private void renameEnumLabel(
-        AlterType alterType,
+        AlterEnumStmt alterEnum,
         String typeName,
         int index,
         List<EnumType> enums
@@ -177,8 +180,8 @@ final class EnumAndDomainParser {
         }
 
         EnumType enumType = enums.get(index);
-        String label = alterType.getValue().getNotExcapedValue();
-        String newLabel = alterType.getNewValue().getNotExcapedValue();
+        String label = alterEnum.oldVal();
+        String newLabel = alterEnum.newVal();
 
         int position = enumType.labels().indexOf(label);
 
@@ -198,19 +201,26 @@ final class EnumAndDomainParser {
     }
 
     /**
-     * Renames the one modeled type of {@code typeName}: a modeled domain of
-     * that name, which {@code ALTER TYPE} and {@code ALTER DOMAIN} rename
-     * alike, and otherwise the modeled enum type at {@code index}.
+     * Renames the one modeled type one {@code RENAME TO} names: a modeled
+     * domain, which {@code ALTER TYPE} and {@code ALTER DOMAIN} rename alike,
+     * and otherwise the modeled enum type of that name. A type sqlcj does not
+     * model is ignored.
      */
-    private void renameType(
+    void renameType(
+        RenameStmt rename,
         String newName,
-        String typeName,
-        int index,
         List<EnumType> enums,
         List<DomainType> domains,
         List<Table> tables,
-        List<View> views
+        List<View> views,
+        SchemaNamespace namespace
     ) {
+        String typeName = parser.support.modeledName(rename.object(), namespace);
+
+        if (typeName == null) {
+            return;
+        }
+
         int domain = indexOfDomain(domains, typeName);
 
         if (domain >= 0) {
@@ -219,7 +229,15 @@ final class EnumAndDomainParser {
             return;
         }
 
-        renameEnumType(newName, typeName, index, enums, domains, tables, views);
+        renameEnumType(
+            newName,
+            typeName,
+            parser.support.indexOfEnum(enums, typeName),
+            enums,
+            domains,
+            tables,
+            views
+        );
     }
 
     /**
@@ -276,17 +294,31 @@ final class EnumAndDomainParser {
      * one namespace it models leaves the type where it already is, and a type
      * sqlcj does not model is ignored.
      */
-    private void moveEnumTypeToSchema(
-        AlterType alterType,
-        int line,
-        int index,
+    void moveTypeToSchema(
+        AlterObjectSchemaStmt move,
+        SourceStatement statement,
+        WrittenText written,
+        List<EnumType> enums,
         SchemaNamespace namespace
     ) {
-        if (index < 0 || namespace.isModeled(alterType.getNewName())) {
+        String typeName = writtenTypeName(
+            parser.support.modeledName(move.object(), namespace),
+            written,
+            namespace
+        );
+
+        if (typeName == null || namespace.isModeled(move.newschema())) {
             return;
         }
 
-        throw parser.support.unsupportedAlterTypeAction("SET SCHEMA " + alterType.getNewName(), line);
+        if (parser.support.indexOfEnum(enums, typeName) < 0) {
+            return;
+        }
+
+        throw parser.support.unsupportedAlterTypeAction(
+            "SET SCHEMA " + move.newschema(),
+            statement.line()
+        );
     }
 
     /** Renames the enum type of every column of {@code oldName}. */
@@ -327,7 +359,11 @@ final class EnumAndDomainParser {
      * alone: a label the type already has is a no-op even when the stated
      * neighbor is not one of its labels.
      */
-    private void applyAddEnumValue(AlterType alterType, String typeName, List<EnumType> enums) {
+    private void applyAddEnumValue(
+        AlterEnumStmt alterEnum,
+        String typeName,
+        List<EnumType> enums
+    ) {
         int index = parser.support.indexOfEnum(enums, typeName);
 
         if (index < 0) {
@@ -335,10 +371,10 @@ final class EnumAndDomainParser {
         }
 
         EnumType enumType = enums.get(index);
-        String label = alterType.getValue().getNotExcapedValue();
+        String label = alterEnum.newVal();
 
         if (enumType.labels().contains(label)) {
-            if (alterType.isIfNotExists()) {
+            if (alterEnum.skipIfNewValExists()) {
                 return;
             }
 
@@ -347,20 +383,18 @@ final class EnumAndDomainParser {
 
         List<String> labels = new ArrayList<>(enumType.labels());
 
-        labels.add(labelPosition(alterType, enumType), label);
+        labels.add(labelPosition(alterEnum, enumType), label);
 
         enums.set(index, new EnumType(enumType.name(), labels));
     }
 
     /** The position an added label takes among the type's existing labels. */
-    private int labelPosition(AlterType alterType, EnumType enumType) {
-        AlterType.Position position = alterType.getPosition();
+    private int labelPosition(AlterEnumStmt alterEnum, EnumType enumType) {
+        String neighbor = alterEnum.newValNeighbor();
 
-        if (position == null) {
+        if (neighbor.isEmpty()) {
             return enumType.labels().size();
         }
-
-        String neighbor = alterType.getNeighborValue().getNotExcapedValue();
 
         int index = enumType.labels().indexOf(neighbor);
 
@@ -368,9 +402,9 @@ final class EnumAndDomainParser {
             throw parser.support.labelNotFound(enumType.name(), neighbor);
         }
 
-        return position == AlterType.Position.BEFORE
-            ? index
-            : index + 1;
+        return alterEnum.newValIsAfter()
+            ? index + 1
+            : index;
     }
 
     /**
@@ -385,19 +419,22 @@ final class EnumAndDomainParser {
      * never sees. A domain of a schema sqlcj does not model is ignored.
      */
     void applyCreateDomain(
-        CreateDomain createDomain,
+        CreateDomainStmt createDomain,
+        WrittenText written,
         List<EnumType> enums,
         List<DomainType> domains,
         SchemaNamespace namespace
     ) {
-        String typeName = namespace.modeledTypeName(createDomain.getName());
+        String typeName = declaredTypeName(written, namespace);
+        TypeName declaredType = createDomain.typeName();
 
-        if (typeName == null) {
+        if (typeName == null || declaredType == null) {
             return;
         }
 
         ColumnTypeMapping.MappedType base = parser.columnTypeMapping.map(
-            createDomain.getDataType(),
+            written.typeSpelling(declaredType),
+            declaredType.arrayBounds().size(),
             enums,
             domains,
             namespace
@@ -418,160 +455,21 @@ final class EnumAndDomainParser {
     }
 
     /**
-     * Models one {@code CREATE DOMAIN} the parser cannot read, which is the
-     * form {@code pg_dump} writes for a domain with a constraint or a
-     * {@code COLLATE}, from the statement's own words: the words before its
-     * first top-level constraint word state the name and the base type alone,
-     * so they are parsed again as a {@code CREATE DOMAIN} of their own and
-     * applied like a readable one.
-     *
-     * <p>Words that still do not parse that way state a name but a base type
-     * sqlcj cannot resolve, so the domain is modeled over no type, and words
-     * that state no name at all fail the statement with the parser's own
-     * reason. A domain of a schema sqlcj does not model is ignored, like a
-     * readable one.
-     */
-    void applyUnreadableCreateDomain(
-        SchemaSourceSplitter.SourceStatement statement,
-        JSQLParserException failure,
-        List<EnumType> enums,
-        List<DomainType> domains,
-        SchemaNamespace namespace
-    ) {
-        List<String> tokens = statement.tokens();
-
-        if (parser.namesAnotherSchema("CREATE DOMAIN", tokens, namespace)) {
-            return;
-        }
-
-        int nameEnd = parser.support.afterTypeName(tokens, 2);
-
-        if (nameEnd < 0) {
-            if (failure != null) {
-                throw parser.unreadableStatement(statement, failure);
-            }
-
-            throw parser.support.unsupportedOpening("CREATE DOMAIN", statement.line());
-        }
-
-        String typeName = namespace.modeledTypeName(parser.support.declaredName(tokens, 2, nameEnd));
-
-        if (typeName == null) {
-            return;
-        }
-
-        CreateDomain createDomain = declaredCreateDomain(tokens, nameEnd);
-
-        if (createDomain != null) {
-            applyCreateDomain(createDomain, enums, domains, namespace);
-
-            return;
-        }
-
-        addDomain(new DomainType(typeName, null, null, false, false), domains);
-    }
-
-    /**
-     * The {@code CREATE DOMAIN} the words of an unreadable one state up to its
-     * first constraint word, or {@code null} when those words do not parse as
-     * exactly one {@code CREATE DOMAIN}. A constraint word is {@code COLLATE},
-     * {@code DEFAULT}, {@code CONSTRAINT}, {@code NOT}, {@code NULL}, or
-     * {@code CHECK} written outside parentheses after the domain's name, which
-     * is where PostgreSQL ends the base type.
-     */
-    private CreateDomain declaredCreateDomain(List<String> tokens, int typeFrom) {
-        int depth = 0;
-        int end = tokens.size();
-
-        for (int i = typeFrom; i < tokens.size(); i++) {
-            String token = tokens.get(i);
-
-            if ("(".equals(token)) {
-                depth++;
-            } else if (")".equals(token)) {
-                depth--;
-            } else if (depth == 0 && isDomainConstraintWord(token)) {
-                end = i;
-
-                break;
-            }
-        }
-
-        try {
-            Statements parsed = CCJSqlParserUtil.parseStatements(
-                String.join(" ", tokens.subList(0, end))
-            );
-
-            return parsed.size() == 1 && parsed.get(0) instanceof CreateDomain createDomain
-                ? createDomain
-                : null;
-        } catch (JSQLParserException e) {
-            return null;
-        }
-    }
-
-    private boolean isDomainConstraintWord(String token) {
-        return switch (parser.support.upperCase(token)) {
-            case "COLLATE", "DEFAULT", "CONSTRAINT", "NOT", "NULL", "CHECK" -> true;
-            default -> false;
-        };
-    }
-
-    /**
-     * Renames one modeled domain in its position. Every other
-     * {@code ALTER DOMAIN} action leaves the domains unchanged: none of them
-     * can change the type a column of the domain has, and a domain's own
-     * {@code NOT NULL} never decides a column's nullability. A domain sqlcj
-     * does not model, one of a schema it does not model included, is ignored.
-     */
-    void applyAlterDomain(
-        AlterDomain alterDomain,
-        List<DomainType> domains,
-        SchemaNamespace namespace
-    ) {
-        if (alterDomain.getAction() != AlterDomain.Action.RENAME) {
-            return;
-        }
-
-        String typeName = namespace.modeledTypeName(alterDomain.getName());
-
-        if (typeName == null) {
-            return;
-        }
-
-        int index = indexOfDomain(domains, typeName);
-
-        if (index >= 0) {
-            renameDomain(MultiPartName.unquote(alterDomain.getNewName()), index, domains);
-        }
-    }
-
-    /**
-     * Removes every modeled domain one {@code DROP DOMAIN} names, which is
-     * decided from the statement's own words, because the parser reads no
-     * {@code DROP DOMAIN} at all. A name sqlcj does not model, one of another
-     * schema included, is skipped, as a {@code DROP TABLE} skips one.
+     * Removes every modeled domain one {@code DROP DOMAIN} names. A name sqlcj
+     * does not model, one of another schema included, is skipped, as a
+     * {@code DROP TABLE} skips one.
      *
      * <p>The columns of a dropped domain are not changed: PostgreSQL removes
      * them only with {@code CASCADE}, and a column already resolved keeps the
      * type its own statement gave it in any case.
-     *
-     * <p>Words that state no such statement are rejected naming the opening,
-     * because sqlcj cannot tell what they would drop.
      */
     void applyDropDomain(
-        SchemaSourceSplitter.SourceStatement statement,
+        DropStmt drop,
         List<DomainType> domains,
         SchemaNamespace namespace
     ) {
-        List<String> names = parser.support.droppedNames(statement.tokens(), 2);
-
-        if (names == null) {
-            throw parser.support.unsupportedOpening("DROP DOMAIN", statement.line());
-        }
-
-        for (String declaredName : names) {
-            String typeName = namespace.modeledTypeName(declaredName);
+        for (Node dropped : drop.objects()) {
+            String typeName = parser.support.modeledName(dropped, namespace);
 
             if (typeName != null) {
                 removeDomain(domains, typeName);

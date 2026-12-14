@@ -48,7 +48,7 @@ PostgreSQL lets its precision select the type.
 | `INTERVAL`, with any fields and any precision | `org.sqlcj.runtime.type.SqlInterval` | A record of `int months`, `int days`, and `long microseconds`, which is PostgreSQL's own representation: none of the three converts into another without a calendar. `SqlInterval.of(Period)` and `SqlInterval.of(Duration)` build one, and `toPeriod()` and `toDuration()` convert back, each failing on a value the target cannot hold. |
 | The name of an enum type the schema declares | The generated Java enum of that type | Matched without SQL identifier delimiters and case-insensitively, as PostgreSQL resolves an unquoted type name. |
 | The name of a domain the schema declares | The Java type of the type the domain is declared over | A domain is a name for its base type, so a column of it has that type's Java type, binding, and reading. A built-in spelling resolves before a domain and a domain before an enum type. |
-| A one-dimensional array of any spelling above except `BYTEA`, `JSON`, and `JSONB`, written `type[]` or `type[n]` | `java.util.List<T>` of the element's Java type | The declared size is ignored, as PostgreSQL ignores it. An array element may be `NULL`, so the list's element type is nullable. |
+| A one-dimensional array of any spelling above except `BYTEA`, `JSON`, and `JSONB`, written `type[]`, `type[n]`, `type ARRAY`, or `type ARRAY[n]` | `java.util.List<T>` of the element's Java type | The declared size is ignored, as PostgreSQL ignores it. An array element may be `NULL`, so the list's element type is nullable. |
 
 `CREATE TYPE <name> AS ENUM (...)` adds an enum type to the schema, and every
 query that reads or binds a column of it uses the one Java enum generated into
@@ -114,14 +114,15 @@ sql:
   on how the filesystem lists the directory.
 - The statements of one entry's files are applied in that order to one schema
   model, so a later migration alters the tables an earlier file created.
-- One rule decides every statement: the `CREATE TABLE`, `DROP TABLE`, and
-  `ALTER TABLE` forms, the `CREATE TYPE ... AS ENUM` and `ALTER TYPE` forms, and
-  the `CREATE DOMAIN`, `ALTER DOMAIN ... RENAME TO`, and `DROP DOMAIN` forms
-  update the model, and every other statement is accepted and leaves it
-  unchanged. So a migration's `CREATE INDEX`, `GRANT`, `COMMENT ON`, `INSERT`,
-  `DO` block, function, trigger, and `SET search_path` cost nothing. Only the
-  few statements whose effect on the model sqlcj cannot determine are rejected;
-  see [What is unsupported](#what-is-unsupported).
+- One rule decides every statement: the `CREATE TABLE`, `CREATE FOREIGN TABLE`,
+  `DROP TABLE`, `DROP FOREIGN TABLE`, and `ALTER TABLE` forms, the
+  `CREATE TYPE ... AS ENUM` and `ALTER TYPE` forms, and the `CREATE DOMAIN`,
+  `ALTER DOMAIN ... RENAME TO`, and `DROP DOMAIN` forms update the model, and
+  every other statement is accepted and leaves it unchanged. So a migration's
+  `CREATE INDEX`, `GRANT`, `COMMENT ON`, `INSERT`, `DO` block, function,
+  trigger, and `SET search_path` cost nothing. Only the few statements whose
+  effect on the model sqlcj cannot determine are rejected; see
+  [What is unsupported](#what-is-unsupported).
 - A `CREATE VIEW` or `CREATE MATERIALIZED VIEW` of the modeled schema is
   recorded with the definition it states and changes no table, and a query may
   then read that view as a source.
@@ -192,9 +193,7 @@ These type families have no Java mapping, because only the spellings in
   `JSON`, `JSONB`, or an unmapped element type,
 - a domain over an unmapped type, and an array of a domain,
 - range types, composite types, and spatial types,
-- `TIME WITH TIME ZONE` and `TIMETZ`,
-- a `FLOAT(p)` whose precision PostgreSQL rejects, such as `FLOAT(0)` and
-  `FLOAT(54)`.
+- `TIME WITH TIME ZONE` and `TIMETZ`.
 
 A column of such a type is recorded with its declared type and rejects only the
 queries that use it, as [Column types](#column-types) states.
@@ -208,9 +207,11 @@ tell what they would do to the model. Each is reported at its own line, as
 - an `ALTER TABLE` action outside the modeled forms, as
   `Unsupported ALTER TABLE action: SET SCHEMA archive`,
 - an `ALTER TYPE ... SET SCHEMA <other schema>` of a modeled enum type,
-- a table or type statement sqlcj's parser cannot read, with the parser's own
-  reason, or as `Unsupported schema statement: ALTER FOREIGN TABLE` for one it
-  reports only as opaque text,
+- a statement PostgreSQL rejects that opens table, type, or domain DDL of the
+  modeled schema, with PostgreSQL's own reason; a statement PostgreSQL rejects
+  that opens anything else is ignored,
+- a table, type, or domain statement PostgreSQL reads whose form sqlcj does not
+  model, as `Unsupported schema statement: ALTER FOREIGN TABLE`,
 - a modeled statement that refers to a table or column no earlier statement
   created, as `Table not found in schema: payments`.
 

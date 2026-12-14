@@ -607,21 +607,16 @@ class DdlSchemaParserTest {
      * fails. The recorded text is the canonical spelling of the declared type,
      * followed by {@code []} per declared array dimension.
      *
-     * <p>A {@code FLOAT} precision PostgreSQL rejects, and the time-zone-aware
-     * time spellings, are unmapped beside the mapped floating-point, binary,
-     * and time spellings. Such a precision is kept in the recorded text,
-     * because {@code FLOAT} alone names a mapped type, and the precision of a
-     * mapped {@code FLOAT} is removed like any other type argument. An array of
-     * more than one dimension, an array of an unmapped element type, and an
-     * array of {@code BYTEA}, {@code JSON}, or {@code JSONB} are recorded as
-     * well.
+     * <p>The time-zone-aware time spellings are unmapped beside the mapped
+     * floating-point, binary, and time spellings, and the precision of a mapped
+     * {@code FLOAT} is removed like any other type argument. An array of more
+     * than one dimension, an array of an unmapped element type, and an array of
+     * {@code BYTEA}, {@code JSON}, or {@code JSONB} are recorded as well.
      */
     @ParameterizedTest
     @CsvSource(
         {
             "XML, XML",
-            "float(0), FLOAT(0)",
-            "float(54), FLOAT(54)",
             "'float(24)[][]', FLOAT[][]",
             "TIMETZ, TIMETZ",
             "time with time zone, TIME WITH TIME ZONE",
@@ -1274,6 +1269,7 @@ class DdlSchemaParserTest {
             "COMMIT;",
             "ALTER FUNCTION touch() RENAME TO touched;",
             "ALTER SCHEMA app RENAME TO archive;",
+            "ALTER TYPE public.pair SET (RECEIVE = f);",
             "CREATE AGGREGATE total (INTEGER) (sfunc = add, stype = INTEGER);",
             "CREATE CAST (INTEGER AS TEXT) WITH FUNCTION render(INTEGER);"
         }
@@ -1658,38 +1654,396 @@ class DdlSchemaParserTest {
     }
 
     /**
-     * An unreadable {@code ALTER TABLE} whose every top-level action adds a
-     * constraint or an identity is ignored without its table being resolved, so
-     * it is ignored for a table the schema does not model at all.
+     * An {@code ALTER TABLE} whose every top-level action states a deferred, an
+     * unvalidated, an index-backed, or an exclusion constraint is accepted and
+     * leaves the tables the statements before it left, because none of them can
+     * change a modeled column. An {@code ALTER TABLE IF EXISTS} of a table the
+     * schema does not model is ignored as well.
      */
     @ParameterizedTest
     @ValueSource(
         strings = {
-            "ALTER TABLE payments ALTER id ADD GENERATED;",
-            "ALTER TABLE payments ALTER COLUMN id ADD GENERATED;",
-            "ALTER TABLE payments ADD CONSTRAINT payments_excl EXCLUDE USING gist (id WITH =);",
-            "ALTER TABLE payments ADD EXCLUDE USING gist (id WITH =);",
-            "ALTER TABLE payments ADD CONSTRAINT payments_key UNIQUE (id) "
+            "ALTER TABLE users ADD CONSTRAINT users_excl EXCLUDE USING gist (id WITH =);",
+            "ALTER TABLE users ADD EXCLUDE USING gist (id WITH =);",
+            "ALTER TABLE users ADD CONSTRAINT users_key UNIQUE (id) "
                 + "DEFERRABLE INITIALLY DEFERRED;",
-            "ALTER TABLE payments ADD UNIQUE (id) DEFERRABLE INITIALLY DEFERRED;",
-            "ALTER TABLE payments ADD CONSTRAINT payments_key UNIQUE USING INDEX payments_idx;",
-            "ALTER TABLE payments ADD PRIMARY KEY USING INDEX payments_idx;",
-            "ALTER TABLE payments ADD FOREIGN KEY (id) REFERENCES users (id) NOT VALID;",
-            "ALTER TABLE payments ADD CONSTRAINT payments_check CHECK (id > 0) NOT VALID;",
-            "ALTER TABLE payments ADD CHECK (id > 0) NOT VALID;",
-            "ALTER TABLE payments ADD CHECK (id > 0);",
-            "alter table payments add check (id > 0) not valid;",
+            "ALTER TABLE users ADD UNIQUE (id) DEFERRABLE INITIALLY DEFERRED;",
+            "ALTER TABLE users ADD CONSTRAINT users_key UNIQUE USING INDEX users_idx;",
+            "ALTER TABLE users ADD PRIMARY KEY USING INDEX users_idx;",
+            "ALTER TABLE orders ADD FOREIGN KEY (id) REFERENCES users (id) NOT VALID;",
+            "ALTER TABLE users ADD CONSTRAINT users_check CHECK (id > 0) NOT VALID;",
+            "ALTER TABLE users ADD CHECK (id > 0) NOT VALID;",
+            "ALTER TABLE users ADD CHECK (id > 0);",
+            "alter table users add check (id > 0) not valid;",
             "ALTER TABLE IF EXISTS ONLY payments ADD CHECK (id > 0);",
-            "ALTER TABLE payments ADD CHECK (id > 0), "
-                + "ADD CONSTRAINT payments_key UNIQUE (id) DEFERRABLE;"
+            "ALTER TABLE users ADD CHECK (id > 0), "
+                + "ADD CONSTRAINT users_key UNIQUE (id) DEFERRABLE;"
         }
     )
-    void shouldIgnoreTheUnreadableAlterTableActionsThatCannotChangeAColumn(String statement) {
+    void shouldIgnoreTheAlterTableConstraintFormsThatCannotChangeAColumn(String statement) {
         Schema base = parser.parse(BASE_SCHEMA);
         Schema schema = applied(statement);
 
         assertEquals(base.tables(), schema.tables());
         assertEquals(base.enums(), schema.enums());
+    }
+
+    /**
+     * An {@code ALTER TABLE} action PostgreSQL cannot read is rejected with
+     * PostgreSQL's own reason, because the statement opens as table DDL of the
+     * modeled schema.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "ALTER TABLE users ALTER id ADD GENERATED;|41",
+            "ALTER TABLE users ALTER COLUMN id ADD GENERATED;|48"
+        }
+    )
+    void shouldRejectAnAlterTableActionPostgresCannotRead(String statement, int column) {
+        Schema schema = parser.parse(BASE_SCHEMA);
+
+        SchemaParseException exception = assertThrows(
+            SchemaParseException.class,
+            () -> parser.parse(schema, statement)
+        );
+
+        assertEquals(
+            "syntax error at end of input at column %d".formatted(column),
+            exception.getMessage()
+        );
+        assertEquals(1, exception.line());
+    }
+
+    /**
+     * PostgreSQL reads the conversion expression of an
+     * {@code ALTER COLUMN ... TYPE} as part of the same action, parenthesized or
+     * not, so the new type ends at the {@code USING} the action writes and the
+     * two spellings resolve the same type, a multi-word spelling included.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "ALTER TABLE users ALTER COLUMN id TYPE bigint USING id::bigint;|BIGINT",
+            "ALTER TABLE users ALTER COLUMN id TYPE bigint USING (id::bigint);|BIGINT",
+            "ALTER TABLE users ALTER COLUMN id TYPE timestamp with time zone "
+                + "USING to_timestamp(id);|TIMESTAMP_WITH_TIME_ZONE",
+            "ALTER TABLE users ALTER COLUMN id TYPE timestamp with time zone "
+                + "USING (to_timestamp(id));|TIMESTAMP_WITH_TIME_ZONE",
+            "ALTER TABLE users ALTER COLUMN id TYPE bigint "
+                + "USING (CASE WHEN id > 0 THEN id ELSE 0 END);|BIGINT"
+        }
+    )
+    void shouldResolveTheNewTypeOfAColumnBeforeItsUsingExpression(
+        String statement,
+        ColumnType expectedType
+    ) {
+        Schema schema = applied(statement);
+
+        assertEquals(
+            new Column("id", expectedType, false),
+            table(schema, "users").columns().get(0)
+        );
+    }
+
+    /**
+     * A comma inside an array constructor belongs to the action that writes it,
+     * as a comma inside parentheses does, so the action written after such a
+     * default is the action PostgreSQL read there.
+     */
+    @Test
+    void shouldReadTheActionAfterAnArrayConstructorDefault() {
+        Schema schema = applied(
+            "ALTER TABLE users ADD COLUMN tags text[] DEFAULT ARRAY['a','b'], "
+                + "ADD COLUMN created_at timestamp with time zone;"
+        );
+
+        List<Column> columns = table(schema, "users").columns();
+
+        assertEquals(
+            new Column("tags", ColumnType.TEXT, true, null, null, true),
+            columns.get(columns.size() - 2)
+        );
+
+        assertEquals(
+            new Column("created_at", ColumnType.TIMESTAMP_WITH_TIME_ZONE, true),
+            columns.get(columns.size() - 1)
+        );
+    }
+
+    /**
+     * {@code SET DATA TYPE} states the same command {@code TYPE} does and
+     * retypes the column exactly as it does, in an action written after an
+     * array constructor default as anywhere else.
+     */
+    @Test
+    void shouldApplySetDataTypeAfterAnArrayConstructorDefault() {
+        Schema schema = parser.parse(BASE_SCHEMA);
+
+        Schema applied = parser.parse(
+            schema,
+            "ALTER TABLE users ADD COLUMN tags text[] DEFAULT ARRAY['a','b'], "
+                + "ALTER COLUMN name SET DATA TYPE text;"
+        );
+
+        assertEquals(
+            List.of(
+                new Column("id", ColumnType.BIGINT, false),
+                new Column("email", ColumnType.VARCHAR, true),
+                new Column("name", ColumnType.TEXT, true),
+                new Column("tags", ColumnType.TEXT, true, null, null, true)
+            ),
+            table(applied, "users").columns()
+        );
+    }
+
+    /**
+     * A {@code SET DATA TYPE} resolves its new type by the same spelling rules
+     * every declared type is read by, and the conversion expression written
+     * after it belongs to the action rather than to the type.
+     */
+    @Test
+    void shouldApplySetDataTypeWithAConversionExpression() {
+        Schema schema = parser.parse(BASE_SCHEMA);
+
+        Schema applied = parser.parse(
+            schema,
+            "ALTER TABLE users ALTER COLUMN name SET DATA TYPE varchar(10) USING name::text;"
+        );
+
+        assertEquals(
+            new Column("name", ColumnType.VARCHAR, true),
+            table(applied, "users").columns().get(2)
+        );
+    }
+
+    /**
+     * A {@code CREATE FOREIGN TABLE} states its columns as a
+     * {@code CREATE TABLE} does, so the table it declares is modeled from them,
+     * whatever server and options it names.
+     */
+    @Test
+    void shouldModelTheColumnsOfACreateForeignTable() {
+        Schema schema = parser.parse(
+            "CREATE FOREIGN TABLE ft (id int NOT NULL, name text) "
+                + "SERVER s OPTIONS (table_name 'x');"
+        );
+
+        assertEquals(List.of("ft"), tableNames(schema));
+
+        assertEquals(
+            List.of(
+                new Column("id", ColumnType.INTEGER, false),
+                new Column("name", ColumnType.TEXT, true)
+            ),
+            table(schema, "ft").columns()
+        );
+    }
+
+    /**
+     * A {@code DROP FOREIGN TABLE} is the inverse of the
+     * {@code CREATE FOREIGN TABLE} a table was modeled from, so it removes that
+     * table and frees its name for a later declaration.
+     */
+    @Test
+    void shouldRemoveTheTableOfADroppedForeignTable() {
+        Schema schema = parser.parse("""
+            CREATE FOREIGN TABLE ft (id int NOT NULL) SERVER s;
+
+            DROP FOREIGN TABLE ft;
+
+            CREATE FOREIGN TABLE ft (label text) SERVER s OPTIONS (table_name 'x');
+            """);
+
+        assertEquals(List.of("ft"), tableNames(schema));
+
+        assertEquals(
+            List.of(new Column("label", ColumnType.TEXT, true)),
+            table(schema, "ft").columns()
+        );
+    }
+
+    /**
+     * A {@code DROP FOREIGN TABLE} follows the rules of a {@code DROP TABLE}: a
+     * name no earlier statement created fails, quoted as the statement writes
+     * it, unless the statement declares {@code IF EXISTS}.
+     */
+    @Test
+    void shouldDropAMissingForeignTableUnderTheDropTableRules() {
+        Schema schema = parser.parse(BASE_SCHEMA);
+
+        assertEquals(schema, parser.parse(schema, "DROP FOREIGN TABLE IF EXISTS Missing;"));
+
+        assertEquals(
+            "Table not found in schema: Missing",
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> parser.parse(schema, "DROP FOREIGN TABLE Missing;")
+            )
+                .getMessage()
+        );
+    }
+
+    /**
+     * A clause a column declaration writes after its type, {@code STORAGE},
+     * {@code COMPRESSION}, and a foreign table's {@code OPTIONS} among them,
+     * belongs to the declaration rather than to the type, whose own spelling
+     * alone decides the type: a multi-word and an enum spelling read the same
+     * way, in a {@code CREATE TABLE}, a {@code CREATE FOREIGN TABLE}, and an
+     * {@code ADD COLUMN}.
+     */
+    @Test
+    void shouldReadAColumnTypeWithoutTheClausesWrittenAfterIt() {
+        Schema schema = parser.parse("""
+            CREATE TYPE mood AS ENUM ('happy');
+
+            CREATE TABLE created (
+                plain      int STORAGE PLAIN,
+                compressed text COMPRESSION pglz,
+                stamped    timestamp with time zone STORAGE PLAIN,
+                feeling    mood COMPRESSION pglz
+            );
+
+            CREATE FOREIGN TABLE imported (
+                optioned int OPTIONS (column_name 'x') NOT NULL,
+                stamped  timestamp with time zone OPTIONS (column_name 'y')
+            ) SERVER s;
+
+            ALTER TABLE created
+                ADD COLUMN added int STORAGE PLAIN,
+                ADD COLUMN added_stamp timestamp with time zone STORAGE PLAIN;
+            """);
+
+        assertEquals(
+            List.of(
+                new Column("plain", ColumnType.INTEGER, true),
+                new Column("compressed", ColumnType.TEXT, true),
+                new Column("stamped", ColumnType.TIMESTAMP_WITH_TIME_ZONE, true),
+                new Column("feeling", ColumnType.ENUM, true, null, "mood"),
+                new Column("added", ColumnType.INTEGER, true),
+                new Column("added_stamp", ColumnType.TIMESTAMP_WITH_TIME_ZONE, true)
+            ),
+            table(schema, "created").columns()
+        );
+
+        assertEquals(
+            List.of(
+                new Column("optioned", ColumnType.INTEGER, false),
+                new Column("stamped", ColumnType.TIMESTAMP_WITH_TIME_ZONE, true)
+            ),
+            table(schema, "imported").columns()
+        );
+    }
+
+    /**
+     * A type written with the {@code ARRAY} keyword, with or without a size, is
+     * a one-dimensional array of its element type, exactly as {@code type[]} is,
+     * in a column declaration and in a type change alike.
+     */
+    @Test
+    void shouldMapATypeWrittenWithTheArrayKeywordAsAOneDimensionalArray() {
+        Schema schema = parser.parse("""
+            CREATE TABLE readings (
+                plain  int ARRAY,
+                sized  int ARRAY[3],
+                single integer
+            );
+
+            ALTER TABLE readings ALTER COLUMN single TYPE int ARRAY;
+            """);
+
+        assertEquals(
+            List.of(
+                new Column("plain", ColumnType.INTEGER, true, null, null, true),
+                new Column("sized", ColumnType.INTEGER, true, null, null, true),
+                new Column("single", ColumnType.INTEGER, true, null, null, true)
+            ),
+            table(schema, "readings").columns()
+        );
+    }
+
+    /**
+     * A name a statement cannot resolve is quoted as the statement writes it,
+     * because the parse tree reports only the name PostgreSQL would store, while
+     * the name itself is still matched case-insensitively.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "ALTER TABLE users DROP COLUMN MissingCol;"
+                + "|Column not found in table users: MissingCol",
+            "ALTER TABLE Users ALTER COLUMN MissingCol SET NOT NULL;"
+                + "|Column not found in table users: MissingCol",
+            "ALTER TABLE users ALTER COLUMN MissingCol TYPE text;"
+                + "|Column not found in table users: MissingCol",
+            "ALTER TABLE users RENAME COLUMN MissingCol TO other;"
+                + "|Column not found in table users: MissingCol",
+            "ALTER TABLE users ADD PRIMARY KEY (MissingCol);"
+                + "|Column not found in table users: MissingCol",
+            "ALTER TABLE Payments RENAME TO Archive;"
+                + "|Table not found in schema: Payments",
+            "ALTER TABLE Payments SET SCHEMA archive;"
+                + "|Table not found in schema: Payments",
+            "DROP TABLE Payments;|Table not found in schema: Payments",
+            "CREATE TABLE copy (LIKE Archive);|Table not found in schema: Archive",
+            "ALTER TYPE Mood ADD VALUE 'x';|Type not found in schema: Mood",
+            "ALTER TYPE Mood RENAME VALUE 'a' TO 'b';|Type not found in schema: Mood"
+        }
+    )
+    void shouldQuoteTheWrittenNameOfAMissingObject(String statement, String message) {
+        Schema schema = parser.parse(BASE_SCHEMA);
+
+        assertEquals(
+            message,
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> parser.parse(schema, statement)
+            )
+                .getMessage()
+        );
+    }
+
+    /**
+     * The written name is read from the token the grammar writes it at, so a
+     * keyword of the statement, the altered table's own name, and a constraint's
+     * name are never quoted in its place, however they are spelled.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '\'',
+        value = {
+            "ALTER TABLE users DROP COLUMN \"column\";"
+                + "|Column not found in table users: column",
+            "ALTER TABLE users ALTER \"alter\" SET NOT NULL;"
+                + "|Column not found in table users: alter",
+            "ALTER TABLE users ADD PRIMARY KEY (\"primary\");"
+                + "|Column not found in table users: primary",
+            "ALTER TABLE users RENAME COLUMN Users TO other;"
+                + "|Column not found in table users: Users",
+            "ALTER TABLE users ADD CONSTRAINT missingcol PRIMARY KEY (MissingCol);"
+                + "|Column not found in table users: MissingCol",
+            "DROP TABLE \"drop\";|Table not found in schema: drop",
+            "DROP FOREIGN TABLE \"drop\";|Table not found in schema: drop"
+        }
+    )
+    void shouldQuoteTheWrittenNameAtTheTokenTheGrammarWritesIt(
+        String statement,
+        String message
+    ) {
+        Schema schema = parser.parse(BASE_SCHEMA);
+
+        assertEquals(
+            message,
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> parser.parse(schema, statement)
+            )
+                .getMessage()
+        );
     }
 
     /**
@@ -1702,8 +2056,8 @@ class DdlSchemaParserTest {
         Schema base = parser.parse(BASE_SCHEMA);
 
         Schema schema = applied("""
-            ALTER TABLE ONLY public.payments ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
-                SEQUENCE NAME public.payments_id_seq
+            ALTER TABLE ONLY public.users ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
+                SEQUENCE NAME public.users_id_seq
                 START WITH 1
                 INCREMENT BY 1
                 NO MINVALUE
@@ -1892,23 +2246,24 @@ class DdlSchemaParserTest {
 
     /**
      * A statement sqlcj rejects is reported in SQL terms, naming the statement
-     * or the action and the line it begins on, never a parser class.
+     * or the action, or stating PostgreSQL's own reason, and the line it begins
+     * on, never a parser class.
      */
     @ParameterizedTest
     @CsvSource(
         delimiter = '|',
         quoteCharacter = '"',
         value = {
+            "ALTER TABLE users ALTER COLUMN name SET DATA TYPE;"
+                + "|syntax error at end of input at column 50",
             "ALTER TABLE users ADD COLUMN x int, SET SCHEMA archive;"
-                + "|Unsupported ALTER TABLE action: SET SCHEMA archive",
-            "ALTER TABLE users OWNER TO app, ADD COLUMN x int;"
-                + "|Unsupported ALTER TABLE action: ADD COLUMN x int",
+                + "|syntax error at or near \"SCHEMA\" at column 41",
             "ALTER TABLE users ALTER COLUMN name SET VISIBLE;"
-                + "|Unsupported ALTER TABLE action: ALTER COLUMN name SET VISIBLE",
+                + "|syntax error at or near \"VISIBLE\" at column 41",
             "ALTER TABLE users ALTER COLUMN name SET FOO 1;"
-                + "|Unsupported ALTER TABLE action: ALTER COLUMN name SET FOO 1",
+                + "|syntax error at or near \"FOO\" at column 41",
             "ALTER TABLE users ALTER COLUMN name text;"
-                + "|Unsupported ALTER TABLE action: ALTER COLUMN name text",
+                + "|syntax error at or near \"text\" at column 37",
             "ALTER FOREIGN TABLE ft ADD COLUMN x integer;"
                 + "|Unsupported schema statement: ALTER FOREIGN TABLE",
             "alter foreign table ft add column x integer;"
@@ -1944,10 +2299,7 @@ class DdlSchemaParserTest {
                 """)
         );
 
-        assertEquals(
-            "Unsupported ALTER TABLE action: ALTER COLUMN name SET VISIBLE",
-            exception.getMessage()
-        );
+        assertEquals("syntax error at or near \"VISIBLE\" at column 41", exception.getMessage());
         assertEquals(3, exception.line());
     }
 
@@ -2005,9 +2357,9 @@ class DdlSchemaParserTest {
     }
 
     /**
-     * An unreadable {@code ALTER TABLE} action outside the ignored ones is
-     * rejected with the parser's own reason at the line and column the
-     * unexpected token stands at in the file.
+     * An {@code ALTER COLUMN} action PostgreSQL rejects is reported with
+     * PostgreSQL's own reason at the line and column of the file it stands at,
+     * after the ignored statements before it.
      */
     @Test
     void shouldRejectAnUnreadableAlterColumnActionAtItsFileLineAndColumn() {
@@ -2018,21 +2370,18 @@ class DdlSchemaParserTest {
             () -> parser.parse(schema, """
                 CREATE INDEX users_email_idx ON users (email);
 
-                ALTER TABLE users ALTER COLUMN name SET DATA TYPE text;
+                ALTER TABLE users ALTER COLUMN name SET VISIBLE;
                 """)
         );
 
-        assertEquals(
-            "Encountered unexpected token: \"DATA\" at column 41",
-            exception.getMessage()
-        );
+        assertEquals("syntax error at or near \"VISIBLE\" at column 41", exception.getMessage());
         assertEquals(3, exception.line());
     }
 
     /**
-     * An ignored action beside an unreadable one does not make the statement
-     * ignored, and a statement that begins in the middle of a line is reported
-     * at the column it begins at.
+     * An ignored action beside a rejected one does not make the statement
+     * accepted, and the rejection stands at the column of the file the rejected
+     * action stands at.
      */
     @Test
     void shouldRejectAnUnreadableAlterTableActionBesideAnIgnoredOne() {
@@ -2043,15 +2392,12 @@ class DdlSchemaParserTest {
             () -> parser.parse(
                 schema,
                 "CREATE INDEX users_email_idx ON users (email); "
-                    + "ALTER TABLE users ALTER COLUMN name SET DATA TYPE text, "
+                    + "ALTER TABLE users ALTER COLUMN name SET VISIBLE, "
                     + "ADD CHECK (id > 0);\n"
             )
         );
 
-        assertEquals(
-            "Encountered unexpected token: \"DATA\" at column 88",
-            exception.getMessage()
-        );
+        assertEquals("syntax error at or near \"VISIBLE\" at column 88", exception.getMessage());
         assertEquals(1, exception.line());
     }
 
@@ -2068,7 +2414,7 @@ class DdlSchemaParserTest {
         );
 
         assertEquals(
-            "Encountered unexpected token: \")\" at column 30",
+            "syntax error at or near \")\" at column 30",
             exception.getMessage()
         );
         assertEquals(3, exception.line());
@@ -2342,17 +2688,17 @@ class DdlSchemaParserTest {
      * today, because the rule covers the changelog script's two statements
      * alone: an added column, an added column written beside an added
      * constraint, a variable schema, a variable in part of the name, and a
-     * {@code DROP TABLE} are each still rejected, naming the table or the
-     * token the parser could not read.
+     * {@code DROP TABLE} are each still rejected, with PostgreSQL's own reason
+     * for the variable it cannot read.
      */
     @ParameterizedTest
     @CsvSource(
         delimiter = '|',
         value = {
             "ALTER TABLE ${changelog} ADD COLUMN note TEXT; "
-                + "| java.lang.IllegalArgumentException",
+                + "| org.sqlcj.schema.parser.SchemaParseException",
             "ALTER TABLE ${changelog} ADD CONSTRAINT pk PRIMARY KEY (id), ADD COLUMN note TEXT; "
-                + "| java.lang.IllegalArgumentException",
+                + "| org.sqlcj.schema.parser.SchemaParseException",
             "CREATE TABLE ${schema}.audit (id INT); "
                 + "| org.sqlcj.schema.parser.SchemaParseException",
             "CREATE TABLE audit_${suffix} (id INT); "
@@ -2368,6 +2714,50 @@ class DdlSchemaParserTest {
         Schema schema = parser.parse(BASE_SCHEMA);
 
         assertThrows(expectedFailure, () -> parser.parse(schema, statement));
+    }
+
+    /**
+     * A statement PostgreSQL rejects that opens as neither table, type, nor
+     * domain DDL is ignored, so a migration history that carries a tool's
+     * placeholder, such as the role name of a {@code GRANT}, keeps loading.
+     */
+    @Test
+    void shouldIgnoreAStatementWithAVariableThatIsNotTableOrTypeDdl() {
+        Schema base = parser.parse(BASE_SCHEMA);
+        Schema schema = applied("GRANT USAGE ON SCHEMA app TO ${app_user};");
+
+        assertEquals(base.tables(), schema.tables());
+        assertEquals(base.enums(), schema.enums());
+        assertEquals(base.views(), schema.views());
+    }
+
+    /**
+     * PostgreSQL counts the position of a failure in the bytes of the source as
+     * UTF-8, so a statement with non-ASCII letters before the failure, a
+     * non-BMP character among them, is still reported at the line and the
+     * column the user wrote it at.
+     */
+    @Test
+    void shouldReportASchemaSyntaxErrorAfterNonAsciiCharactersAtItsWrittenPosition() {
+        String sql = """
+            CREATE TABLE notes (id BIGINT NOT NULL);
+
+            CREATE TYPE "\u00e9\u20ac\ud834\udd1e" AS (a int, b);
+            """;
+
+        SchemaParseException exception = assertThrows(
+            SchemaParseException.class,
+            () -> parser.parse(sql)
+        );
+
+        assertEquals("syntax error at or near \")\" at column 32", exception.getMessage());
+        assertEquals(3, exception.line());
+
+        assertEquals(
+            ')',
+            sql.lines().toList().get(2).charAt(31),
+            "column 32 of the written line holds the token the message names"
+        );
     }
 
     /**
@@ -2391,7 +2781,8 @@ class DdlSchemaParserTest {
         );
 
         assertEquals(
-            "Unterminated dollar-quoted string at column 43",
+            "unterminated dollar-quoted string at or near "
+                + "\"$body$\\nBEGIN\\n    RETURN 1;\\nEND;\\n\" at column 43",
             exception.getMessage()
         );
         assertEquals(2, exception.line());
@@ -2967,15 +3358,15 @@ class DdlSchemaParserTest {
         );
 
         assertEquals(
-            "Encountered unexpected token: \";\" at column 1",
+            "syntax error at or near \";\" at column 1",
             exception.getMessage()
         );
         assertEquals(4, exception.line());
     }
 
     /**
-     * A syntax failure at the end of input has no token image to quote, so the
-     * reason states the end of input and where the input ended.
+     * A syntax failure at the end of input has no token to quote, so the reason
+     * states the end of input, at the position the input ended at.
      */
     @Test
     void shouldReportSyntaxFailureAtEndOfInputWithItsLocation() {
@@ -2991,16 +3382,16 @@ class DdlSchemaParserTest {
         );
 
         assertEquals(
-            "Encountered unexpected end of input at column 19",
+            "syntax error at end of input at column 1",
             exception.getMessage()
         );
-        assertEquals(3, exception.line());
+        assertEquals(4, exception.line());
     }
 
     /**
-     * A lexical failure such as an unterminated string literal reaches the
-     * compiler wrapped in exceptions that repeat their cause's class name, so the
-     * reason states the lexical wording alone, which already names its location.
+     * A failure PostgreSQL's scanner states, such as an unterminated string
+     * literal, is reported with PostgreSQL's own wording at the position in the
+     * file it stopped at, and never names a parser class.
      */
     @Test
     void shouldReportLexicalFailureWithoutExceptionClassNames() {
@@ -3016,11 +3407,11 @@ class DdlSchemaParserTest {
         );
 
         assertEquals(
-            "Lexical error at line 4, column 0."
-                + "  Encountered: <EOF> after: \"\\'x);\\n\"",
+            "unterminated quoted string at or near \"'x);\\n\" at column 28",
             exception.getMessage()
         );
-        assertFalse(exception.getMessage().contains("net.sf.jsqlparser"));
+        assertEquals(3, exception.line());
+        assertFalse(exception.getMessage().contains("org.sqlcj.pgparser"));
     }
 
     /**
@@ -3892,12 +4283,13 @@ class DdlSchemaParserTest {
     }
 
     /**
-     * An unreadable {@code CREATE DOMAIN} whose base type does not read either
-     * is modeled under the name its words state, over no type, so a column of
-     * it is recorded with its declared type.
+     * A base type written with the {@code ARRAY} keyword is a one-dimensional
+     * array of its element type, as {@code type[]} is, so a domain over it
+     * carries that element type as an array and a column of the domain does
+     * too.
      */
     @Test
-    void shouldModelAnUnreadableCreateDomainOverAnUnreadableBaseType() {
+    void shouldModelACreateDomainOverAnArrayWrittenWithTheArrayKeyword() {
         Schema schema = parser.parse(
             """
                 CREATE DOMAIN tag_array AS integer ARRAY NOT NULL;
@@ -3907,12 +4299,12 @@ class DdlSchemaParserTest {
         );
 
         assertEquals(
-            List.of(new DomainType("tag_array", null, null, false, false)),
+            List.of(new DomainType("tag_array", ColumnType.INTEGER, null, true, false)),
             schema.domains()
         );
 
         assertEquals(
-            List.of(new Column("tags", null, true, "TAG_ARRAY")),
+            List.of(new Column("tags", ColumnType.INTEGER, true, null, null, true)),
             table(schema, "stages").columns()
         );
     }
@@ -4212,20 +4604,24 @@ class DdlSchemaParserTest {
     }
 
     /**
-     * A {@code DROP DOMAIN} whose words state no such statement is rejected
-     * naming its opening, because sqlcj cannot tell what it would drop.
+     * A {@code DROP DOMAIN} PostgreSQL cannot read is rejected with
+     * PostgreSQL's own reason, because it opens as domain DDL of the modeled
+     * schema and sqlcj cannot tell what it would drop.
      */
     @ParameterizedTest
-    @ValueSource(
-        strings = {
-            "DROP DOMAIN;",
-            "DROP DOMAIN positive CASCADE RESTRICT;",
-            "DROP DOMAIN positive,;",
-            "DROP DOMAIN (positive);",
-            "DROP DOMAIN positive.;"
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "DROP DOMAIN;|syntax error at end of input at column 12",
+            "DROP DOMAIN positive CASCADE RESTRICT;"
+                + "|syntax error at or near \"RESTRICT\" at column 30",
+            "DROP DOMAIN positive,;|syntax error at end of input at column 22",
+            "DROP DOMAIN (positive);|syntax error at or near \"(\" at column 13",
+            "DROP DOMAIN positive.;|syntax error at end of input at column 22"
         }
     )
-    void shouldRejectADropDomainItsWordsDoNotState(String statement) {
+    void shouldRejectADropDomainPostgresCannotRead(String statement, String message) {
         Schema schema = domainSchema();
 
         SchemaParseException exception = assertThrows(
@@ -4233,7 +4629,7 @@ class DdlSchemaParserTest {
             () -> parser.parse(schema, statement)
         );
 
-        assertEquals("Unsupported schema statement: DROP DOMAIN", exception.getMessage());
+        assertEquals(message, exception.getMessage());
         assertEquals(1, exception.line());
     }
 
@@ -4512,9 +4908,8 @@ class DdlSchemaParserTest {
 
     /**
      * A {@code CREATE TABLE} whose columns sqlcj cannot determine is rejected
-     * naming the clause and the line its own statement begins on. A statement
-     * with neither an element list, {@code ()}, nor {@code PARTITION OF} states
-     * no columns at all and is rejected as unsupported table DDL.
+     * naming the clause and the line its own statement begins on, and one
+     * PostgreSQL cannot read at all with PostgreSQL's own reason.
      */
     @ParameterizedTest
     @CsvSource(
@@ -4531,7 +4926,7 @@ class DdlSchemaParserTest {
             "create table child (id bigint) inherits (events);"
                 + "|Unsupported CREATE TABLE clause: INHERITS",
             "CREATE TABLE events_copy LIKE events;"
-                + "|Unsupported schema statement: CREATE TABLE"
+                + "|syntax error at or near \"LIKE\" at column 26"
         }
     )
     void shouldRejectTheCreateTableClausesWhoseColumnsItCannotDetermine(
@@ -4943,9 +5338,9 @@ class DdlSchemaParserTest {
     @ParameterizedTest
     @ValueSource(
         strings = {
-            "ALTER TABLE reporting.users ALTER COLUMN name SET DATA TYPE text;",
-            "ALTER TABLE ONLY reporting.users ALTER COLUMN name SET DATA TYPE text;",
-            "ALTER TABLE IF EXISTS reporting.users ALTER COLUMN name SET DATA TYPE text;",
+            "ALTER TABLE reporting.users ALTER COLUMN name SET VISIBLE;",
+            "ALTER TABLE ONLY reporting.users ALTER COLUMN name SET VISIBLE;",
+            "ALTER TABLE IF EXISTS reporting.users ALTER COLUMN name SET VISIBLE;",
             "CREATE TABLE reporting.copy (id WITH OPTIONS NOT NULL);",
             "CREATE TABLE IF NOT EXISTS reporting.copy (id WITH OPTIONS NOT NULL);",
             "CREATE TYPE reporting.pair AS (a int, b);",
@@ -4967,12 +5362,11 @@ class DdlSchemaParserTest {
     @ParameterizedTest
     @ValueSource(
         strings = {
-            "ALTER TABLE users ALTER COLUMN name SET DATA TYPE text;",
-            "ALTER TABLE public.users ALTER COLUMN name SET DATA TYPE text;",
-            "ALTER TABLE ONLY \"public\".\"users\" ALTER COLUMN name SET DATA TYPE text;",
+            "ALTER TABLE users ALTER COLUMN name SET VISIBLE;",
+            "ALTER TABLE public.users ALTER COLUMN name SET VISIBLE;",
+            "ALTER TABLE ONLY \"public\".\"users\" ALTER COLUMN name SET VISIBLE;",
             "CREATE TABLE public.copy (id WITH OPTIONS NOT NULL);",
-            "CREATE TYPE public.pair AS (a int, b);",
-            "ALTER TYPE public.pair SET (RECEIVE = f);"
+            "CREATE TYPE public.pair AS (a int, b);"
         }
     )
     void shouldRejectAnUnreadableStatementOfTheModeledSchema(String statement) {

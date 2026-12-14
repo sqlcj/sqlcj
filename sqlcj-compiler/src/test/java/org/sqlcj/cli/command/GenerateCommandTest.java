@@ -484,7 +484,7 @@ class GenerateCommandTest {
             List.of(
                 "sqlcj: %s:4: Invalid schema source: "
                     .formatted(workingDirectory.resolve("schema.sql"))
-                    + "Encountered unexpected token: \";\" "
+                    + "syntax error at or near \";\" "
                     + "at column 1"
             ),
             result.error().lines().toList()
