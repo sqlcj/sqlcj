@@ -93,6 +93,8 @@ def entriesUnder = { List<File> classpath, String directory ->
     // None of the command line tool's compiler libraries reaches it.
     [
         'com/github/jsqlparser',
+        'org/sqlcj/pg-parser',
+        'com/dylibso/chicory',
         'info/picocli',
         'tools/jackson/dataformat/jackson-dataformat-yaml'
     ].each { library ->
