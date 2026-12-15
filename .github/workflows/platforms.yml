@@ -1,0 +1,267 @@
+name: Platforms
+
+on:
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# Every script below runs on Linux, macOS, and Windows, so all of them are
+# written for 'bash', which is Git Bash on the Windows runners, and none of
+# them uses an option or a tool that only one of the three carries.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  generate:
+    name: Generate and compile on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-15-intel
+          - macos-latest
+          - windows-latest
+          - windows-11-arm
+        include:
+          # Temurin publishes no JDK 17 for Windows on arm64, where its first
+          # release is 21. Microsoft's Build of OpenJDK publishes 17 for that
+          # platform, so this one runner takes its JDK from there and the
+          # other five stay on Temurin, as the rest of CI does.
+          - runner: windows-11-arm
+            java-distribution: microsoft
+    env:
+      GRADLE_VERSION: "9.9.3"
+      # The SHA-256 digest published beside the pinned Gradle distribution,
+      # the newest release 'tests.yml' checks the plugin on. Embedding it
+      # keeps a download from being verified by the host that served it.
+      GRADLE_SHA256: 4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: ${{ matrix.java-distribution || 'temurin' }}
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: pom.xml
+
+      - name: Install pg-parser from the pinned commit
+        uses: ./.github/actions/install-pg-parser
+
+      - name: Record the reactor's version and the directory outside the tree
+        run: |
+          # Git Bash reports RUNNER_TEMP with backslashes, which 'javac' reads
+          # as escapes inside an argument file, so every path below is built
+          # from a forward-slash form, which every tool here accepts on every
+          # platform.
+          work=$(printf '%s' "${RUNNER_TEMP}" | tr '\\' '/')/platforms
+          mkdir -p "${work}"
+          # Only the '<version>' before '<properties>' is read, so no managed
+          # version can be taken for the reactor's own.
+          version=$(
+            sed -n '/<properties>/q;s:.*<version>\(.*\)</version>.*:\1:p' pom.xml
+          )
+          if [ "$(printf '%s\n' "${version}" | grep -c .)" -ne 1 ]; then
+            echo "pom.xml states '${version}' instead of one project version"
+            exit 1
+          fi
+          echo "the reactor states version ${version}"
+          echo "PLATFORM_WORK=${work}" >> "${GITHUB_ENV}"
+          echo "SQLCJ_VERSION=${version}" >> "${GITHUB_ENV}"
+
+      # The tests, the invoker projects, and the Gradle plugin's functional
+      # tests all need Docker, which no runner here has, so this installs only
+      # what the three routes below resolve: the Maven plugin, the bill of
+      # materials, and everything the two depend on, which includes the
+      # command line tool and the runtime. Spotless is skipped because
+      # 'formatting.yml' checks the formatting, and a checkout's line endings
+      # are not a formatting question.
+      - name: Build and install sqlcj
+        run: >-
+          mvn --batch-mode --no-transfer-progress
+          -pl sqlcj-maven-plugin,sqlcj-bom -am install
+          -DskipTests -Dinvoker.skip=true -Dspotless.check.skip=true
+
+      # The command line tool generates from the Maven plugin check's own
+      # configuration and SQL, copied outside the checkout so the tree gains
+      # nothing: relative paths inside a configuration file are resolved
+      # against its own directory, so the output lands beside the copy.
+      - name: Generate and compile through the command line tool
+        run: |
+          work="${PLATFORM_WORK}/cli"
+          rm -rf "${work}"
+          mkdir -p "${work}"
+          cp sqlcj-maven-plugin/src/it/plain-java/sqlcj.yaml "${work}/sqlcj.yaml"
+          cp -R sqlcj-maven-plugin/src/it/plain-java/sql "${work}/sql"
+          java -jar "sqlcj-compiler/target/sqlcj-compiler-${SQLCJ_VERSION}.jar" \
+            generate --config "${work}/sqlcj.yaml"
+          generated="${work}/target/generated-sources/sqlcj"
+          repository="${generated}/com/example/app/db/repositories/AuthorRepository.java"
+          if [ ! -f "${repository}" ]; then
+            echo "the command line tool generated no repository at ${repository}"
+            exit 1
+          fi
+          # Generated code calls the runtime and the nullness annotations the
+          # runtime carries, and nothing else, so it compiles against the
+          # runtime's jar and the runtime's own runtime classpath alone.
+          mvn --batch-mode --no-transfer-progress -f sqlcj-runtime/pom.xml \
+            org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \
+            -DincludeScope=runtime \
+            "-Dmdep.outputFile=${work}/runtime-classpath.txt"
+          case "${RUNNER_OS}" in
+            Windows) separator=';' ;;
+            *) separator=':' ;;
+          esac
+          classpath="sqlcj-runtime/target/sqlcj-runtime-${SQLCJ_VERSION}.jar"
+          classpath="${classpath}${separator}$(cat "${work}/runtime-classpath.txt")"
+          find "${generated}" -name '*.java' > "${work}/sources.txt"
+          javac --release 17 -encoding UTF-8 \
+            -classpath "${classpath}" \
+            -d "${work}/classes" \
+            "@${work}/sources.txt"
+          class="${work}/classes/com/example/app/db/repositories/AuthorRepository.class"
+          if [ ! -f "${class}" ]; then
+            echo "compiling the generated sources wrote no ${class}"
+            exit 1
+          fi
+          echo "the command line tool's output compiled to ${class}"
+
+      # The Maven plugin check's project is an invoker project, whose '@...@'
+      # tokens the invoker normally fills, so the copy outside the checkout
+      # takes the reactor's values here instead. Compiling is as far as it
+      # goes: the project's one test needs PostgreSQL.
+      - name: Generate and compile through the Maven plugin
+        run: |
+          project="${PLATFORM_WORK}/plain-java"
+          rm -rf "${project}"
+          cp -R sqlcj-maven-plugin/src/it/plain-java "${project}"
+          filtered="${project}/pom.filtered.xml"
+          cp "${project}/pom.xml" "${filtered}"
+          for property in \
+            junit.version \
+            testcontainers.version \
+            postgresql.version \
+            commons-compress.version
+          do
+            escaped=$(printf '%s' "${property}" | sed 's:\.:\\.:g')
+            value=$(sed -n "s:.*<${escaped}>\(.*\)</${escaped}>.*:\1:p" pom.xml)
+            if [ "$(printf '%s\n' "${value}" | grep -c .)" -ne 1 ]; then
+              echo "pom.xml states '${value}' instead of one ${property}"
+              exit 1
+            fi
+            sed "s:@${escaped}@:${value}:g" "${filtered}" > "${filtered}.next"
+            mv "${filtered}.next" "${filtered}"
+          done
+          sed "s:@project\.version@:${SQLCJ_VERSION}:g" "${filtered}" \
+            > "${filtered}.next"
+          mv "${filtered}.next" "${project}/pom.xml"
+          rm -f "${filtered}"
+          if grep -E '@[A-Za-z][A-Za-z.-]*@' "${project}/pom.xml"; then
+            echo "the copied POM still states a token"
+            exit 1
+          fi
+          mvn --batch-mode --no-transfer-progress -f "${project}/pom.xml" compile
+          generated="${project}/target/generated-sources/sqlcj"
+          for file in \
+            "${generated}/com/example/app/db/repositories/AuthorRepository.java" \
+            "${project}/target/classes/com/example/app/db/repositories/AuthorRepository.class"
+          do
+            if [ ! -f "${file}" ]; then
+              echo "the Maven plugin's build left no ${file}"
+              exit 1
+            fi
+            echo "the Maven plugin's build wrote ${file}"
+          done
+
+      - name: Install the pinned Gradle for the plugin and the check
+        run: |
+          archive="${PLATFORM_WORK}/gradle-${GRADLE_VERSION}-bin.zip"
+          curl --fail --location --silent --show-error --output "${archive}" \
+            "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
+          # The runner images do not agree on one checksum tool: 'sha256sum'
+          # comes with the GNU tools on Linux and with Git Bash on Windows,
+          # while macOS carries Perl's 'shasum' instead. The digest is
+          # compared here rather than through either tool's own check mode,
+          # whose options differ between the two.
+          if command -v sha256sum > /dev/null 2>&1; then
+            digest=$(sha256sum "${archive}" | cut -d ' ' -f 1)
+          else
+            digest=$(shasum -a 256 "${archive}" | cut -d ' ' -f 1)
+          fi
+          if [ "${digest}" != "${GRADLE_SHA256}" ]; then
+            echo "the archive hashes to ${digest} instead of ${GRADLE_SHA256}"
+            exit 1
+          fi
+          # Git Bash carries no 'unzip', so the JDK's own 'jar' unpacks the
+          # distribution, into the directory it runs in because JDK 17 states
+          # no other. It restores no file permissions, so the launcher is made
+          # executable here.
+          distribution="${PLATFORM_WORK}/gradle"
+          rm -rf "${distribution}"
+          mkdir -p "${distribution}"
+          (cd "${distribution}" && jar --extract --file "${archive}")
+          launcher="${distribution}/gradle-${GRADLE_VERSION}/bin/gradle"
+          chmod +x "${launcher}"
+          "${launcher}" --version
+          echo "GRADLE_LAUNCHER=${launcher}" >> "${GITHUB_ENV}"
+
+      # The plugin is a Gradle build of its own beside the reactor, at the
+      # reactor's version. Publishing it into the local repository the build
+      # above installed sqlcj into is what lets the check below resolve it as
+      # a published plugin; its functional tests need Docker, and this task
+      # does not build them.
+      - name: Publish the Gradle plugin to the local repository
+        run: |
+          "${GRADLE_LAUNCHER}" \
+            --no-daemon \
+            --console=plain \
+            --warning-mode=fail \
+            --gradle-user-home "${PLATFORM_WORK}/gradle-home" \
+            --project-dir sqlcj-gradle-plugin \
+            publishToMavenLocal
+
+      # Gradle runs on a copy outside the repository, with a Gradle user home
+      # of its own, so the tree gains no 'build/' and no '.gradle/'. The check
+      # project's one test needs PostgreSQL, so the build stops at compiling,
+      # which the plugin generates for.
+      - name: Generate and compile through the Gradle plugin
+        run: |
+          project="${PLATFORM_WORK}/gradle-check"
+          rm -rf "${project}"
+          cp -R sqlcj-gradle-plugin/src/it/gradle-check "${project}"
+          "${GRADLE_LAUNCHER}" \
+            --no-daemon \
+            --console=plain \
+            --warning-mode=fail \
+            --gradle-user-home "${PLATFORM_WORK}/gradle-home" \
+            "-PsqlcjVersion=${SQLCJ_VERSION}" \
+            --project-dir "${project}" \
+            compileJava
+          generated="${project}/build/generated-sources/sqlcj"
+          classes="${project}/build/classes/java/main"
+          for file in \
+            "${generated}/com/example/app/db/repositories/AuthorRepository.java" \
+            "${classes}/com/example/app/db/repositories/AuthorRepository.class"
+          do
+            if [ ! -f "${file}" ]; then
+              echo "the Gradle build left no ${file}"
+              exit 1
+            fi
+            echo "the Gradle build wrote ${file}"
+          done
