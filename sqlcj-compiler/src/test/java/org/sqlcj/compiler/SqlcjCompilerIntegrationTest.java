@@ -63,6 +63,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -3618,7 +3619,8 @@ class SqlcjCompilerIntegrationTest {
      * Every statement kind, projection, {@code RETURNING} item, join kind, and
      * source outside the supported subset, a set operation as the row source of
      * an {@code INSERT} included, is reported as one located line in SQL terms,
-     * before any file is written.
+     * before any file is written. A form PostgreSQL's own grammar does not read
+     * is reported the same way, with PostgreSQL's own message.
      */
     @ParameterizedTest
     @MethodSource("rejectedQueries")
@@ -3682,22 +3684,22 @@ class SqlcjCompilerIntegrationTest {
             Arguments.of(
                 ":many",
                 "SELECT u.id FROM users u CROSS JOIN profiles p USING (id)",
-                "CROSS JOIN takes no USING list; write JOIN ... USING."
+                "syntax error at or near \"USING\""
             ),
             Arguments.of(
                 ":many",
                 "SELECT u.id FROM users u NATURAL JOIN profiles p ON p.user_id = u.id",
-                "NATURAL JOIN takes no ON condition or USING list."
+                "syntax error at or near \"ON\""
             ),
             Arguments.of(
                 ":many",
                 "SELECT u.id FROM users u CROSS JOIN profiles p ON p.user_id = u.id",
-                "CROSS JOIN takes no ON condition; write JOIN ... ON."
+                "syntax error at or near \"ON\""
             ),
             Arguments.of(
                 ":many",
                 "SELECT u.id FROM users u OUTER JOIN profiles p ON p.user_id = u.id",
-                "Only INNER, LEFT, RIGHT, FULL, and CROSS JOIN clauses are supported."
+                "syntax error at or near \"OUTER\""
             ),
             Arguments.of(
                 ":many",
@@ -3740,21 +3742,18 @@ class SqlcjCompilerIntegrationTest {
             Arguments.of(
                 ":exec",
                 "UPDATE users, profiles SET name = $2 WHERE users.id = $1",
-                "UPDATE of several tables is not supported;"
-                    + " write the other sources in UPDATE ... FROM."
+                "syntax error at or near \",\""
             ),
             Arguments.of(
                 ":exec",
                 "UPDATE users u JOIN profiles p ON p.user_id = u.id SET name = $1",
-                "UPDATE of several tables is not supported;"
-                    + " write the other sources in UPDATE ... FROM."
+                "syntax error at or near \"JOIN\""
             ),
             Arguments.of(
                 ":exec",
                 "DELETE users FROM users JOIN profiles ON profiles.user_id = users.id"
                     + " WHERE users.id = $1",
-                "A joined DELETE is not supported;"
-                    + " write the other sources in DELETE ... USING."
+                "syntax error at or near \"users\""
             ),
             Arguments.of(
                 ":many",
@@ -3780,7 +3779,7 @@ class SqlcjCompilerIntegrationTest {
                 (schema, sql) -> {
                     throw new IllegalStateException("secret");
                 },
-                defaultQueryAnalysis(),
+                SqlcjCompilerIntegrationTest::defaultQueryAnalysis,
                 JavaCodeGenerator::new,
                 generatedDirectory
             )
@@ -3808,7 +3807,7 @@ class SqlcjCompilerIntegrationTest {
             CompilationException.class,
             () -> compileSeamQueries(
                 new DdlSchemaParser(),
-                (query, schema) -> {
+                sqlParser -> (query, schema) -> {
                     throw failure;
                 },
                 JavaCodeGenerator::new,
@@ -3845,7 +3844,7 @@ class SqlcjCompilerIntegrationTest {
             CompilationException.class,
             () -> compileSeamQueries(
                 new DdlSchemaParser(),
-                defaultQueryAnalysis(),
+                SqlcjCompilerIntegrationTest::defaultQueryAnalysis,
                 packageName -> new FailingCodeGenerator(
                     new JavaCodeGenerator(packageName),
                     new ClassCastException("secret"),
@@ -3877,7 +3876,7 @@ class SqlcjCompilerIntegrationTest {
             CompilationException.class,
             () -> compileSeamQueries(
                 new DdlSchemaParser(),
-                defaultQueryAnalysis(),
+                SqlcjCompilerIntegrationTest::defaultQueryAnalysis,
                 packageName -> new FailingCodeGenerator(
                     new JavaCodeGenerator(packageName),
                     null,
@@ -3914,10 +3913,83 @@ class SqlcjCompilerIntegrationTest {
         assertFalse(Files.exists(generatedDirectory));
     }
 
-    /** The compiler's own parse and analysis of one query. */
-    private static BiFunction<Query, Schema, QueryModel> defaultQueryAnalysis() {
-        SqlParser sqlParser = new SqlParser();
-        QueryAnalyzer queryAnalyzer = new QueryAnalyzer();
+    /**
+     * One run owns one SQL parser, which reads every query and every view query
+     * of the run, and the parser is closed when the run returns and when it
+     * fails, so no parser of PostgreSQL's grammar outlives a run. A closed
+     * parser rejects the next source it is handed.
+     */
+    @Test
+    void shouldCloseTheRunsSqlParser() throws IOException {
+        AtomicReference<SqlParser> returned = new AtomicReference<>();
+
+        compileSeamQueries(
+            new DdlSchemaParser(),
+            capturingQueryAnalysis(returned),
+            JavaCodeGenerator::new,
+            tempDir.resolve("returned")
+        );
+
+        assertThrows(
+            IllegalStateException.class,
+            () -> returned.get().parse("SELECT id FROM users")
+        );
+
+        AtomicReference<SqlParser> failed = new AtomicReference<>();
+
+        assertThrows(
+            CompilationException.class,
+            () -> compileSeamQueries(
+                new DdlSchemaParser(),
+                capturingQueryAnalysis(failed),
+                packageName -> new FailingCodeGenerator(
+                    new JavaCodeGenerator(packageName),
+                    new ClassCastException("secret"),
+                    null
+                ),
+                tempDir.resolve("failed")
+            )
+        );
+
+        assertThrows(
+            IllegalStateException.class,
+            () -> failed.get().parse("SELECT id FROM users")
+        );
+    }
+
+    /**
+     * The compiler's own analysis, with an unexpected failure of the one query
+     * {@code failing} names.
+     */
+    private static BiFunction<Query, Schema, QueryModel> failingFirstQueryAnalysis(
+        SqlParser sqlParser,
+        String failing
+    ) {
+        BiFunction<Query, Schema, QueryModel> analysis = defaultQueryAnalysis(sqlParser);
+
+        return (query, schema) -> {
+            if (query.name().equals(failing)) {
+                throw new NullPointerException("secret");
+            }
+
+            return analysis.apply(query, schema);
+        };
+    }
+
+    /** The compiler's own analysis, recording the parser the run handed it. */
+    private static SqlcjCompiler.QueryAnalysis capturingQueryAnalysis(
+        AtomicReference<SqlParser> captured
+    ) {
+        return sqlParser -> {
+            captured.set(sqlParser);
+
+            return defaultQueryAnalysis(sqlParser);
+        };
+    }
+
+    /** The compiler's own parse and analysis, through the run's SQL parser. */
+    private static BiFunction<Query, Schema, QueryModel> defaultQueryAnalysis(SqlParser sqlParser) {
+        QueryAnalyzer queryAnalyzer = new QueryAnalyzer(sqlParser);
 
         return (query, schema) -> queryAnalyzer.analyze(
             query,
@@ -4797,7 +4869,7 @@ class SqlcjCompilerIntegrationTest {
      */
     private void compileSeamQueries(
         SchemaParser schemaParser,
-        BiFunction<Query, Schema, QueryModel> queryAnalysis,
+        SqlcjCompiler.QueryAnalysis queryAnalysis,
         Function<String, CodeGenerator> codeGenerators,
         Path generatedDirectory
     ) throws IOException {
@@ -6435,19 +6507,11 @@ class SqlcjCompilerIntegrationTest {
                 """
         );
 
-        BiFunction<Query, Schema, QueryModel> analysis = defaultQueryAnalysis();
-
         CompilationException exception = assertThrows(
             CompilationException.class,
             () -> new SqlcjCompiler(
                 new DdlSchemaParser(),
-                (query, schema) -> {
-                    if (query.name().equals("ListUsers")) {
-                        throw new NullPointerException("secret");
-                    }
-
-                    return analysis.apply(query, schema);
-                },
+                sqlParser -> failingFirstQueryAnalysis(sqlParser, "ListUsers"),
                 JavaCodeGenerator::new
             ).compile(
                 new Config(

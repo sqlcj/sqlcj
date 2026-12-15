@@ -527,7 +527,7 @@ class GenerateCommandTest {
             List.of(
                 "sqlcj: %s:1: Invalid query 'GetUser': "
                     .formatted(workingDirectory.resolve("queries.sql"))
-                    + "Encountered unexpected token: \"AND\""
+                    + "syntax error at or near \"AND\""
             ),
             result.error().lines().toList()
         );

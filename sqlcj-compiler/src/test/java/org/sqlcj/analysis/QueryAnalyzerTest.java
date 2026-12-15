@@ -1,5 +1,6 @@
 package org.sqlcj.analysis;
 
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -14,6 +15,7 @@ import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.Table;
 import org.sqlcj.schema.View;
 import org.sqlcj.sql.ParsedSql;
+import org.sqlcj.sql.SqlParseException;
 import org.sqlcj.sql.SqlParser;
 
 import java.util.ArrayList;
@@ -864,8 +866,123 @@ class QueryAnalyzerTest {
         )
     );
 
-    private final SqlParser parser = new SqlParser();
-    private final QueryAnalyzer analyzer = new QueryAnalyzer();
+    /**
+     * One SQL parser reads every source of this test and is closed when the
+     * test class is done, as one compilation run shares one parser.
+     */
+    private static final SqlParser PARSER = new SqlParser();
+
+    private final QueryAnalyzer analyzer = new QueryAnalyzer(PARSER);
+
+    @AfterAll
+    static void closeParser() {
+        PARSER.close();
+    }
+
+    /**
+     * A query form PostgreSQL's own grammar does not read fails with
+     * PostgreSQL's own message before the analysis reads it at all. Each of
+     * these forms was rejected by the analysis while JSqlParser read it: a
+     * join qualifier of another dialect, a join written without its condition,
+     * {@code MINUS} at any depth, a multi-table {@code UPDATE} and a joined
+     * {@code DELETE}, an aliased {@code RETURNING *}, an insert row source
+     * outside the subset, {@code COUNT(DISTINCT *)} and {@code COUNT(ALL *)},
+     * {@code IGNORE NULLS}, a list predicate outside the shape this subset
+     * reads, MySQL's two-value {@code LIMIT}, a cast in the count of
+     * {@code FETCH FIRST}, which PostgreSQL takes parenthesized, and a
+     * {@code FLOAT} precision PostgreSQL rejects.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "SELECT u.id FROM users u NATURAL CROSS JOIN profiles p"
+                + "|syntax error at or near \"CROSS\"",
+            "SELECT u.id FROM users u CROSS JOIN profiles p USING (user_id)"
+                + "|syntax error at or near \"USING\"",
+            "SELECT u.id FROM users u NATURAL JOIN profiles p ON p.user_id = u.id"
+                + "|syntax error at or near \"ON\"",
+            "SELECT u.id FROM users u NATURAL LEFT JOIN profiles p ON p.user_id = u.id"
+                + "|syntax error at or near \"ON\"",
+            "SELECT u.id FROM users u NATURAL JOIN profiles p USING (user_id)"
+                + "|syntax error at or near \"USING\"",
+            "SELECT u.id FROM users u CROSS JOIN profiles p ON p.user_id = u.id"
+                + "|syntax error at or near \"ON\"",
+            "SELECT u.id FROM users u OUTER JOIN profiles p ON p.user_id = u.id"
+                + "|syntax error at or near \"OUTER\"",
+            "SELECT u.id FROM users u LEFT SEMI JOIN profiles p ON p.user_id = u.id"
+                + "|syntax error at or near \"SEMI\"",
+            "SELECT u.id FROM users u APPLY profiles p"
+                + "|syntax error at or near \"APPLY\"",
+            "SELECT u.id FROM users u CROSS APPLY profiles p"
+                + "|syntax error at or near \"APPLY\"",
+            "SELECT u.id FROM users u GLOBAL JOIN profiles p ON p.user_id = u.id"
+                + "|syntax error at or near \"GLOBAL\"",
+            "SELECT u.id FROM users u STRAIGHT_JOIN profiles p ON p.user_id = u.id"
+                + "|syntax error at or near \"STRAIGHT_JOIN\"",
+            "SELECT u.id FROM users u JOIN profiles p|syntax error at end of input",
+            "SELECT u.id FROM users u LEFT JOIN profiles p|syntax error at end of input",
+            "SELECT u.id FROM users u RIGHT JOIN profiles p|syntax error at end of input",
+            "SELECT u.id FROM users u FULL JOIN profiles p|syntax error at end of input",
+            "SELECT id FROM users MINUS SELECT id FROM profiles"
+                + "|syntax error at or near \"SELECT\"",
+            "WITH RECURSIVE tree AS (SELECT id FROM users MINUS SELECT parent_id FROM users"
+                + " UNION ALL SELECT t.id FROM tree t) SELECT id FROM tree"
+                + "|syntax error at or near \"SELECT\"",
+            "SELECT s.id FROM (SELECT id FROM users MINUS SELECT parent_id FROM users) s"
+                + "|syntax error at or near \"SELECT\"",
+            "SELECT id FROM users"
+                + " WHERE EXISTS (SELECT 1 FROM profiles MINUS SELECT 1 FROM profiles)"
+                + "|syntax error at or near \"SELECT\"",
+            "UPDATE users, profiles SET name = $2 WHERE users.id = $1 RETURNING id"
+                + "|syntax error at or near \",\"",
+            "UPDATE users u JOIN profiles p ON p.user_id = u.id SET name = $2 RETURNING u.id"
+                + "|syntax error at or near \"JOIN\"",
+            "DELETE users FROM users JOIN profiles ON profiles.user_id = users.id"
+                + " WHERE users.id = $1 RETURNING id"
+                + "|syntax error at or near \"users\"",
+            "INSERT INTO users (id) VALUES ($1) RETURNING * AS x"
+                + "|syntax error at or near \"AS\"",
+            "INSERT INTO users (id) VALUES ($1) RETURNING * x"
+                + "|syntax error at or near \"x\"",
+            "INSERT INTO memberships (project_id) VALUES ROW(1)"
+                + "|syntax error at or near \"ROW\"",
+            "INSERT INTO memberships (project_id) VALUES (1), 2"
+                + "|syntax error at or near \"2\"",
+            "INSERT INTO memberships (project_id) DEFAULT VALUES"
+                + "|syntax error at or near \"DEFAULT\"",
+            "SELECT COUNT(DISTINCT *) AS n FROM users|syntax error at or near \"*\"",
+            "SELECT COUNT(ALL *) AS n FROM users|syntax error at or near \"*\"",
+            "SELECT COUNT(DISTINCT *) FILTER (WHERE id > 1) AS n FROM users"
+                + "|syntax error at or near \"*\"",
+            "SELECT lag(label) IGNORE NULLS OVER (ORDER BY id) AS n FROM events"
+                + "|syntax error at or near \"NULLS\"",
+            "SELECT id FROM users WHERE ANY($1) = id|syntax error at or near \"ANY\"",
+            "SELECT id FROM users WHERE id = ANY(DISTINCT $1)"
+                + "|syntax error at or near \"DISTINCT\"",
+            "SELECT id FROM users WHERE id = ANY($1 ORDER BY id)"
+                + "|syntax error at or near \"ORDER\"",
+            "SELECT id FROM users ORDER BY id LIMIT 5, $1"
+                + "|LIMIT #,# syntax is not supported",
+            "SELECT id FROM users ORDER BY id LIMIT $1, $2"
+                + "|LIMIT #,# syntax is not supported",
+            "SELECT id FROM users ORDER BY id FETCH FIRST :pageSize::int ROWS ONLY"
+                + "|syntax error at or near \"::\"",
+            "SELECT id FROM users ORDER BY id FETCH FIRST $1::int ROWS ONLY"
+                + "|syntax error at or near \"::\"",
+            "SELECT id FROM users WHERE id = :value::float(54)"
+                + "|precision for type float must be less than 54 bits"
+        }
+    )
+    void shouldRejectAQueryFormPostgresqlDoesNotRead(String sql, String reason) {
+        SqlParseException exception = assertThrows(
+            SqlParseException.class,
+            () -> PARSER.parse(sql)
+        );
+
+        assertEquals(reason, exception.getMessage());
+    }
 
     @Test
     void shouldAnalyzeSelectWithoutParameters() {
@@ -878,7 +995,7 @@ class QueryAnalyzerTest {
                 """
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
         QueryModel model = analyzer.analyze(query, parsedSql, schema);
 
         assertEquals("ListUsers", model.name());
@@ -904,7 +1021,7 @@ class QueryAnalyzerTest {
             writtenSql
         );
 
-        QueryModel model = analyzer.analyze(query, parser.parse(query.sql()), schema);
+        QueryModel model = analyzer.analyze(query, PARSER.parse(query.sql()), schema);
 
         assertEquals(List.of("Lists every user.", ""), model.comment());
         assertEquals(writtenSql, model.writtenSql());
@@ -932,7 +1049,7 @@ class QueryAnalyzerTest {
 
         assertEquals(
             List.of("$1", "$2"),
-            analyzer.analyze(indexed, parser.parse(indexed.sql()), schema).placeholders()
+            analyzer.analyze(indexed, PARSER.parse(indexed.sql()), schema).placeholders()
         );
 
         Query named = new Query(
@@ -948,7 +1065,7 @@ class QueryAnalyzerTest {
 
         assertEquals(
             List.of(":name", ":active"),
-            analyzer.analyze(named, parser.parse(named.sql()), schema).placeholders()
+            analyzer.analyze(named, PARSER.parse(named.sql()), schema).placeholders()
         );
 
         Query grouped = new Query(
@@ -965,7 +1082,7 @@ class QueryAnalyzerTest {
 
         assertEquals(
             List.of(":name", ":page.size", ":page.offset"),
-            analyzer.analyze(grouped, parser.parse(grouped.sql()), schema).placeholders()
+            analyzer.analyze(grouped, PARSER.parse(grouped.sql()), schema).placeholders()
         );
     }
 
@@ -1006,7 +1123,7 @@ class QueryAnalyzerTest {
                 """
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
         QueryModel model = analyzer.analyze(query, parsedSql, schema);
 
         assertEquals("users", model.table());
@@ -1031,7 +1148,7 @@ class QueryAnalyzerTest {
                 """
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
         QueryModel model = analyzer.analyze(query, parsedSql, schema);
 
         assertEquals("users", model.table());
@@ -1057,7 +1174,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             query,
-            parser.parse(query.sql()),
+            PARSER.parse(query.sql()),
             schema
         );
 
@@ -1103,7 +1220,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             query,
-            parser.parse(query.sql()),
+            PARSER.parse(query.sql()),
             schema
         );
 
@@ -1151,7 +1268,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             query,
-            parser.parse(query.sql()),
+            PARSER.parse(query.sql()),
             schema
         );
 
@@ -1193,7 +1310,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             query,
-            parser.parse(query.sql()),
+            PARSER.parse(query.sql()),
             schema
         );
 
@@ -1214,7 +1331,7 @@ class QueryAnalyzerTest {
                 """
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -1235,7 +1352,7 @@ class QueryAnalyzerTest {
             "SELECT id, name FROM users WHERE id = $1"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1266,7 +1383,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("GetUser", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -1294,7 +1411,7 @@ class QueryAnalyzerTest {
             "SELECT * FROM users"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1322,7 +1439,7 @@ class QueryAnalyzerTest {
             "SELECT * FROM users WHERE id = $1"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1351,7 +1468,7 @@ class QueryAnalyzerTest {
                 """
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1376,7 +1493,7 @@ class QueryAnalyzerTest {
             "SELECT * FROM users WHERE 1 = 1"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1395,7 +1512,7 @@ class QueryAnalyzerTest {
             "SELECT * FROM orders"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         assertThrows(
             IllegalArgumentException.class,
@@ -1411,7 +1528,7 @@ class QueryAnalyzerTest {
             "SELECT username FROM users"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         assertThrows(
             IllegalArgumentException.class,
@@ -1427,7 +1544,7 @@ class QueryAnalyzerTest {
             "SELECT * FROM users WHERE id = $1"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1452,7 +1569,7 @@ class QueryAnalyzerTest {
             "SELECT * FROM users WHERE id = $1 AND active = $2"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1481,7 +1598,7 @@ class QueryAnalyzerTest {
             "SELECT * FROM users WHERE id = $1 AND id = $2"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1510,7 +1627,7 @@ class QueryAnalyzerTest {
             "SELECT * FROM users WHERE active = $2 AND id = $1"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1539,7 +1656,7 @@ class QueryAnalyzerTest {
             "SELECT * FROM users WHERE id = $1 OR active = $2"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1573,7 +1690,7 @@ class QueryAnalyzerTest {
                 """
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1612,7 +1729,7 @@ class QueryAnalyzerTest {
                 """
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1658,7 +1775,7 @@ class QueryAnalyzerTest {
                 .formatted(operator)
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1683,7 +1800,7 @@ class QueryAnalyzerTest {
             "SELECT * FROM users WHERE $1 = id"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -1706,7 +1823,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("SearchUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -1732,7 +1849,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("SearchUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             predicateSchema
         );
 
@@ -1750,7 +1867,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("SearchUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -1777,7 +1894,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUser", QueryType.OPTIONAL, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             predicateSchema
         );
 
@@ -1794,7 +1911,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM users WHERE missing IS NULL";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -1833,7 +1950,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectUnsupportedLikePlaceholderForm(String sql, String message) {
         Query query = new Query("SearchUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -1849,7 +1966,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -1875,7 +1992,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -1901,7 +2018,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -1923,7 +2040,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -1946,7 +2063,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -1966,7 +2083,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM users WHERE missing BETWEEN $1 AND $2";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -1985,7 +2102,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2016,7 +2133,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectPlaceholderThatIsNotAnAnalyzedPredicateOperand(String sql) {
         Query query = new Query("SearchUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         assertThrows(
             UnsupportedOperationException.class,
@@ -2039,7 +2156,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("SearchUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
 
@@ -2061,7 +2178,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("PruneUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
 
@@ -2088,7 +2205,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("SearchUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
 
@@ -2109,7 +2226,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2136,7 +2253,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2166,7 +2283,7 @@ class QueryAnalyzerTest {
     void shouldResolveOffsetParameterBesideUnanalyzedRowCount(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2184,7 +2301,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2211,7 +2328,7 @@ class QueryAnalyzerTest {
     void shouldNameNamedPaginationParameterAfterItsPlaceholder(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2232,7 +2349,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2263,7 +2380,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2295,7 +2412,7 @@ class QueryAnalyzerTest {
     void shouldTypeCastPaginationParameterByItsCast(String sql, String name, ColumnType type) {
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2312,14 +2429,12 @@ class QueryAnalyzerTest {
         strings = {
             "SELECT id FROM users ORDER BY id LIMIT $1 + 1",
             "SELECT id FROM users ORDER BY id OFFSET $1 + 1",
-            "SELECT id FROM users ORDER BY id LIMIT 5, $1",
-            "SELECT id FROM users ORDER BY id LIMIT $1, $2",
             "SELECT id FROM users ORDER BY id FETCH FIRST $1 ROWS ONLY"
         }
     )
     void shouldRejectPlaceholderInUnsupportedPaginationValue(String sql) {
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         assertThrows(
             UnsupportedOperationException.class,
@@ -2333,7 +2448,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CountUsers", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2352,7 +2467,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CountMatchingUsers", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2377,7 +2492,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CountUsersByName", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2400,7 +2515,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CountUsersByName", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2420,7 +2535,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CountActiveUsersByName", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -2462,7 +2577,7 @@ class QueryAnalyzerTest {
     void shouldTypeCountOfOneArgumentAsANonNullBigint(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("CountUsers", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
 
@@ -2490,7 +2605,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CountUserOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -2529,7 +2644,7 @@ class QueryAnalyzerTest {
     void shouldTypeExtremumAggregateFromItsColumn(String sql, ColumnType type) {
         QueryModel model = analyzer.analyze(
             new Query("ReadUserExtremum", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
 
@@ -2548,7 +2663,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ReadUserExtremum", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
 
@@ -2568,7 +2683,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ReadUserExtremum", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
 
@@ -2606,7 +2721,7 @@ class QueryAnalyzerTest {
     void shouldTypeSumAndAverageByTheirColumnType(String sql, ColumnType type) {
         QueryModel model = analyzer.analyze(
             new Query("ReadUserTotal", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
 
@@ -2645,7 +2760,7 @@ class QueryAnalyzerTest {
     void shouldReadAnAggregateColumnThroughADerivedSource(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListUserStats", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
 
@@ -2692,7 +2807,7 @@ class QueryAnalyzerTest {
     ) {
         QueryModel model = analyzer.analyze(
             new Query("ReadUserTotal", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
 
@@ -2715,7 +2830,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CountUsersByActive", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
 
@@ -2754,7 +2869,7 @@ class QueryAnalyzerTest {
     void shouldTypeAFilteredCountAsANonNullBigint(String sql, String name) {
         QueryModel model = analyzer.analyze(
             new Query("CountActiveUsers", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
 
@@ -2815,7 +2930,7 @@ class QueryAnalyzerTest {
 
         QueryModel read = analyzer.analyze(
             new Query("ReadUserCount", QueryType.ONE, subquerySource),
-            parser.parse(subquerySource),
+            PARSER.parse(subquerySource),
             aggregateSchema
         );
 
@@ -2836,7 +2951,7 @@ class QueryAnalyzerTest {
 
         QueryModel expanded = analyzer.analyze(
             new Query("ListOrderCounts", QueryType.MANY, commonTableExpression),
-            parser.parse(commonTableExpression),
+            PARSER.parse(commonTableExpression),
             joinSchema
         );
 
@@ -2887,7 +3002,7 @@ class QueryAnalyzerTest {
         String name,
         ColumnType type
     ) {
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
@@ -3502,7 +3617,7 @@ class QueryAnalyzerTest {
     void shouldResolveCastProjectionColumnFromItsAlias(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("SumUserIds", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -3522,7 +3637,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListStageSettings", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             enumSchema
         );
 
@@ -3539,7 +3654,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListStageLabels", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             arraySchema
         );
 
@@ -3575,7 +3690,7 @@ class QueryAnalyzerTest {
     void shouldResolveCastOfKnownNonNullOperandAsNonNull(String sql, ColumnType type) {
         QueryModel model = analyzer.analyze(
             new Query("ReadUserValue", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -3605,7 +3720,7 @@ class QueryAnalyzerTest {
     void shouldLeaveCastOfAnyOtherOperandNullable(String sql, ColumnType type) {
         QueryModel model = analyzer.analyze(
             new Query("ReadUserValue", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -3627,7 +3742,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ReadUserProfileId", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -3656,7 +3771,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectUnsupportedCastProjectionForm(String sql, String message) {
         Query query = new Query("SumUserIds", QueryType.ONE, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -3677,7 +3792,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -3716,7 +3831,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -3748,14 +3863,6 @@ class QueryAnalyzerTest {
         delimiter = '|',
         quoteCharacter = '"',
         value = {
-            "SELECT COUNT(DISTINCT *) AS n FROM users"
-                + "|Cannot infer the type of COUNT(DISTINCT *) in SELECT;"
-                + " state it with a cast and an alias,"
-                + " such as COUNT(DISTINCT *)::<type> AS n",
-            "SELECT COUNT(ALL *) AS n FROM users"
-                + "|Cannot infer the type of COUNT(ALL *) in SELECT;"
-                + " state it with a cast and an alias,"
-                + " such as COUNT(ALL *)::<type> AS n",
             "SELECT MAX(active) AS n FROM users"
                 + "|Cannot infer the type of MAX(active) in SELECT;"
                 + " state it with a cast and an alias,"
@@ -3792,10 +3899,6 @@ class QueryAnalyzerTest {
                 + "|Cannot infer the type of initcap(name) in SELECT;"
                 + " state it with a cast and an alias,"
                 + " such as initcap(name)::<type> AS n",
-            "SELECT COUNT(DISTINCT *) FILTER (WHERE id > 1) AS n FROM users"
-                + "|Cannot infer the type of COUNT(DISTINCT *) FILTER (WHERE id > 1) in SELECT;"
-                + " state it with a cast and an alias,"
-                + " such as (COUNT(DISTINCT *) FILTER (WHERE id > 1))::<type> AS n",
             "SELECT pg_catalog.count(*) FILTER (WHERE id > 1) AS n FROM users"
                 + "|Cannot infer the type of pg_catalog.count(*) FILTER (WHERE id > 1) in SELECT;"
                 + " state it with a cast and an alias,"
@@ -3822,7 +3925,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectUnsupportedAggregateProjectionForm(String sql, String message) {
         Query query = new Query("CountUsers", QueryType.ONE, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -3876,7 +3979,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("cased", ColumnType.TEXT, true)),
             analyzer.analyze(
                 new Query("ListCasedNames", QueryType.MANY, function),
-                parser.parse(function),
+                PARSER.parse(function),
                 aggregateSchema
             )
                 .columns()
@@ -3888,7 +3991,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("total", ColumnType.INTEGER, true)),
             analyzer.analyze(
                 new Query("ListTotals", QueryType.MANY, arithmetic),
-                parser.parse(arithmetic),
+                PARSER.parse(arithmetic),
                 aggregateSchema
             )
                 .columns()
@@ -3899,7 +4002,7 @@ class QueryAnalyzerTest {
     private QueryModel analyzeAggregates(String sql) {
         return analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
     }
@@ -3907,7 +4010,7 @@ class QueryAnalyzerTest {
     /** The rejection one read of the aggregate schema reports. */
     private String aggregateRejection(String sql) {
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         return assertThrows(
             UnsupportedOperationException.class,
@@ -4531,10 +4634,6 @@ class QueryAnalyzerTest {
                 + "|Cannot infer the type of lag(score, id) OVER (ORDER BY id) in SELECT;"
                 + " state it with a cast and an alias,"
                 + " such as (lag(score, id) OVER (ORDER BY id))::<type> AS n",
-            "SELECT lag(label) IGNORE NULLS OVER (ORDER BY id) AS n FROM events"
-                + "|Cannot infer the type of lag(label) IGNORE NULLS OVER (ORDER BY id)"
-                + " in SELECT; state it with a cast and an alias,"
-                + " such as (lag(label) IGNORE NULLS OVER (ORDER BY id))::<type> AS n",
             "SELECT first_value('x') OVER (ORDER BY id) AS n FROM events"
                 + "|Cannot infer the type of first_value('x') OVER (ORDER BY id) in SELECT;"
                 + " state it with a cast and an alias,"
@@ -4678,7 +4777,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListEvents", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             catalogueSchema
         );
 
@@ -4840,7 +4939,7 @@ class QueryAnalyzerTest {
 
         return analyzer.analyze(
             new Query("ReadEvents", type, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             catalogueSchema
         );
     }
@@ -4853,7 +4952,7 @@ class QueryAnalyzerTest {
             "SELECT * FROM users WHERE id IN ($1, $2, $3)"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -4887,7 +4986,7 @@ class QueryAnalyzerTest {
             "SELECT * FROM users WHERE id IN ($3, $1, $2)"
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -4926,7 +5025,7 @@ class QueryAnalyzerTest {
                 """
         );
 
-        ParsedSql parsedSql = parser.parse(query.sql());
+        ParsedSql parsedSql = PARSER.parse(query.sql());
 
         QueryModel model = analyzer.analyze(
             query,
@@ -4973,7 +5072,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             query,
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -5009,7 +5108,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             query,
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -5066,7 +5165,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             query,
-            parser.parse(sql),
+            PARSER.parse(sql),
             quotedSchema
         );
 
@@ -5110,7 +5209,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             query,
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -5127,7 +5226,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("GetUser", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5160,7 +5259,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -5183,7 +5282,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5205,7 +5304,7 @@ class QueryAnalyzerTest {
             """;
 
         Query query = new Query("GetUser", QueryType.ONE, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -5226,7 +5325,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("NextOrderNumber", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5252,7 +5351,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("TryLockOrder", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5277,7 +5376,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListLevels", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -5296,7 +5395,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("NextOrderNumber", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5323,7 +5422,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListIds", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -5348,7 +5447,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5374,7 +5473,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectABareWildcardWithoutFrom(String sql) {
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -5401,7 +5500,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UserExists", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5441,7 +5540,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserOrderFlags", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5473,7 +5572,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT EXISTS (SELECT 1 FROM users) FROM users";
 
         Query query = new Query("UserExists", QueryType.ONE, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -5505,7 +5604,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserFlags", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5526,7 +5625,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("GetUserProfile", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5556,7 +5655,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5586,7 +5685,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5615,7 +5714,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5654,7 +5753,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5691,7 +5790,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5717,7 +5816,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5743,7 +5842,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("GetUserProfile", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5772,7 +5871,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListProfileUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5802,7 +5901,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListProfileOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5832,7 +5931,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsersAndProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5861,7 +5960,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsersAndProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5885,7 +5984,7 @@ class QueryAnalyzerTest {
 
         QueryModel joined = analyzer.analyze(
             new Query("ListProfiles", QueryType.MANY, joinedSql),
-            parser.parse(joinedSql),
+            PARSER.parse(joinedSql),
             joinSchema
         );
 
@@ -5904,7 +6003,7 @@ class QueryAnalyzerTest {
 
         QueryModel nullExtended = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, nullExtendedSql),
-            parser.parse(nullExtendedSql),
+            PARSER.parse(nullExtendedSql),
             joinSchema
         );
 
@@ -5929,7 +6028,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListRecentOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5961,7 +6060,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListProfileOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -5991,7 +6090,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6025,7 +6124,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfileOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6053,7 +6152,7 @@ class QueryAnalyzerTest {
             """;
 
         Query query = new Query("ListIds", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -6085,7 +6184,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOrderingUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6119,7 +6218,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListIds", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6150,7 +6249,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6176,7 +6275,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6202,7 +6301,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserParents", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6227,7 +6326,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6251,7 +6350,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CountUserProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6282,7 +6381,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListRecentOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6368,7 +6467,7 @@ class QueryAnalyzerTest {
     void shouldResolveRowTableForFullRowSelect(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -6386,7 +6485,7 @@ class QueryAnalyzerTest {
     void shouldResolveRowTableForReturningAllColumns(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("WriteUser", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -6411,7 +6510,7 @@ class QueryAnalyzerTest {
     void shouldNotResolveRowTableForQuerySpecificResult(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ReadUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -6432,7 +6531,7 @@ class QueryAnalyzerTest {
     void shouldNotResolveRowTableForJoinedWildcard(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6454,7 +6553,7 @@ class QueryAnalyzerTest {
     void shouldResolveRowTableForALoneJoinedWildcard(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6480,7 +6579,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6513,7 +6612,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -6542,7 +6641,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("DeleteUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -6560,7 +6659,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -6599,7 +6698,7 @@ class QueryAnalyzerTest {
     void shouldWriteTheColumnsOfAJoinedWildcard(String sql, String executableSql) {
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6617,7 +6716,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOrderCustomerEmails", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             probeSchema
         );
 
@@ -6678,7 +6777,7 @@ class QueryAnalyzerTest {
     void shouldWriteTheColumnsOfAWildcardOverAMergingGroup(String sql, String executableSql) {
         QueryModel model = analyzer.analyze(
             new Query("ListTaskCounters", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -6702,7 +6801,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectABareWildcardWhoseMergedColumnIsAmbiguous(String sql) {
         Query query = new Query("ListTaskCounters", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -6724,7 +6823,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTaskCounters", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -6772,7 +6871,7 @@ class QueryAnalyzerTest {
     void shouldWriteTheColumnsOfAWildcardOfADerivedSource(String sql, String executableSql) {
         QueryModel model = analyzer.analyze(
             new Query("ListRecentOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6786,7 +6885,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -6811,7 +6910,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6853,7 +6952,7 @@ class QueryAnalyzerTest {
     void shouldWriteTheColumnsOfAReturnedWildcard(String sql, String executableSql) {
         QueryModel model = analyzer.analyze(
             new Query("WriteUser", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -6866,7 +6965,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpdateUserBio", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -6896,7 +6995,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -6939,7 +7038,7 @@ class QueryAnalyzerTest {
     void shouldWriteTheStoredNameOfEachExpandedColumn(String sql, String executableSql) {
         QueryModel model = analyzer.analyze(
             new Query("ListItems", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             foldingSchema
         );
 
@@ -6957,7 +7056,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListNicknames", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -6987,7 +7086,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUser", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -7011,7 +7110,7 @@ class QueryAnalyzerTest {
             """;
 
         Query query = new Query("ListIds", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -7030,7 +7129,7 @@ class QueryAnalyzerTest {
             """;
 
         Query query = new Query("ListIds", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -7049,7 +7148,7 @@ class QueryAnalyzerTest {
             """;
 
         Query query = new Query("ListIds", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -7057,86 +7156,6 @@ class QueryAnalyzerTest {
         );
 
         assertTrue(exception.getMessage().contains("U"));
-    }
-
-    /**
-     * {@link net.sf.jsqlparser.statement.select.Join#isInnerJoin()} also
-     * reports a {@code STRAIGHT_JOIN} as an inner join, so the supported-kind
-     * gate rejects it explicitly.
-     */
-    @Test
-    void shouldRejectExcludedJoinReportedAsInnerJoin() {
-        String sql = """
-            SELECT u.id
-            FROM users u STRAIGHT_JOIN profiles p ON p.user_id = u.id
-            """;
-
-        Query query = new Query("ListIds", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
-
-        UnsupportedOperationException exception = assertThrows(
-            UnsupportedOperationException.class,
-            () -> analyzer.analyze(query, parsedSql, joinSchema)
-        );
-
-        assertEquals(
-            "Only INNER, LEFT, RIGHT, FULL, and CROSS JOIN clauses are supported.",
-            exception.getMessage()
-        );
-    }
-
-    /**
-     * Only an inner, left, right, full, and cross join are supported, so every
-     * other qualifier stays rejected, including the qualifiers that also report
-     * {@code isOuter()} or {@code isLeft()} and the bare {@code OUTER JOIN}
-     * that names no side. A {@code NATURAL CROSS JOIN}, which the parser reads
-     * and PostgreSQL does not have, is one of them, while a supported kind
-     * written with a condition it does not take names what to write instead.
-     */
-    @ParameterizedTest
-    @CsvSource(
-        delimiter = '|',
-        value = {
-            "NATURAL CROSS JOIN profiles p"
-                + "|Only INNER, LEFT, RIGHT, FULL, and CROSS JOIN clauses are supported.",
-            "CROSS JOIN profiles p USING (user_id)"
-                + "|CROSS JOIN takes no USING list; write JOIN ... USING.",
-            "NATURAL JOIN profiles p ON p.user_id = u.id"
-                + "|NATURAL JOIN takes no ON condition or USING list.",
-            "NATURAL LEFT JOIN profiles p ON p.user_id = u.id"
-                + "|NATURAL JOIN takes no ON condition or USING list.",
-            "NATURAL JOIN profiles p USING (user_id)"
-                + "|NATURAL JOIN takes no ON condition or USING list.",
-            "CROSS JOIN profiles p ON p.user_id = u.id"
-                + "|CROSS JOIN takes no ON condition; write JOIN ... ON.",
-            "OUTER JOIN profiles p ON p.user_id = u.id"
-                + "|Only INNER, LEFT, RIGHT, FULL, and CROSS JOIN clauses are supported.",
-            "LEFT SEMI JOIN profiles p ON p.user_id = u.id"
-                + "|Only INNER, LEFT, RIGHT, FULL, and CROSS JOIN clauses are supported.",
-            "APPLY profiles p"
-                + "|Only INNER, LEFT, RIGHT, FULL, and CROSS JOIN clauses are supported.",
-            "CROSS APPLY profiles p"
-                + "|Only INNER, LEFT, RIGHT, FULL, and CROSS JOIN clauses are supported.",
-            "GLOBAL JOIN profiles p ON p.user_id = u.id"
-                + "|Only INNER, LEFT, RIGHT, FULL, and CROSS JOIN clauses are supported."
-        }
-    )
-    void shouldRejectUnsupportedJoinModifier(String joinClause, String message) {
-        String sql = """
-            SELECT u.id
-            FROM users u
-            %s
-            """.formatted(joinClause);
-
-        Query query = new Query("ListIds", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
-
-        UnsupportedOperationException exception = assertThrows(
-            UnsupportedOperationException.class,
-            () -> analyzer.analyze(query, parsedSql, joinSchema)
-        );
-
-        assertEquals(message, exception.getMessage());
     }
 
     /**
@@ -7163,7 +7182,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -7194,7 +7213,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -7224,7 +7243,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUser", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -7249,7 +7268,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUser", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -7273,7 +7292,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUser", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -7298,7 +7317,7 @@ class QueryAnalyzerTest {
             """;
 
         Query query = new Query("ListIds", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -7320,7 +7339,7 @@ class QueryAnalyzerTest {
             """;
 
         Query query = new Query("ListIds", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -7335,19 +7354,16 @@ class QueryAnalyzerTest {
 
     /**
      * Each inner, left, right, and full join carries exactly one {@code ON}
-     * condition. The parser reports none for a join written without one, and
-     * two for the nested {@code JOIN a JOIN b ON ... ON ...} form. A
-     * {@code NATURAL INNER JOIN}, which the parser reads as an {@code INNER
-     * JOIN} with no condition, keeps the same rejection, because accepting it
-     * would analyze a cross join PostgreSQL does not run.
+     * condition. The parser reports two for the nested
+     * {@code JOIN a JOIN b ON ... ON ...} form. A {@code NATURAL INNER JOIN},
+     * which the parser reads as an {@code INNER JOIN} with no condition, keeps
+     * the same rejection, because accepting it would analyze a cross join
+     * PostgreSQL does not run. A join written without a condition at all is
+     * rejected by PostgreSQL's own grammar.
      */
     @ParameterizedTest
     @ValueSource(
         strings = {
-            "JOIN profiles p",
-            "LEFT JOIN profiles p",
-            "RIGHT JOIN profiles p",
-            "FULL JOIN profiles p",
             "NATURAL INNER JOIN profiles p",
             "JOIN profiles p JOIN orders o ON o.user_id = u.id ON p.user_id = u.id"
         }
@@ -7360,7 +7376,7 @@ class QueryAnalyzerTest {
             """.formatted(joinClause);
 
         Query query = new Query("ListIds", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -7388,7 +7404,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListProjectCounters", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7412,7 +7428,7 @@ class QueryAnalyzerTest {
             """;
 
         Query query = new Query("ListCounterLabels", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -7463,7 +7479,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTaskCounters", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7494,7 +7510,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTaskProjects", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7524,7 +7540,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListCounterProjects", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7552,7 +7568,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListProjectTitles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7578,7 +7594,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindNewestProject", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7603,7 +7619,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListCounterTasks", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7631,7 +7647,7 @@ class QueryAnalyzerTest {
             """;
 
         Query query = new Query("ListProjectIds", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -7661,7 +7677,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTaskCounterProjects", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7697,7 +7713,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListCounterSprints", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7730,7 +7746,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListNaturalTaskCounters", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7752,7 +7768,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListLabelMemberships", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7774,7 +7790,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTaskCounterMemberships", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7802,7 +7818,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTaskCounterMembers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7836,7 +7852,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTaskCounterMembers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7868,7 +7884,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTaskRows", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7895,7 +7911,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListDerivedTaskCounters", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7922,7 +7938,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateTaskSnapshots", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -7943,7 +7959,7 @@ class QueryAnalyzerTest {
             """;
 
         Query query = new Query("CreateTaskSnapshots", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -7972,7 +7988,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("RenameCountedProjects", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             mergeSchema
         );
 
@@ -8015,7 +8031,7 @@ class QueryAnalyzerTest {
             """.formatted(column);
 
         Query query = new Query("ListTaskIds", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -8046,7 +8062,7 @@ class QueryAnalyzerTest {
             """.formatted(joinClause);
 
         Query query = new Query("ListTaskIds", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -8135,7 +8151,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListLatestOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -8173,7 +8189,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserTotals", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -8205,7 +8221,7 @@ class QueryAnalyzerTest {
             """.formatted(joinSide);
 
         Query query = new Query("ListUserNames", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -8236,7 +8252,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListProfileIds", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -8268,7 +8284,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOrderingUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -8306,7 +8322,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("RenameOrderingUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -8349,7 +8365,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("DeleteOrderingUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -8384,7 +8400,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAWriteTargetReferenceInsideALateralSource(QueryType type, String sql) {
         Query query = new Query("TouchUsers", type, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -8412,7 +8428,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOwnerTotals", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -8445,7 +8461,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOrderedTotals", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -8479,7 +8495,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -8511,7 +8527,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfileIds", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -8547,7 +8563,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOwnerTotals", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -8578,7 +8594,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -8622,7 +8638,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             textSchema
         );
 
@@ -8639,7 +8655,7 @@ class QueryAnalyzerTest {
         String sql = "UPDATE users SET name = $1 WHERE id = $1";
 
         Query query = new Query("UpdateUser", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -8657,7 +8673,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT * FROM users WHERE id = $1 AND name = $3";
 
         Query query = new Query("FindUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -8675,7 +8691,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT * FROM users WHERE id = $0";
 
         Query query = new Query("FindUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -8693,7 +8709,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT * FROM users WHERE id = $1 LIMIT $2 + 1";
 
         Query query = new Query("FindUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -8712,7 +8728,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT * FROM users WHERE id = ?";
 
         Query query = new Query("FindUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -8730,7 +8746,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id, name FROM users WHERE NOT (id = ?) AND name = $1";
 
         Query query = new Query("FindUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -8810,7 +8826,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM users WHERE missing ? 'a'";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -8836,7 +8852,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAnonymousParameterBesideJsonKeyExistenceOperator(String sql) {
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -8921,7 +8937,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM probes WHERE missing ~ :pattern";
 
         Query query = new Query("ListProbes", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -8989,7 +9005,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAPlaceholderComparedWithAJsonResult(String sql) {
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -9018,7 +9034,7 @@ class QueryAnalyzerTest {
     private QueryModel analyzeOperators(String sql) {
         return analyzer.analyze(
             new Query("ListProbes", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             operatorSchema
         );
     }
@@ -9027,7 +9043,7 @@ class QueryAnalyzerTest {
     private QueryModel analyzeUntyped(String sql) {
         return analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             untypedSchema
         );
     }
@@ -9047,7 +9063,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9078,7 +9094,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             predicateSchema
         );
 
@@ -9105,7 +9121,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpdateUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9131,7 +9147,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9155,7 +9171,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9179,7 +9195,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("SearchUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9205,7 +9221,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9241,7 +9257,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("SearchUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9278,7 +9294,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9310,7 +9326,7 @@ class QueryAnalyzerTest {
         String sql = "UPDATE users SET name = :name WHERE id = :page.size";
 
         Query query = new Query("UpdateUsers", QueryType.BATCH_EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -9332,7 +9348,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpdateUsers", QueryType.BATCH_EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9355,7 +9371,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT * FROM users WHERE name = :name LIMIT :page.size";
 
         Query query = parameterRecordQuery("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -9376,7 +9392,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT * FROM users";
 
         Query query = parameterRecordQuery("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -9400,7 +9416,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             parameterRecordQuery("UpdateUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9415,7 +9431,7 @@ class QueryAnalyzerTest {
 
         assertFalse(
             analyzer
-                .analyze(new Query("UpdateUser", QueryType.EXEC, sql), parser.parse(sql), schema)
+                .analyze(new Query("UpdateUser", QueryType.EXEC, sql), PARSER.parse(sql), schema)
                 .parameterRecord()
         );
     }
@@ -9430,7 +9446,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT * FROM users WHERE id IN ($1, :other)";
 
         Query query = new Query("FindUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -9472,7 +9488,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectUnsupportedNamedPlaceholderForm(String sql, String placeholder) {
         Query query = new Query("FindUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -9497,7 +9513,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM users WHERE lower(name) = :name";
 
         Query query = new Query("FindUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -9516,7 +9532,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM users WHERE id = :value AND name = :value";
 
         Query query = new Query("FindUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -9541,7 +9557,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9570,7 +9586,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("SearchUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9746,7 +9762,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ClearBio", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -9763,7 +9779,7 @@ class QueryAnalyzerTest {
             List.of(new QueryParameter(1, "version", ColumnType.INTEGER)),
             analyzer.analyze(
                 new Query("TouchUser", QueryType.EXEC, nonNull),
-                parser.parse(nonNull),
+                PARSER.parse(nonNull),
                 writeSchema
             )
                 .parameters()
@@ -9778,7 +9794,7 @@ class QueryAnalyzerTest {
 
         return analyzer.analyze(
             new Query("Analyzed", type, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             analyzedSchema
         )
             .parameters()
@@ -9797,7 +9813,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9824,7 +9840,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9852,7 +9868,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             untypedSchema
         );
 
@@ -9876,7 +9892,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListStages", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             enumSchema
         );
 
@@ -9902,7 +9918,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             anyListSchema
         );
 
@@ -9934,7 +9950,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("SearchUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -9972,7 +9988,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10003,7 +10019,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10036,7 +10052,7 @@ class QueryAnalyzerTest {
             + " AND lower(email) = :q";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -10060,7 +10076,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT :name AS searched FROM users WHERE name = :name";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -10084,7 +10100,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("SearchUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10112,7 +10128,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpdateUserBio", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             predicateSchema
         );
 
@@ -10142,7 +10158,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUser", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10176,7 +10192,7 @@ class QueryAnalyzerTest {
     void shouldNameCastParameterAfterItsColumn(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("FindUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10205,7 +10221,7 @@ class QueryAnalyzerTest {
     void shouldNameCastPatternAfterItsPlaceholderInAnUntypedPatternShape(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("FindUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10224,7 +10240,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10248,7 +10264,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListStages", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             enumSchema
         );
 
@@ -10272,7 +10288,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListStagesByTags", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             arraySchema
         );
 
@@ -10296,7 +10312,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             predicateSchema
         );
 
@@ -10319,7 +10335,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10341,7 +10357,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -10358,9 +10374,8 @@ class QueryAnalyzerTest {
 
     /**
      * A cast type sqlcj does not map, including an array of more than one
-     * dimension and a {@code FLOAT} precision PostgreSQL rejects, is rejected
-     * naming the placeholder it would have typed and the declared type, whose
-     * text carries such a precision.
+     * dimension, is rejected naming the placeholder it would have typed and the
+     * declared type.
      */
     @ParameterizedTest
     @CsvSource(
@@ -10368,13 +10383,12 @@ class QueryAnalyzerTest {
         value = {
             "SELECT id FROM users WHERE id = $1::money|$1|MONEY",
             "SELECT id FROM users WHERE id = $1::int[][]|$1|INT[][]",
-            "SELECT id FROM users WHERE id = :value::money|:value|MONEY",
-            "SELECT id FROM users WHERE id = :value::float(54)|:value|FLOAT(54)"
+            "SELECT id FROM users WHERE id = :value::money|:value|MONEY"
         }
     )
     void shouldRejectUnsupportedCastType(String sql, String placeholder, String type) {
         Query query = new Query("FindUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -10396,7 +10410,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM users WHERE (:value::text IS NULL OR id = :value)";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -10427,7 +10441,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10468,7 +10482,7 @@ class QueryAnalyzerTest {
     void shouldNameIndexedCastPlaceholderOfOrderByAfterItsIndex(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10498,16 +10512,16 @@ class QueryAnalyzerTest {
                 + "|minimum|BIGINT",
             "SELECT id FROM users ORDER BY id LIMIT LEAST(:pageSize::int, 100)"
                 + "|pageSize|INTEGER",
-            "SELECT id FROM users ORDER BY id FETCH FIRST :pageSize::int ROWS ONLY"
+            "SELECT id FROM users ORDER BY id FETCH FIRST (:pageSize::int) ROWS ONLY"
                 + "|pageSize|INTEGER",
             "SELECT id FROM users ORDER BY id LIMIT LEAST($1::int, 100)|param1|INTEGER",
-            "SELECT id FROM users ORDER BY id FETCH FIRST $1::int ROWS ONLY|param1|INTEGER"
+            "SELECT id FROM users ORDER BY id FETCH FIRST ($1::int) ROWS ONLY|param1|INTEGER"
         }
     )
     void shouldResolveCastPlaceholderOfEveryReadClause(String sql, String name, ColumnType type) {
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10529,7 +10543,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10577,7 +10591,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", type, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -10605,7 +10619,7 @@ class QueryAnalyzerTest {
     void shouldResolveCastPlaceholderOfWithBody(String sql, QueryType type) {
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", type, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -10631,7 +10645,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10653,7 +10667,7 @@ class QueryAnalyzerTest {
             + " ORDER BY CASE WHEN :term::int = 1 THEN name END";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -10694,7 +10708,7 @@ class QueryAnalyzerTest {
         String enclosing
     ) {
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -10717,7 +10731,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM users ORDER BY $1::money";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -10755,7 +10769,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAnUntypedPlaceholder(String sql, String placeholder, String enclosing) {
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -10778,7 +10792,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM users WHERE name LIKE '%' || :q || '%'";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -10801,7 +10815,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM users WHERE lower(name) = :a AND lower(email) = :b";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -10821,7 +10835,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUser", QueryType.OPTIONAL, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -10848,7 +10862,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM users WHERE id = $1";
 
         Query query = new Query("GetUser", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -10871,7 +10885,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectReturningWriteDeclaredAsExec(String sql) {
         Query query = new Query("WriteUser", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -10908,13 +10922,13 @@ class QueryAnalyzerTest {
     void shouldAnalyzeWriteWithoutReturningDeclaredAsBatchExec(String sql) {
         QueryModel exec = analyzer.analyze(
             new Query("WriteUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
         QueryModel batch = analyzer.analyze(
             new Query("WriteUsers", QueryType.BATCH_EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -10953,7 +10967,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectReturningWriteDeclaredAsBatchExec(String sql) {
         Query query = new Query("WriteUser", QueryType.BATCH_EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -10979,7 +10993,7 @@ class QueryAnalyzerTest {
         for (QueryType type : List.of(QueryType.ONE, QueryType.OPTIONAL, QueryType.MANY)) {
             QueryModel model = analyzer.analyze(
                 new Query("WriteUser", type, sql),
-                parser.parse(sql),
+                PARSER.parse(sql),
                 schema
             );
 
@@ -11007,7 +11021,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             query,
-            parser.parse(query.sql()),
+            PARSER.parse(query.sql()),
             schema
         );
 
@@ -11052,7 +11066,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             query,
-            parser.parse(query.sql()),
+            PARSER.parse(query.sql()),
             schema
         );
 
@@ -11083,7 +11097,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             query,
-            parser.parse(query.sql()),
+            PARSER.parse(query.sql()),
             schema
         );
 
@@ -11118,7 +11132,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             query,
-            parser.parse(query.sql()),
+            PARSER.parse(query.sql()),
             schema
         );
 
@@ -11158,7 +11172,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             query,
-            parser.parse(query.sql()),
+            PARSER.parse(query.sql()),
             schema
         );
 
@@ -11198,7 +11212,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpdateUser", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -11226,7 +11240,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("DeleteUser", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -11246,7 +11260,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("InsertUser", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -11260,10 +11274,6 @@ class QueryAnalyzerTest {
     @CsvSource(
         delimiter = '|',
         value = {
-            "INSERT INTO users (id) VALUES ($1) RETURNING * AS x"
-                + "|RETURNING * must not be aliased.",
-            "INSERT INTO users (id) VALUES ($1) RETURNING * x"
-                + "|RETURNING * must not be aliased.",
             "INSERT INTO users (id) VALUES ($1) RETURNING id + 1"
                 + "|Cannot infer the type of id + 1 in RETURNING;"
                 + " state it with a cast and an alias, such as (id + 1)::<type> AS <alias>",
@@ -11288,7 +11298,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectUnsupportedReturningItem(String sql, String message) {
         Query query = new Query("WriteUser", QueryType.ONE, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -11329,7 +11339,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectADateUnitWordWrittenWhereANameWas(String sql, String message) {
         Query query = new Query("ReadEvents", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -11440,7 +11450,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAnAnonymousPlaceholderWrittenAfterAKeyword(String sql) {
         Query query = new Query("ReadEvents", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -11462,7 +11472,7 @@ class QueryAnalyzerTest {
     private QueryModel keywordNameModel(String sql) {
         return analyzer.analyze(
             new Query("ReadEvents", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             keywordNameSchema
         );
     }
@@ -11472,7 +11482,7 @@ class QueryAnalyzerTest {
         String sql = "INSERT INTO users (id) VALUES ($1) RETURNING missing";
 
         Query query = new Query("InsertUser", QueryType.ONE, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -11483,34 +11493,6 @@ class QueryAnalyzerTest {
             "Column not found in sources users: missing",
             exception.getMessage()
         );
-    }
-
-    @ParameterizedTest
-    @CsvSource(
-        delimiter = '|',
-        value = {
-            "UPDATE users, profiles SET name = $2 WHERE users.id = $1 RETURNING id"
-                + "|UPDATE of several tables is not supported;"
-                + " write the other sources in UPDATE ... FROM.",
-            "UPDATE users u JOIN profiles p ON p.user_id = u.id SET name = $2 RETURNING u.id"
-                + "|UPDATE of several tables is not supported;"
-                + " write the other sources in UPDATE ... FROM.",
-            "DELETE users FROM users JOIN profiles ON profiles.user_id = users.id"
-                + " WHERE users.id = $1 RETURNING id"
-                + "|A joined DELETE is not supported;"
-                + " write the other sources in DELETE ... USING."
-        }
-    )
-    void shouldRejectExcludedReturningWriteForm(String sql, String message) {
-        Query query = new Query("WriteUser", QueryType.ONE, sql);
-        ParsedSql parsedSql = parser.parse(sql);
-
-        UnsupportedOperationException exception = assertThrows(
-            UnsupportedOperationException.class,
-            () -> analyzer.analyze(query, parsedSql, schema)
-        );
-
-        assertEquals(message, exception.getMessage());
     }
 
     @Test
@@ -11524,7 +11506,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -11564,7 +11546,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectQueryThatUsesAnUnsupportedTypeColumn(String sql, QueryType type) {
         Query query = new Query("UseTags", type, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -11599,7 +11581,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectWildcardThatExpandsAnUnsupportedTypeColumn(String sql, QueryType type) {
         Query query = new Query("ExpandUsers", type, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -11630,8 +11612,8 @@ class QueryAnalyzerTest {
         Query query = new Query("ReadUsers", QueryType.MANY, sql);
 
         assertEquals(
-            analyzer.analyze(query, parser.parse(sql), schema),
-            analyzer.analyze(query, parser.parse(sql), unsupportedTypeSchema)
+            analyzer.analyze(query, PARSER.parse(sql), schema),
+            analyzer.analyze(query, PARSER.parse(sql), unsupportedTypeSchema)
         );
     }
 
@@ -11645,7 +11627,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUntagged", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             unsupportedTypeSchema
         );
 
@@ -11673,7 +11655,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListStages", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             enumSchema
         );
 
@@ -11697,7 +11679,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateStage", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             enumSchema
         );
 
@@ -11736,7 +11718,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectARepeatedIndexAcrossConflictingEnumTypes(String sql, String message) {
         Query query = new Query("UpdateStage", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -11762,7 +11744,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListStages", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             arraySchema
         );
 
@@ -11815,7 +11797,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListStages", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -11835,7 +11817,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListStages", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             arraySchema
         );
 
@@ -11863,7 +11845,7 @@ class QueryAnalyzerTest {
 
         QueryModel inserted = analyzer.analyze(
             new Query("CreateStage", QueryType.ONE, insert),
-            parser.parse(insert),
+            PARSER.parse(insert),
             arraySchema
         );
 
@@ -11884,7 +11866,7 @@ class QueryAnalyzerTest {
 
         QueryModel updated = analyzer.analyze(
             new Query("UpdateStage", QueryType.ONE, update),
-            parser.parse(update),
+            PARSER.parse(update),
             arraySchema
         );
 
@@ -11926,7 +11908,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectARepeatedIndexAcrossAnArrayAndItsElement(String sql, String message) {
         Query query = new Query("UpdateStage", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -11946,7 +11928,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM stages WHERE tags LIKE $1";
 
         Query query = new Query("FindStages", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -11977,7 +11959,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectASubscriptedProjection(String sql, String written, String alias) {
         Query query = new Query("ListStages", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -12004,7 +11986,7 @@ class QueryAnalyzerTest {
 
         QueryModel elementModel = analyzer.analyze(
             new Query("ListStages", QueryType.MANY, element),
-            parser.parse(element),
+            PARSER.parse(element),
             arraySchema
         );
 
@@ -12017,7 +11999,7 @@ class QueryAnalyzerTest {
 
         QueryModel sliceModel = analyzer.analyze(
             new Query("ListStages", QueryType.MANY, slice),
-            parser.parse(slice),
+            PARSER.parse(slice),
             arraySchema
         );
 
@@ -12045,7 +12027,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectASubscriptedReturningItem(String sql, String written, String alias) {
         Query query = new Query("UpdateStage", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -12101,7 +12083,7 @@ class QueryAnalyzerTest {
         String enclosing
     ) {
         Query query = new Query("FindStages", type, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -12139,7 +12121,7 @@ class QueryAnalyzerTest {
     ) {
         QueryModel model = analyzer.analyze(
             new Query("FindStages", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             arraySchema
         );
 
@@ -12160,7 +12142,7 @@ class QueryAnalyzerTest {
 
         QueryModel updated = analyzer.analyze(
             new Query("UpdateStage", QueryType.EXEC, update),
-            parser.parse(update),
+            PARSER.parse(update),
             arraySchema
         );
 
@@ -12176,7 +12158,7 @@ class QueryAnalyzerTest {
 
         QueryModel inserted = analyzer.analyze(
             new Query("CreateStage", QueryType.EXEC, insert),
-            parser.parse(insert),
+            PARSER.parse(insert),
             arraySchema
         );
 
@@ -12202,7 +12184,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAnUnknownSubscriptedWriteTarget(String sql) {
         Query query = new Query("UpdateStage", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -12226,7 +12208,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpdateStage", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             arraySchema
         );
 
@@ -12248,7 +12230,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListStages", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             enumSchema
         );
 
@@ -12271,7 +12253,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -12298,7 +12280,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -12329,7 +12311,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -12361,7 +12343,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateMemberships", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12394,7 +12376,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateMemberships", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12429,7 +12411,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateMemberships", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12460,7 +12442,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateMembership", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12486,7 +12468,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateMembership", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12517,7 +12499,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateMemberships", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12552,7 +12534,7 @@ class QueryAnalyzerTest {
     void shouldCountOneInsertSelectItemPerWildcardColumn(String sql, String executableSql) {
         QueryModel model = analyzer.analyze(
             new Query("CreateMemberships", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12573,7 +12555,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateMemberships", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12600,7 +12582,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateMemberships", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12628,7 +12610,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateMembership", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12659,7 +12641,7 @@ class QueryAnalyzerTest {
     void shouldAnalyzeParenthesizedValuesRowsAtAnyDepth(QueryType type, String sql) {
         QueryModel model = analyzer.analyze(
             new Query("CreateMembership", type, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12685,7 +12667,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateMemberships", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12729,7 +12711,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateMemberships", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12769,7 +12751,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateMemberships", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12786,34 +12768,6 @@ class QueryAnalyzerTest {
         assertEquals(List.of(4, 3, 2, 1), model.bindingParameterIndexes());
     }
 
-    /**
-     * An insert writes its rows from parenthesized {@code VALUES} rows or from
-     * a {@code SELECT}, so an element that is not a parenthesized row and a
-     * column list with no row source at all state no row of this subset.
-     */
-    @ParameterizedTest
-    @ValueSource(
-        strings = {
-            "INSERT INTO memberships (project_id) VALUES ROW(1)",
-            "INSERT INTO memberships (project_id) VALUES (1), 2",
-            "INSERT INTO memberships (project_id) DEFAULT VALUES"
-        }
-    )
-    void shouldRejectAnInsertRowSourceOutsideTheSubset(String sql) {
-        Query query = new Query("CreateMembership", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
-
-        UnsupportedOperationException exception = assertThrows(
-            UnsupportedOperationException.class,
-            () -> analyzer.analyze(query, parsedSql, insertSourceSchema)
-        );
-
-        assertEquals(
-            "INSERT requires parenthesized VALUES rows or a SELECT.",
-            exception.getMessage()
-        );
-    }
-
     /** Each {@code VALUES} row and an insert's {@code SELECT} must write one value per written column. */
     @ParameterizedTest
     @ValueSource(
@@ -12824,7 +12778,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectInsertColumnAndValueCountMismatch(String sql) {
         Query query = new Query("CreateMemberships", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -12853,7 +12807,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectASetOperationAsAnInsertRowSource(String sql) {
         Query query = new Query("CreateMemberships", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -12886,7 +12840,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateMemberships", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             insertSourceSchema
         );
 
@@ -12917,7 +12871,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAnInsertSelectItemOutsideItsSources(String sql, String message) {
         Query query = new Query("CreateMemberships", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -12940,7 +12894,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateUser", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -12986,7 +12940,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("TouchUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -13025,7 +12979,7 @@ class QueryAnalyzerTest {
     void shouldAnalyzeWriteWithoutAnyPlaceholder(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("TouchUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -13048,7 +13002,7 @@ class QueryAnalyzerTest {
     void shouldAnalyzeNonBindingValueOnAnUnsupportedTypeColumn(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ClearTags", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             unsupportedTypeSchema
         );
 
@@ -13070,7 +13024,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAnUnknownNonBindingTargetColumn(String sql) {
         Query query = new Query("TouchUser", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -13093,7 +13047,7 @@ class QueryAnalyzerTest {
         String sql = "INSERT INTO users (id, name) VALUES ($1, $2 || 'x')";
 
         Query query = new Query("CreateUser", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -13112,7 +13066,7 @@ class QueryAnalyzerTest {
         String sql = "UPDATE users SET name = :n || name WHERE id = :id";
 
         Query query = new Query("TouchUser", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -13145,7 +13099,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("TouchUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             aggregateSchema
         );
 
@@ -13175,7 +13129,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("TouchUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -13202,7 +13156,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("TouchUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -13228,7 +13182,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAnArithmeticPlaceholderBesideATemporalColumn(String sql, String value) {
         Query query = new Query("TouchDurations", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -13248,7 +13202,7 @@ class QueryAnalyzerTest {
         String sql = "UPDATE contacts SET amount = amount + :d";
 
         Query query = new Query("TouchContacts", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -13268,7 +13222,7 @@ class QueryAnalyzerTest {
         String sql = "UPDATE users SET (name, active) = ('a', true)";
 
         Query query = new Query("TouchUsers", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -13300,7 +13254,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpsertUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -13343,7 +13297,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpsertUser", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -13381,7 +13335,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpsertUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -13408,7 +13362,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpsertUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -13435,7 +13389,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpsertUser", QueryType.OPTIONAL, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -13574,7 +13528,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpsertUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -13632,7 +13586,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpsertUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -13772,7 +13726,7 @@ class QueryAnalyzerTest {
 
         return analyzer.analyze(
             new Query("UpsertUser", type, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
     }
@@ -13787,7 +13741,7 @@ class QueryAnalyzerTest {
         String sql
     ) {
         Query query = new Query("UpsertUser", type, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         return assertThrows(
             exceptionType,
@@ -13808,7 +13762,7 @@ class QueryAnalyzerTest {
             ON CONFLICT (id) DO UPDATE SET version = version + $3""";
 
         Query query = new Query("UpsertUser", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -13838,7 +13792,7 @@ class QueryAnalyzerTest {
     void shouldTypeAnArithmeticPlaceholderInAConflictUpdateValue(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("UpsertUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             writeSchema
         );
 
@@ -13868,7 +13822,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAnUnknownConflictColumn(String sql) {
         Query query = new Query("UpsertUser", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -13898,7 +13852,7 @@ class QueryAnalyzerTest {
     void shouldResolveListParameterOfAnyFromItsComparedColumn(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             anyListSchema
         );
 
@@ -13921,7 +13875,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             anyListSchema
         );
 
@@ -13944,7 +13898,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             anyListSchema
         );
 
@@ -13967,7 +13921,7 @@ class QueryAnalyzerTest {
 
         QueryModel deleted = analyzer.analyze(
             new Query("DeleteUsers", QueryType.EXEC, delete),
-            parser.parse(delete),
+            PARSER.parse(delete),
             anyListSchema
         );
 
@@ -13982,7 +13936,7 @@ class QueryAnalyzerTest {
 
         QueryModel updated = analyzer.analyze(
             new Query("RenameUsers", QueryType.EXEC, update),
-            parser.parse(update),
+            PARSER.parse(update),
             anyListSchema
         );
 
@@ -14015,7 +13969,7 @@ class QueryAnalyzerTest {
     void shouldNameTheCastArgumentOfAnyAfterItsComparedColumn(String sql, String name) {
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             anyListSchema
         );
 
@@ -14044,7 +13998,7 @@ class QueryAnalyzerTest {
     ) {
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             anyListSchema
         );
 
@@ -14076,7 +14030,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM users WHERE %s = ANY($1)".formatted(column);
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -14092,9 +14046,9 @@ class QueryAnalyzerTest {
 
     /**
      * Only the exact list-predicate shape binds a list, so another operator,
-     * another operand order, another quantifier, a modifier, and an argument
-     * that is not one placeholder leave their placeholders untyped, each
-     * rejected naming the expression it stands in.
+     * another quantifier, and an argument that is not one placeholder leave
+     * their placeholders untyped, each rejected naming the expression it stands
+     * in.
      */
     @ParameterizedTest
     @CsvSource(
@@ -14103,15 +14057,12 @@ class QueryAnalyzerTest {
         value = {
             "SELECT id FROM users WHERE id <> ANY($1)|ANY($1)",
             "SELECT id FROM users WHERE id = SOME($1)|SOME($1)",
-            "SELECT id FROM users WHERE ANY($1) = id|ANY($1)",
-            "SELECT id FROM users WHERE id = ANY(ARRAY[$1, $2])|ARRAY[$1, $2]",
-            "SELECT id FROM users WHERE id = ANY(DISTINCT $1)|ANY(DISTINCT $1)",
-            "SELECT id FROM users WHERE id = ANY($1 ORDER BY id)|ANY($1 ORDER BY id)"
+            "SELECT id FROM users WHERE id = ANY(ARRAY[$1, $2])|ARRAY[$1, $2]"
         }
     )
     void shouldRejectAPlaceholderOutsideTheListPredicateShape(String sql, String enclosing) {
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -14134,7 +14085,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM users WHERE id = ANY(:ids) OR id = :ids";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -14167,7 +14118,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("GetUser", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -14209,7 +14160,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectASourceOfAnotherSchema(QueryType type, String sql) {
         Query query = new Query("TouchUsers", type, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -14229,6 +14180,38 @@ class QueryAnalyzerTest {
     }
 
     /**
+     * An array constructor holds expressions rather than a slice, so each cast
+     * placeholder a constructor writes is a parameter of the type its cast
+     * states, in the order the constructor writes them, in a list predicate's
+     * constructor, beside an array operator, and in the rows of a
+     * multidimensional constructor alike.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "SELECT id FROM users WHERE id = ANY(ARRAY[:a::bigint, :b::bigint])|a|b",
+            "SELECT id FROM users WHERE ARRAY[:a::bigint] && ARRAY[:b::bigint]|a|b"
+        }
+    )
+    void shouldResolveCastPlaceholdersOfAnArrayConstructor(String sql, String first, String second) {
+        Query query = new Query("ListUsers", QueryType.MANY, sql);
+
+        QueryModel model = analyzer.analyze(query, PARSER.parse(sql), schema);
+
+        assertEquals(
+            List.of(
+                new QueryParameter(1, first, ColumnType.BIGINT),
+                new QueryParameter(2, second, ColumnType.BIGINT)
+            ),
+            model.parameters()
+        );
+
+        assertEquals(List.of(1, 2), model.bindingParameterIndexes());
+    }
+
+    /**
      * A query group that models a schema of its own resolves a source and a
      * cast type there, named unqualified as the query's own service writes it
      * and qualified with the modeled schema alike.
@@ -14243,7 +14226,7 @@ class QueryAnalyzerTest {
 
         Query query = new Query("ListInvoices", QueryType.MANY, sql);
 
-        QueryModel model = analyzer.analyze(query, parser.parse(sql), billingSchema);
+        QueryModel model = analyzer.analyze(query, PARSER.parse(sql), billingSchema);
 
         assertEquals(
             List.of(
@@ -14269,7 +14252,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM public.invoices";
 
         Query query = new Query("ListInvoices", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -14308,7 +14291,7 @@ class QueryAnalyzerTest {
     void shouldResolveAViewSource(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListActiveUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             viewSchema
         );
 
@@ -14334,7 +14317,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsersWithActive", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             viewSchema
         );
 
@@ -14360,7 +14343,7 @@ class QueryAnalyzerTest {
     void shouldResolveAMaterializedViewSource(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("CountUsers", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             viewSchema
         );
 
@@ -14382,7 +14365,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("GetActiveUserId", QueryType.OPTIONAL, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             viewSchema
         );
 
@@ -14405,7 +14388,7 @@ class QueryAnalyzerTest {
     void shouldExpandAWildcardOfAViewWithoutAColumnAddedLater(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListStarUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             viewSchema
         );
 
@@ -14437,7 +14420,7 @@ class QueryAnalyzerTest {
             ),
             analyzer.analyze(
                 new Query("ListListed", QueryType.MANY, sql),
-                parser.parse(sql),
+                PARSER.parse(sql),
                 viewSchema
             )
                 .columns()
@@ -14452,7 +14435,7 @@ class QueryAnalyzerTest {
             ),
             analyzer.analyze(
                 new Query("ListOverView", QueryType.MANY, overView),
-                parser.parse(overView),
+                PARSER.parse(overView),
                 viewSchema
             )
                 .columns()
@@ -14475,7 +14458,7 @@ class QueryAnalyzerTest {
     void shouldReadAViewSourceOfAWrite(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("TouchUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             viewSchema
         );
 
@@ -14505,7 +14488,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAWriteIntoAView(String sql, String name, String kind) {
         Query query = new Query("TouchActiveUsers", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -14532,7 +14515,7 @@ class QueryAnalyzerTest {
         delimiter = '|',
         value = {
             "SELECT id FROM unreadable_view|unreadable_view|view"
-                + "|Encountered unexpected token: \"SELEC\"",
+                + "|syntax error at or near \"SELEC\"",
             "SELECT nickname FROM missing_column_view|missing_column_view|view"
                 + "|Column not found in sources users: nickname",
             "SELECT id FROM placeholder_view|placeholder_view|view"
@@ -14548,7 +14531,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAViewSqlcjCannotAnalyze(String sql, String name, String kind, String reason) {
         Query query = new Query("ReadView", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -14573,7 +14556,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("name", ColumnType.VARCHAR, true)),
             analyzer.analyze(
                 new Query("ListActiveUsers", QueryType.MANY, sql),
-                parser.parse(sql),
+                PARSER.parse(sql),
                 viewSchema
             )
                 .columns()
@@ -14591,7 +14574,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             viewSchema
         );
 
@@ -14600,7 +14583,7 @@ class QueryAnalyzerTest {
 
         String missing = "SELECT id FROM missing";
         Query query = new Query("ListMissing", QueryType.MANY, missing);
-        ParsedSql parsedSql = parser.parse(missing);
+        ParsedSql parsedSql = PARSER.parse(missing);
 
         assertEquals(
             "Table not found in schema: missing",
@@ -14628,7 +14611,7 @@ class QueryAnalyzerTest {
             ),
             analyzer.analyze(
                 new Query("ListNullableUsers", QueryType.MANY, sql),
-                parser.parse(sql),
+                PARSER.parse(sql),
                 reachedViewSchema
             )
                 .columns()
@@ -14651,7 +14634,7 @@ class QueryAnalyzerTest {
             ),
             analyzer.analyze(
                 new Query("ListMoodStates", QueryType.MANY, sql),
-                parser.parse(sql),
+                PARSER.parse(sql),
                 reachedViewSchema
             )
                 .columns()
@@ -14678,7 +14661,7 @@ class QueryAnalyzerTest {
     void shouldReadAParenthesizedJoinThatOpensAFromList(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListUsersWithActive", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             viewSchema
         );
 
@@ -14703,7 +14686,7 @@ class QueryAnalyzerTest {
             "users",
             analyzer.analyze(
                 new Query("DeleteListedUsers", QueryType.EXEC, sql),
-                parser.parse(sql),
+                PARSER.parse(sql),
                 viewSchema
             )
                 .table()
@@ -14729,7 +14712,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAParenthesizedJoinElsewhere(String sql, String message) {
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         assertEquals(
             message,
@@ -14789,7 +14772,7 @@ class QueryAnalyzerTest {
         String advice
     ) {
         Query query = new Query("ReadRows", type, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -14823,7 +14806,7 @@ class QueryAnalyzerTest {
     void shouldAnalyzeTheSeriesTheFunctionSourceRejectionNames() {
         String rejected = "SELECT g.n FROM generate_series(1, 3) AS g(n)";
         Query rejectedQuery = new Query("ListSeries", QueryType.MANY, rejected);
-        ParsedSql rejectedSql = parser.parse(rejected);
+        ParsedSql rejectedSql = PARSER.parse(rejected);
 
         String message = assertThrows(
             UnsupportedOperationException.class,
@@ -14838,7 +14821,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("n", ColumnType.INTEGER, true)),
             analyzer.analyze(
                 new Query("ListSeries", QueryType.MANY, sql),
-                parser.parse(sql),
+                PARSER.parse(sql),
                 joinSchema
             )
                 .columns()
@@ -14876,7 +14859,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAProjectedVoidCall(QueryType type, String sql, String call, String alias) {
         Query query = new Query("LockKey", type, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         assertEquals(
             "%s returns void, which no result column holds;".formatted(call)
@@ -14916,7 +14899,7 @@ class QueryAnalyzerTest {
         String message
     ) {
         Query query = new Query("LockKey", type, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         assertEquals(
             message,
@@ -14939,7 +14922,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("LockKey", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -14966,7 +14949,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListStageSettings", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             enumSchema
         );
 
@@ -14977,7 +14960,7 @@ class QueryAnalyzerTest {
 
         String unmapped = "SELECT handle::reporting.stage_setting AS s FROM stages";
         Query query = new Query("ListStageSettings", QueryType.MANY, unmapped);
-        ParsedSql parsedSql = parser.parse(unmapped);
+        ParsedSql parsedSql = PARSER.parse(unmapped);
 
         assertEquals(
             "Result column 's' has unsupported cast type REPORTING.STAGE_SETTING",
@@ -15006,7 +14989,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListRecentOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15048,7 +15031,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOrderTotals", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15085,7 +15068,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOrderIds", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15117,7 +15100,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTotals", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15150,7 +15133,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15187,7 +15170,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserTotals", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15221,7 +15204,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOrderStats", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15252,7 +15235,7 @@ class QueryAnalyzerTest {
     void shouldResolveQuerySpecificResultForAllColumnsOfADerivedSource(String sql, String table) {
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15289,7 +15272,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListRecentUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15323,7 +15306,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateUser", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -15363,7 +15346,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("DeleteUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15396,7 +15379,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListRecentUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15426,7 +15409,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListRecentOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15459,7 +15442,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOrderAmounts", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15498,7 +15481,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOrderAmounts", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15528,7 +15511,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOrderCounts", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15563,7 +15546,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOrderCounts", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15593,7 +15576,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15623,7 +15606,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("DeleteRecentUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15647,7 +15630,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT s.name FROM users u JOIN (SELECT u.name FROM orders) s ON TRUE";
 
         Query query = new Query("ListUserOrders", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -15718,7 +15701,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectExcludedDerivedSourceForm(QueryType type, String sql, String message) {
         Query query = new Query("ReadUsers", type, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -15756,7 +15739,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15787,7 +15770,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUserOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15817,7 +15800,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ClearUserNames", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15838,7 +15821,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("DeleteOrderingUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15870,7 +15853,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("CreateUser", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15905,7 +15888,7 @@ class QueryAnalyzerTest {
     void shouldTypeCorrelatedPlaceholderFromAnEnclosingSource(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListOrderingUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15934,7 +15917,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15956,7 +15939,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -15978,7 +15961,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListOrders", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16005,7 +15988,7 @@ class QueryAnalyzerTest {
             """;
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -16029,7 +16012,7 @@ class QueryAnalyzerTest {
             + " WHERE user_id = :userId)";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -16062,7 +16045,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16089,7 +16072,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16113,7 +16096,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16138,7 +16121,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16163,7 +16146,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16190,7 +16173,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             unsupportedTypeSchema
         );
 
@@ -16209,7 +16192,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM users WHERE EXISTS (SELECT missing FROM orders)";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -16257,7 +16240,7 @@ class QueryAnalyzerTest {
     void shouldAnalyzeASetOperationInsideAPredicateSubquery(QueryType type, String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ReadUsers", type, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16290,7 +16273,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("DeleteRecentUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16322,7 +16305,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("RenameProfiledUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16357,7 +16340,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("DeleteProfiledUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16408,7 +16391,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("RenameOrderingUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16442,7 +16425,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("RenameOrderingUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16477,7 +16460,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("RenameUsersFromProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16530,7 +16513,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("DeleteTopOrderUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16571,7 +16554,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAnUpdateFromJoinConditionOutsideItsJoinGroup(String sql, String qualifier) {
         Query query = new Query("RenameUsers", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -16602,7 +16585,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("RenameProfiledUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16636,7 +16619,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("RenameOrderingUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16669,7 +16652,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("RenameOrderingUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16704,7 +16687,7 @@ class QueryAnalyzerTest {
     void shouldResolveRowTableForATargetWildcardOfAWrite(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("WriteUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16736,7 +16719,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("RenameProfiledUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16762,7 +16745,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("RenameUser", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16798,7 +16781,7 @@ class QueryAnalyzerTest {
     void shouldTypeACastReturningItemByItsCast(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("UpsertUser", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -16828,7 +16811,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpsertUser", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16868,7 +16851,7 @@ class QueryAnalyzerTest {
     void shouldResolveNullnessOfACastReturningItem(String sql, boolean nullable) {
         QueryModel model = analyzer.analyze(
             new Query("WriteUsers", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -16885,7 +16868,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpdateStage", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             enumSchema
         );
 
@@ -16902,7 +16885,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("UpdateStage", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             arraySchema
         );
 
@@ -16933,7 +16916,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectUnsupportedCastReturningItem(String sql, String message) {
         Query query = new Query("WriteUser", QueryType.ONE, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -16968,7 +16951,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAnUnsupportedJoinedWriteReturningWildcard(String sql, String message) {
         Query query = new Query("WriteUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -16990,7 +16973,7 @@ class QueryAnalyzerTest {
             + " WHERE p.user_id = u.id RETURNING old.*";
 
         Query query = new Query("RenameUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -17018,7 +17001,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectARepeatedJoinedWriteSourceName(String sql, String name) {
         Query query = new Query("WriteUsers", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -17050,7 +17033,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("RenameRecentUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -17085,7 +17068,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("RenameOrderingUsers", QueryType.EXEC, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             joinSchema
         );
 
@@ -17137,7 +17120,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListValues", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17185,7 +17168,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListValues", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17236,7 +17219,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListValues", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17258,7 +17241,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("value", ColumnType.ENUM, true, "user_role")),
             analyzer.analyze(
                 new Query("ListValues", QueryType.MANY, enumSql),
-                parser.parse(enumSql),
+                PARSER.parse(enumSql),
                 setOperationSchema
             ).columns()
         );
@@ -17269,7 +17252,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("value", ColumnType.VARCHAR, true, null, true)),
             analyzer.analyze(
                 new Query("ListValues", QueryType.MANY, arraySql),
-                parser.parse(arraySql),
+                PARSER.parse(arraySql),
                 setOperationSchema
             ).columns()
         );
@@ -17281,7 +17264,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("value", ColumnType.ENUM, true, "user_role", true)),
             analyzer.analyze(
                 new Query("ListValues", QueryType.MANY, enumArraySql),
-                parser.parse(enumArraySql),
+                PARSER.parse(enumArraySql),
                 setOperationSchema
             ).columns()
         );
@@ -17322,7 +17305,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT %s AS value FROM users UNION SELECT %s FROM users"
             .formatted(first, second);
         Query query = new Query("ListValues", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -17360,7 +17343,7 @@ class QueryAnalyzerTest {
         int selected
     ) {
         Query query = new Query("ListValues", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -17376,21 +17359,6 @@ class QueryAnalyzerTest {
                 ),
             exception.getMessage()
         );
-    }
-
-    /** {@code MINUS}, which PostgreSQL does not have, names {@code EXCEPT}. */
-    @Test
-    void shouldRejectMinus() {
-        String sql = "SELECT id FROM users MINUS SELECT id FROM profiles";
-        Query query = new Query("ListValues", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
-
-        UnsupportedOperationException exception = assertThrows(
-            UnsupportedOperationException.class,
-            () -> analyzer.analyze(query, parsedSql, setOperationSchema)
-        );
-
-        assertEquals("MINUS is not supported; write EXCEPT.", exception.getMessage());
     }
 
     /**
@@ -17418,7 +17386,7 @@ class QueryAnalyzerTest {
     ) {
         QueryModel model = analyzer.analyze(
             new Query("ListValues", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17439,7 +17407,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListValues", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17465,7 +17433,7 @@ class QueryAnalyzerTest {
     )
     void shouldRequireAResultAliasInTheLeftmostBranch(String sql, String message) {
         Query query = new Query("ListValues", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -17486,7 +17454,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17517,7 +17485,7 @@ class QueryAnalyzerTest {
     void shouldReturnFlatColumnsWhenABranchReturnsItsOwnResult(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17552,7 +17520,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListProfiles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17597,7 +17565,7 @@ class QueryAnalyzerTest {
     void shouldBindSetOperationParametersInTextualOrder(String sql) {
         QueryModel model = analyzer.analyze(
             new Query("ListIds", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17633,7 +17601,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListIds", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17666,7 +17634,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListValues", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17699,7 +17667,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT name AS value FROM users UNION SELECT nickname FROM profiles "
             + ordering;
         Query query = new Query("ListValues", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -17734,7 +17702,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListRecentIds", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17776,7 +17744,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("value", ColumnType.BIGINT, true)),
             analyzer.analyze(
                 new Query("ListValues", QueryType.MANY, nested),
-                parser.parse(nested),
+                PARSER.parse(nested),
                 setOperationSchema
             ).columns()
         );
@@ -17792,7 +17760,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("id", ColumnType.BIGINT, false)),
             analyzer.analyze(
                 new Query("ListIds", QueryType.MANY, withBranch),
-                parser.parse(withBranch),
+                PARSER.parse(withBranch),
                 setOperationSchema
             ).columns()
         );
@@ -17803,7 +17771,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("id", ColumnType.BIGINT, true)),
             analyzer.analyze(
                 new Query("ListIds", QueryType.MANY, parenthesized),
-                parser.parse(parenthesized),
+                PARSER.parse(parenthesized),
                 setOperationSchema
             ).columns()
         );
@@ -17830,7 +17798,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListIds", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17868,7 +17836,7 @@ class QueryAnalyzerTest {
              ORDER BY name)
             """;
         Query query = new Query("ListValues", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -17890,7 +17858,7 @@ class QueryAnalyzerTest {
     void shouldRejectASetOperationWithoutResultQueryType() {
         String sql = "SELECT id FROM users UNION SELECT id FROM profiles";
         Query query = new Query("ListIds", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -17928,7 +17896,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListCombined", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -17976,7 +17944,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListCombined", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -18004,10 +17972,9 @@ class QueryAnalyzerTest {
 
     /**
      * A set operation nested in a {@code WITH} body, a subquery source, or a
-     * predicate keeps the rejections of a top-level one: {@code MINUS}, which
-     * PostgreSQL does not have, wherever the set operation stands, and, where
-     * the nested set operation states result columns, branches selecting
-     * different numbers of them and an {@code ORDER BY} naming none of them.
+     * predicate keeps the rejections of a top-level one: where the nested set
+     * operation states result columns, branches selecting different numbers of
+     * them and an {@code ORDER BY} naming none of them.
      * The columns it exposes are checked for distinct names as every derived
      * source's are.
      */
@@ -18020,11 +17987,6 @@ class QueryAnalyzerTest {
                 + " SELECT id FROM combined"
                 + "|Every branch of a set operation must select the same number of columns;"
                 + " the first selects 1 and branch 2 selects 2.",
-            "MANY|SELECT s.id FROM (SELECT id FROM users MINUS SELECT parent_id FROM users) s"
-                + "|MINUS is not supported; write EXCEPT.",
-            "MANY|SELECT id FROM users"
-                + " WHERE EXISTS (SELECT 1 FROM profiles MINUS SELECT 1 FROM profiles)"
-                + "|MINUS is not supported; write EXCEPT.",
             "MANY|SELECT s.id FROM (SELECT id FROM users"
                 + " UNION SELECT parent_id FROM users ORDER BY name) s"
                 + "|ORDER BY name must name a result column of the set operation,"
@@ -18037,7 +17999,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAnExcludedNestedSetOperation(QueryType type, String sql, String message) {
         Query query = new Query("ReadUsers", type, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -18072,7 +18034,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTree", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -18118,7 +18080,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListLevels", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -18149,7 +18111,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListLevels", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -18185,7 +18147,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTree", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -18215,7 +18177,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTree", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -18244,7 +18206,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTree", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -18277,7 +18239,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTree", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -18312,7 +18274,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("value", ColumnType.BIGINT, true)),
             analyzer.analyze(
                 new Query("ListCombined", QueryType.MANY, combined),
-                parser.parse(combined),
+                PARSER.parse(combined),
                 setOperationSchema
             ).columns()
         );
@@ -18323,7 +18285,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("id", ColumnType.BIGINT, false)),
             analyzer.analyze(
                 new Query("ListRecent", QueryType.MANY, plain),
-                parser.parse(plain),
+                PARSER.parse(plain),
                 setOperationSchema
             ).columns()
         );
@@ -18334,7 +18296,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("n", ColumnType.BIGINT, false)),
             analyzer.analyze(
                 new Query("ListRecent", QueryType.MANY, listed),
-                parser.parse(listed),
+                PARSER.parse(listed),
                 setOperationSchema
             ).columns()
         );
@@ -18362,7 +18324,7 @@ class QueryAnalyzerTest {
 
         QueryModel deleteModel = analyzer.analyze(
             new Query("DeleteTree", QueryType.EXEC, delete),
-            parser.parse(delete),
+            PARSER.parse(delete),
             setOperationSchema
         );
 
@@ -18386,7 +18348,7 @@ class QueryAnalyzerTest {
 
         QueryModel updateModel = analyzer.analyze(
             new Query("RenameTree", QueryType.EXEC, update),
-            parser.parse(update),
+            PARSER.parse(update),
             setOperationSchema
         );
 
@@ -18422,7 +18384,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListTree", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             setOperationSchema
         );
 
@@ -18457,7 +18419,7 @@ class QueryAnalyzerTest {
             FROM tree
             """;
         Query query = new Query("ListTree", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -18477,9 +18439,8 @@ class QueryAnalyzerTest {
      * its own recursive term — in its first term, in a body that states no set
      * operation at all, in a subquery of the last branch, and in a body whose
      * last operator is not {@code UNION} — a clause declared after the one
-     * reading it, a {@code SEARCH} and a {@code CYCLE} clause, a {@code MINUS}
-     * of a recursive body, and a recursive term selecting another number of
-     * columns than its first term.
+     * reading it, a {@code SEARCH} and a {@code CYCLE} clause, and a recursive
+     * term selecting another number of columns than its first term.
      */
     @ParameterizedTest
     @CsvSource(
@@ -18515,9 +18476,6 @@ class QueryAnalyzerTest {
                 + " UNION ALL SELECT t.id FROM tree t) CYCLE id SET is_cycle USING path"
                 + " SELECT id FROM tree"
                 + "|SEARCH and CYCLE clauses are not supported.",
-            "MANY|WITH RECURSIVE tree AS (SELECT id FROM users MINUS SELECT parent_id FROM users"
-                + " UNION ALL SELECT t.id FROM tree t) SELECT id FROM tree"
-                + "|MINUS is not supported; write EXCEPT.",
             "MANY|WITH RECURSIVE tree AS (SELECT id FROM users"
                 + " UNION ALL SELECT t.id, t.id FROM tree t) SELECT id FROM tree"
                 + "|Every branch of a set operation must select the same number of columns;"
@@ -18526,7 +18484,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectAnExcludedRecursiveForm(QueryType type, String sql, String message) {
         Query query = new Query("ReadTree", type, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -18561,7 +18519,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindHost", QueryType.OPTIONAL, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             networkSchema
         );
 
@@ -18590,7 +18548,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindHosts", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             networkSchema
         );
 
@@ -18615,7 +18573,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("SearchHosts", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             networkSchema
         );
 
@@ -18646,7 +18604,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListHosts", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             networkSchema
         );
 
@@ -18680,7 +18638,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ReadValue", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             networkSchema
         );
 
@@ -18724,7 +18682,7 @@ class QueryAnalyzerTest {
     ) {
         QueryModel model = analyzer.analyze(
             new Query("ReadHostExtremum", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             networkSchema
         );
 
@@ -18748,7 +18706,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectExtremumAggregateOfAMacAddressColumn(String sql) {
         Query query = new Query("ReadHostExtremum", QueryType.ONE, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -18795,7 +18753,7 @@ class QueryAnalyzerTest {
             List.of(new QueryColumn("value", type, true, null, array)),
             analyzer.analyze(
                 new Query("ListValues", QueryType.MANY, sql),
-                parser.parse(sql),
+                PARSER.parse(sql),
                 networkSchema
             ).columns()
         );
@@ -18808,7 +18766,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListHandles", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             networkSchema
         );
 
@@ -18848,7 +18806,7 @@ class QueryAnalyzerTest {
     )
     void shouldRejectACitextOrNetworkTypePairedWithAnotherType(String sql, String message) {
         Query query = new Query("ListValues", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -18879,7 +18837,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindDurations", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             intervalSchema
         );
 
@@ -18910,7 +18868,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ListDurations", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             intervalSchema
         );
 
@@ -18949,7 +18907,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ReadValue", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             intervalSchema
         );
 
@@ -18982,7 +18940,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("FindRecentDurations", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             intervalSchema
         );
 
@@ -19020,7 +18978,7 @@ class QueryAnalyzerTest {
     void shouldTypeAggregatesOfAnIntervalColumn(String sql, boolean array) {
         QueryModel model = analyzer.analyze(
             new Query("ReadDurationAggregate", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             intervalSchema
         );
 
@@ -19052,7 +19010,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ReadValue", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             schema
         );
 
@@ -19089,7 +19047,7 @@ class QueryAnalyzerTest {
     void shouldTypeAPlaceholderOfADomainColumn(String sql, boolean array) {
         QueryModel model = analyzer.analyze(
             new Query("FindContacts", QueryType.MANY, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             domainSchema
         );
 
@@ -19119,7 +19077,7 @@ class QueryAnalyzerTest {
 
         QueryModel model = analyzer.analyze(
             new Query("ReadValue", QueryType.ONE, sql),
-            parser.parse(sql),
+            PARSER.parse(sql),
             domainSchema
         );
 
@@ -19156,7 +19114,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM contacts WHERE id = :value::%s".formatted(castType);
 
         Query query = new Query("FindContact", QueryType.OPTIONAL, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -19179,7 +19137,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id, amount FROM contacts";
 
         Query query = new Query("ListContacts", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         UnsupportedOperationException exception = assertThrows(
             UnsupportedOperationException.class,
@@ -19201,7 +19159,7 @@ class QueryAnalyzerTest {
         String sql = "SELECT id FROM usrs";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -19228,7 +19186,7 @@ class QueryAnalyzerTest {
             """;
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -19253,7 +19211,7 @@ class QueryAnalyzerTest {
             """;
 
         Query query = new Query("ListNicknames", QueryType.MANY, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,
@@ -19272,7 +19230,7 @@ class QueryAnalyzerTest {
         String sql = "INSERT INTO profiles (user_id, nickame) VALUES (:userId, :nickname)";
 
         Query query = new Query("CreateProfile", QueryType.EXEC, sql);
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         IllegalArgumentException exception = assertThrows(
             IllegalArgumentException.class,

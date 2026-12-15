@@ -2,6 +2,7 @@ package org.sqlcj.sql;
 
 import net.sf.jsqlparser.expression.JdbcNamedParameter;
 import net.sf.jsqlparser.statement.select.Select;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -16,7 +17,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SqlParserTest {
 
-    private final SqlParser parser = new SqlParser();
+    /**
+     * One SQL parser reads every source of this test and is closed when the
+     * test class is done, as one compilation run shares one parser.
+     */
+    private static final SqlParser PARSER = new SqlParser();
+
+    @AfterAll
+    static void closeParser() {
+        PARSER.close();
+    }
 
     @Test
     void shouldReplaceOnlyParsedParameterTokens() {
@@ -27,7 +37,7 @@ class SqlParserTest {
               AND name = $2
             """;
 
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         assertInstanceOf(Select.class, parsedSql.statement());
 
@@ -51,7 +61,7 @@ class SqlParserTest {
             FROM users;
             """;
 
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         assertEquals(sql, parsedSql.parameters().executableSql());
         assertTrue(parsedSql.parameters().indexes().isEmpty());
@@ -61,7 +71,7 @@ class SqlParserTest {
     void shouldPreserveCarriageReturns() {
         String sql = "UPDATE users\r\nSET name = $2\r\nWHERE id = $1\r\n";
 
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         assertEquals(
             "UPDATE users\r\nSET name = ?\r\nWHERE id = ?\r\n",
@@ -73,7 +83,7 @@ class SqlParserTest {
 
     @Test
     void shouldReportRepeatedAndOutOfOrderIndexesInTextualOrder() {
-        ParsedSql parsedSql = parser.parse(
+        ParsedSql parsedSql = PARSER.parse(
             "SELECT * FROM users WHERE id = $2 AND id = $1 AND id = $2"
         );
 
@@ -87,14 +97,14 @@ class SqlParserTest {
 
     @Test
     void shouldCompileParametersOfSupportedWrites() {
-        ParsedSql insert = parser.parse("INSERT INTO users (id, name) VALUES ($1, $2)");
+        ParsedSql insert = PARSER.parse("INSERT INTO users (id, name) VALUES ($1, $2)");
 
         assertEquals(
             "INSERT INTO users (id, name) VALUES (?, ?)",
             insert.parameters().executableSql()
         );
 
-        ParsedSql delete = parser.parse("DELETE FROM users WHERE id = $1");
+        ParsedSql delete = PARSER.parse("DELETE FROM users WHERE id = $1");
 
         assertEquals(
             "DELETE FROM users WHERE id = ?",
@@ -108,7 +118,7 @@ class SqlParserTest {
      */
     @Test
     void shouldCompileNamedParametersByFirstOccurrence() {
-        ParsedSql parsedSql = parser.parse(
+        ParsedSql parsedSql = PARSER.parse(
             "SELECT * FROM users WHERE (name = :term OR bio = :term) AND id > :minId"
         );
 
@@ -125,7 +135,7 @@ class SqlParserTest {
     /** Names are compared exactly as written, so case distinguishes them. */
     @Test
     void shouldCompileNamesThatDifferInCaseAsDistinctParameters() {
-        ParsedSql parsedSql = parser.parse(
+        ParsedSql parsedSql = PARSER.parse(
             "SELECT * FROM users WHERE name = :term AND bio = :Term"
         );
 
@@ -135,7 +145,7 @@ class SqlParserTest {
 
     @Test
     void shouldReportBothPlaceholderFormsOfOneSource() {
-        ParsedSql parsedSql = parser.parse(
+        ParsedSql parsedSql = PARSER.parse(
             "SELECT * FROM users WHERE id = $1 AND name = :name"
         );
 
@@ -161,7 +171,7 @@ class SqlParserTest {
                 "SELECT * FROM users WHERE id = :1"
             )
         ) {
-            ParsedSql parsedSql = parser.parse(sql);
+            ParsedSql parsedSql = PARSER.parse(sql);
 
             assertEquals(sql, parsedSql.parameters().executableSql());
             assertTrue(parsedSql.parameters().indexes().isEmpty());
@@ -176,7 +186,7 @@ class SqlParserTest {
      */
     @Test
     void shouldReportNamedPlaceholdersThatWereNotCompiled() {
-        ParsedSql parsedSql = parser.parse(
+        ParsedSql parsedSql = PARSER.parse(
             "SELECT id FROM users WHERE id = :id AND id = abs(:a.b.c) ORDER BY :\"x\", &y"
         );
 
@@ -194,7 +204,7 @@ class SqlParserTest {
      */
     @Test
     void shouldCompileParameterGroupPlaceholders() {
-        ParsedSql parsedSql = parser.parse(
+        ParsedSql parsedSql = PARSER.parse(
             """
                 SELECT * FROM users
                 WHERE (:criteria.name::text IS NULL OR name = :criteria.name)
@@ -228,7 +238,7 @@ class SqlParserTest {
      */
     @Test
     void shouldNotCompileADeeperChainAsAParameterGroup() {
-        ParsedSql parsedSql = parser.parse("SELECT * FROM users WHERE id = :a.b.c");
+        ParsedSql parsedSql = PARSER.parse("SELECT * FROM users WHERE id = :a.b.c");
 
         assertEquals(
             "SELECT * FROM users WHERE id = ?.b.c",
@@ -250,7 +260,7 @@ class SqlParserTest {
      */
     @Test
     void shouldCompileAGroupFieldAndAPlainNameAsDistinctParameters() {
-        ParsedSql parsedSql = parser.parse(
+        ParsedSql parsedSql = PARSER.parse(
             "SELECT * FROM users WHERE name = :criteria.name AND bio = :name"
         );
 
@@ -265,7 +275,7 @@ class SqlParserTest {
 
     @Test
     void shouldReportNoUncompiledPlaceholderForSupportedForms() {
-        ParsedSql parsedSql = parser.parse(
+        ParsedSql parsedSql = PARSER.parse(
             "SELECT id FROM users WHERE id = $1 AND name = '&x' -- :\"x\""
         );
 
@@ -280,7 +290,7 @@ class SqlParserTest {
             WHERE id = :id /* :id block comment */
             """;
 
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         assertEquals(
             """
@@ -297,7 +307,7 @@ class SqlParserTest {
 
     @Test
     void shouldReportAnonymousParameterOutsideAnalyzedExpressions() {
-        ParsedSql parsedSql = parser.parse("SELECT id FROM users WHERE id = $1 LIMIT ?");
+        ParsedSql parsedSql = PARSER.parse("SELECT id FROM users WHERE id = $1 LIMIT ?");
 
         assertTrue(parsedSql.parameters().hasAnonymousParameter());
     }
@@ -310,7 +320,7 @@ class SqlParserTest {
             WHERE id = $1 /* ? block comment */
             """;
 
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         assertFalse(parsedSql.parameters().hasAnonymousParameter());
 
@@ -327,7 +337,7 @@ class SqlParserTest {
     /** Dollar-quoted text is a literal, so a {@code $N} inside it is text. */
     @Test
     void shouldPreserveParameterTextInsideDollarQuotedText() {
-        ParsedSql parsedSql = parser.parse(
+        ParsedSql parsedSql = PARSER.parse(
             "SELECT $$ $1 dollar quoted $$ FROM users WHERE id = $1"
         );
 
@@ -340,15 +350,16 @@ class SqlParserTest {
     }
 
     /**
-     * The compiler names the failing query and its header line, so the reason
-     * states the unexpected token alone, without a location and without an
-     * exception class name.
+     * A query PostgreSQL's own grammar rejects fails with PostgreSQL's own
+     * message. The compiler names the failing query and its header line, so the
+     * reason states PostgreSQL's wording alone, without a location and without
+     * an exception class name.
      */
     @Test
     void shouldReportSyntaxFailureWithoutExceptionClassNames() {
         SqlParseException exception = assertThrows(
             SqlParseException.class,
-            () -> parser.parse("""
+            () -> PARSER.parse("""
                 SELECT id, name
                 FROM users
                 WHERE id = $1
@@ -356,34 +367,68 @@ class SqlParserTest {
         );
 
         assertEquals(
-            "Encountered unexpected token: \"AND\"",
+            "syntax error at or near \"AND\"",
             exception.getMessage()
         );
     }
 
-    /** A syntax failure at the end of input has no token image to quote. */
+    /** A syntax failure at the end of input has no token to quote. */
     @Test
     void shouldReportSyntaxFailureAtEndOfInput() {
         SqlParseException exception = assertThrows(
             SqlParseException.class,
-            () -> parser.parse("SELECT id FROM users WHERE id =")
+            () -> PARSER.parse("SELECT id FROM users WHERE id =")
         );
 
-        assertEquals("Encountered unexpected end of input", exception.getMessage());
+        assertEquals("syntax error at end of input", exception.getMessage());
     }
 
-    /** A reason stays one line, so a token image that spans lines is escaped. */
+    /** A reason stays one line, so a quoted token that spans lines is escaped. */
     @Test
     void shouldEscapeLineBreaksOfTheUnexpectedToken() {
         SqlParseException exception = assertThrows(
             SqlParseException.class,
-            () -> parser.parse("SELECT id FROM users WHERE id = 'x' 'a\nb'")
+            () -> PARSER.parse("SELECT id FROM users WHERE id = 'x' 'a\nb'")
         );
 
         assertEquals(
-            "Encountered unexpected token: \"'a\\nb'\"",
+            "syntax error at or near \"'a\\nb'\"",
             exception.getMessage()
         );
+    }
+
+    /**
+     * A placeholder PostgreSQL's message quotes is the {@code $n} the
+     * placeholder pass wrote, which is sqlcj's own text, so the reason quotes
+     * the placeholder as the query spells it.
+     */
+    @Test
+    void shouldQuoteAWrittenPlaceholderAsTheQuerySpellsIt() {
+        SqlParseException exception = assertThrows(
+            SqlParseException.class,
+            () -> PARSER.parse("SELECT id FROM :table.name")
+        );
+
+        assertEquals("syntax error at or near \":table.name\"", exception.getMessage());
+    }
+
+    /**
+     * A query PostgreSQL rejects whose tokens hold an operator written with a
+     * {@code ?}, or a {@code :} the placeholder pass left outside a subscript,
+     * is read on by the parser the analysis reads, because sqlcj states the
+     * diagnostic of an anonymous and of an unsupported named placeholder itself.
+     */
+    @Test
+    void shouldReadOnWhenPostgresRejectsAPlaceholderFormSqlcjStatesItself() {
+        ParsedSql named = PARSER.parse("SELECT id FROM users WHERE id = :\"x\"");
+
+        assertEquals(List.of(":\"x\""), named.parameters().uncompiledPlaceholders());
+
+        ParsedSql anonymous = PARSER.parse(
+            "SELECT id FROM events WHERE a > now() - interval ?"
+        );
+
+        assertTrue(anonymous.parameters().hasAnonymousParameter());
     }
 
     /**
@@ -440,7 +485,7 @@ class SqlParserTest {
 
     /** The reason of one source the parser cannot read. */
     private String parseFailureOf(String sql) {
-        return assertThrows(SqlParseException.class, () -> parser.parse(sql)).getMessage();
+        return assertThrows(SqlParseException.class, () -> PARSER.parse(sql)).getMessage();
     }
 
     /**
@@ -556,7 +601,7 @@ class SqlParserTest {
         }
     )
     void shouldLeaveAnAnonymousPlaceholderAfterAKeywordAsItIs(String sql) {
-        ParsedSql parsedSql = parser.parse(sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
 
         assertEquals(sql, parsedSql.parameters().executableSql());
         assertTrue(parsedSql.parameters().hasAnonymousParameter());
@@ -564,24 +609,23 @@ class SqlParserTest {
 
     /** The compiled SQL of one source, which a later stage executes. */
     private String executableSqlOf(String sql) {
-        return parser.parse(sql).parameters().executableSql();
+        return PARSER.parse(sql).parameters().executableSql();
     }
 
     /**
-     * A lexical failure such as an unterminated string literal reaches the
-     * compiler wrapped in exceptions that repeat their cause's class name, so the
-     * reason states the lexical wording alone.
+     * A lexical failure such as an unterminated string literal is PostgreSQL's
+     * scanner's own, which the placeholder pass reads the source with, so the
+     * reason states PostgreSQL's wording alone.
      */
     @Test
     void shouldReportLexicalFailureWithoutExceptionClassNames() {
         SqlParseException exception = assertThrows(
             SqlParseException.class,
-            () -> parser.parse("SELECT id, name FROM users WHERE name = 'abc;")
+            () -> PARSER.parse("SELECT id, name FROM users WHERE name = 'abc;")
         );
 
         assertEquals(
-            "Lexical error at line 1, column 46."
-                + "  Encountered: <EOF> after: \"\\'abc;\"",
+            "unterminated quoted string at or near \"'abc;\"",
             exception.getMessage()
         );
         assertFalse(exception.getMessage().contains("net.sf.jsqlparser"));
@@ -594,7 +638,7 @@ class SqlParserTest {
      */
     @Test
     void shouldReportPlaceholderOccurrencesInTextualOrder() {
-        ParsedSql parsedSql = parser.parse("""
+        ParsedSql parsedSql = PARSER.parse("""
             WITH recent AS (SELECT id FROM orders WHERE total = :amount::numeric)
             SELECT :label::text AS label, id
             FROM users
@@ -622,7 +666,7 @@ class SqlParserTest {
      */
     @Test
     void shouldReportTheCastThatCastsAPlaceholderDirectly() {
-        ParsedSql parsedSql = parser.parse(
+        ParsedSql parsedSql = PARSER.parse(
             "SELECT id FROM users WHERE id = :a::text::int AND id = (:b)::int AND id = :a"
         );
 
@@ -704,7 +748,7 @@ class SqlParserTest {
 
     /** Where each placeholder occurrence of a source stands. */
     private List<String> enclosings(String sql) {
-        return parser.parse(sql).placeholders().stream()
+        return PARSER.parse(sql).placeholders().stream()
             .map(PlaceholderOccurrence::enclosing)
             .toList();
     }
@@ -730,7 +774,7 @@ class SqlParserTest {
     /** A block comment nests as in PostgreSQL and ends at its last delimiter. */
     @Test
     void shouldPreserveParameterTextInsideNestedBlockComment() {
-        ParsedSql parsedSql = parser.parse(
+        ParsedSql parsedSql = PARSER.parse(
             "SELECT id FROM users /* outer /* $8 inner */ $9 still comment */ WHERE id = $1"
         );
 

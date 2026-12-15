@@ -153,6 +153,62 @@ class PlaceholderPassTest {
     }
 
     /**
+     * An array constructor's own {@code [} holds expressions rather than a
+     * slice, so a placeholder inside one is written, in the constructor written
+     * after {@code ARRAY} and in the rows of a multidimensional constructor
+     * alike.
+     */
+    @Test
+    void shouldWriteAPlaceholderInsideAnArrayConstructor() {
+        PlaceholderPass.PassedSql list = pass(
+            "SELECT id FROM users WHERE id = ANY(ARRAY[:a, :b])"
+        );
+
+        assertEquals("SELECT id FROM users WHERE id = ANY(ARRAY[$1, $2])", list.text());
+        assertEquals(List.of("a", "b"), list.names());
+        assertFalse(list.hasUnwrittenColon());
+
+        PlaceholderPass.PassedSql rows = pass("SELECT id FROM users WHERE scores = ARRAY[[:x]]");
+
+        assertEquals("SELECT id FROM users WHERE scores = ARRAY[[$1]]", rows.text());
+        assertEquals(List.of("x"), rows.names());
+        assertFalse(rows.hasUnwrittenColon());
+
+        PlaceholderPass.PassedSql lowerCase = pass("SELECT id FROM users WHERE tags && array[:tag]");
+
+        assertEquals("SELECT id FROM users WHERE tags && array[$1]", lowerCase.text());
+        assertEquals(List.of("tag"), lowerCase.names());
+    }
+
+    /**
+     * A {@code [} that subscripts a value keeps the slice rule wherever it
+     * stands, inside an array constructor included, which is the only
+     * {@code [} written after a value rather than after {@code ARRAY}, a
+     * constructor's own {@code [}, or a {@code ,} of one.
+     */
+    @Test
+    void shouldLeaveASubscriptColonInsideAnArrayConstructorAsWritten() {
+        PlaceholderPass.PassedSql passed = pass("SELECT ARRAY[a[1:n]] FROM t");
+
+        assertEquals("SELECT ARRAY[a[1:n]] FROM t", passed.text());
+        assertTrue(passed.names().isEmpty());
+        assertFalse(passed.hasUnwrittenColon());
+    }
+
+    /**
+     * A placeholder form this pass does not write is reported inside an array
+     * constructor as it is outside one, because such a {@code :} writes no
+     * slice there.
+     */
+    @Test
+    void shouldReportAColonLeftInsideAnArrayConstructor() {
+        PlaceholderPass.PassedSql passed = pass("SELECT id FROM users WHERE id = ANY(ARRAY[:\"x\"])");
+
+        assertEquals("SELECT id FROM users WHERE id = ANY(ARRAY[:\"x\"])", passed.text());
+        assertTrue(passed.hasUnwrittenColon());
+    }
+
+    /**
      * A space is written before {@code $n} when the character before the
      * {@code :} would continue an identifier, so the keyword before it keeps its
      * own meaning.

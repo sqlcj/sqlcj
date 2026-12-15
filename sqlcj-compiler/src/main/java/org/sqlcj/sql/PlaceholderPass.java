@@ -27,11 +27,14 @@ import java.util.regex.Pattern;
  * from the source text, so a part PostgreSQL reads as a keyword is a part here
  * too.
  *
- * <p>A {@code :} whose innermost open bracket is a {@code [} writes an array
- * slice rather than a placeholder and is left as written, and so is a
+ * <p>A {@code :} whose innermost open bracket is a subscript's {@code [} writes
+ * an array slice rather than a placeholder and is left as written, and so is a
  * {@code :} in any other form, such as one separated from its name or followed
- * by a quoted or numeric one. A {@code $N} the source itself writes is left as
- * written as well.
+ * by a quoted or numeric one. An array constructor's own {@code [}, which is
+ * the one written after {@code ARRAY} and the ones written for the rows of a
+ * multidimensional constructor, holds expressions rather than a slice, so a
+ * {@code :} inside one is read as a {@code :} inside parentheses is. A
+ * {@code $N} the source itself writes is left as written as well.
  *
  * <p>A space is written before {@code $n} when the character before the
  * {@code :} would continue an identifier, so {@code ELSE:x} is written
@@ -56,6 +59,19 @@ final class PlaceholderPass {
      */
     private static final char ANONYMOUS_PARAMETER = '?';
 
+    /** The open bracket recorded for a parenthesized group. */
+    private static final char PARENTHESIS = '(';
+
+    /** The open bracket recorded for a subscript, which may write a slice. */
+    private static final char SUBSCRIPT = '[';
+
+    /**
+     * The open bracket recorded for an array constructor's own {@code [}, which
+     * holds expressions rather than a slice. It is recorded under a character of
+     * its own so that the two kinds of {@code [} are told apart.
+     */
+    private static final char CONSTRUCTOR = '{';
+
     /**
      * Writes the named placeholders of one source as {@code $n}, reading the
      * source with PostgreSQL's own scanner.
@@ -76,6 +92,9 @@ final class PlaceholderPass {
         boolean unwrittenColon = false;
         int copied = 0;
 
+        Token previous = null;
+        boolean afterConstructorBracket = false;
+
         for (int index = 0; index < tokens.size(); index++) {
             ScanToken token = tokens.get(index);
             int start = positions.charOffset(token.start());
@@ -88,7 +107,16 @@ final class PlaceholderPass {
                 anonymousOperator = true;
             }
 
-            trackBracket(source, start, end, brackets);
+            afterConstructorBracket = trackBracket(
+                source,
+                start,
+                end,
+                brackets,
+                previous,
+                afterConstructorBracket
+            );
+
+            previous = token.token();
 
             if (token.token() != Token.ASCII_58) {
                 continue;
@@ -126,6 +154,7 @@ final class PlaceholderPass {
 
             copied = placeholder.end();
             index = placeholder.lastToken();
+            previous = tokens.get(index).token();
         }
 
         text.append(source, copied, source.length());
@@ -141,26 +170,78 @@ final class PlaceholderPass {
 
     /**
      * Records the brackets one token opens or closes, so that the innermost
-     * open bracket of a {@code :} is known. A {@code )} or {@code ]} written
-     * with no bracket open closes nothing.
+     * open bracket of a {@code :} is known, and reports whether the token
+     * opened an array constructor's own {@code [}. A {@code )} or {@code ]}
+     * written with no bracket open closes nothing.
      */
-    private void trackBracket(String source, int start, int end, StringBuilder brackets) {
+    private boolean trackBracket(
+        String source,
+        int start,
+        int end,
+        StringBuilder brackets,
+        Token previous,
+        boolean afterConstructorBracket
+    ) {
         if (end - start != 1) {
-            return;
+            return false;
         }
 
         char character = source.charAt(start);
 
-        if (character == '(' || character == '[') {
-            brackets.append(character);
-        } else if ((character == ')' || character == ']') && !brackets.isEmpty()) {
+        if (character == PARENTHESIS) {
+            brackets.append(PARENTHESIS);
+
+            return false;
+        }
+
+        if (character == SUBSCRIPT) {
+            boolean constructor = opensConstructor(previous, afterConstructorBracket, brackets);
+
+            brackets.append(
+                constructor
+                    ? CONSTRUCTOR
+                    : SUBSCRIPT
+            );
+
+            return constructor;
+        }
+
+        if ((character == ')' || character == ']') && !brackets.isEmpty()) {
             brackets.setLength(brackets.length() - 1);
         }
+
+        return false;
+    }
+
+    /**
+     * Reports whether one {@code [} opens an array constructor rather than a
+     * subscript: the {@code [} written directly after the {@code ARRAY} keyword,
+     * and the {@code [} of each row of a multidimensional constructor, which is
+     * written directly after that constructor's own {@code [} or after a
+     * {@code ,} of it. Every other {@code [} subscripts the value before it.
+     */
+    private boolean opensConstructor(
+        Token previous,
+        boolean afterConstructorBracket,
+        StringBuilder brackets
+    ) {
+        return previous == Token.ARRAY
+            || afterConstructorBracket
+            || (previous == Token.ASCII_44 && isConstructor(brackets));
     }
 
     /** Reports whether the innermost open bracket is a subscript's {@code [}. */
     private boolean isSubscript(StringBuilder brackets) {
-        return !brackets.isEmpty() && brackets.charAt(brackets.length() - 1) == '[';
+        return isInnermost(brackets, SUBSCRIPT);
+    }
+
+    /** Reports whether the innermost open bracket is a constructor's {@code [}. */
+    private boolean isConstructor(StringBuilder brackets) {
+        return isInnermost(brackets, CONSTRUCTOR);
+    }
+
+    private boolean isInnermost(StringBuilder brackets, char bracket) {
+        return !brackets.isEmpty() && brackets.charAt(brackets.length() - 1) == bracket;
     }
 
     /**
