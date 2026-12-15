@@ -5,6 +5,8 @@ import org.sqlcj.pgparser.PgParserException;
 import org.sqlcj.pgparser.StatementLocation;
 import org.sqlcj.pgparser.nodes.ScanToken;
 import org.sqlcj.pgparser.nodes.Token;
+import org.sqlcj.sql.SourcePositions;
+import org.sqlcj.sql.SyntaxReason;
 
 import java.util.ArrayList;
 import java.util.Arrays;
