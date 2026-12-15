@@ -21,6 +21,7 @@ import org.sqlcj.schema.EnumType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.Table;
 import org.sqlcj.schema.View;
+import org.sqlcj.sql.SyntaxReason;
 
 import java.util.ArrayList;
 import java.util.List;

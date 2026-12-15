@@ -1,11 +1,11 @@
-package org.sqlcj.schema.parser;
+package org.sqlcj.sql;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 /**
- * The positions of one schema source.
+ * The positions of one schema source or query source.
  *
  * <p>PostgreSQL counts every location of a parse tree and every boundary of a
  * scanned token as a byte offset into the SQL as UTF-8, and its cursor
@@ -15,7 +15,7 @@ import java.util.List;
  * a column, counting {@code \n}, {@code \r\n}, and {@code \r} as one line
  * break.
  */
-final class SourcePositions {
+public final class SourcePositions {
 
     /** The character offset each byte of the source as UTF-8 belongs to. */
     private final int[] charOfByte;
@@ -23,7 +23,7 @@ final class SourcePositions {
     /** The character offset each line of the source begins at. */
     private final int[] lineStarts;
 
-    SourcePositions(String source) {
+    public SourcePositions(String source) {
         this.charOfByte = charOfByte(source);
         this.lineStarts = lineStarts(source);
     }
@@ -32,7 +32,7 @@ final class SourcePositions {
      * The character offset of one byte offset into the source as UTF-8. A byte
      * offset at or beyond the end of the source is the end of the source.
      */
-    int charOffset(int byteOffset) {
+    public int charOffset(int byteOffset) {
         if (byteOffset < 0) {
             return 0;
         }
@@ -41,7 +41,7 @@ final class SourcePositions {
     }
 
     /** The one-based line of one character offset. */
-    int line(int charOffset) {
+    public int line(int charOffset) {
         return lineIndexOf(charOffset) + 1;
     }
 
@@ -49,7 +49,7 @@ final class SourcePositions {
      * The one-based column of one character offset, which is the position of
      * the character within its line, as the line map counts it.
      */
-    int column(int charOffset) {
+    public int column(int charOffset) {
         return charOffset - lineStarts[lineIndexOf(charOffset)] + 1;
     }
 
@@ -59,7 +59,7 @@ final class SourcePositions {
      * the text, which is where PostgreSQL reports a failure at the end of
      * input.
      */
-    static int charOffsetOfCodePoint(String text, int cursorPosition) {
+    public static int charOffsetOfCodePoint(String text, int cursorPosition) {
         int codePoints = Math.min(
             Math.max(cursorPosition - 1, 0),
             text.codePointCount(0, text.length())

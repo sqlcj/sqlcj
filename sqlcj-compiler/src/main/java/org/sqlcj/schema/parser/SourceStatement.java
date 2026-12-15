@@ -1,5 +1,7 @@
 package org.sqlcj.schema.parser;
 
+import org.sqlcj.sql.SourcePositions;
+
 import java.util.List;
 
 /**

@@ -7,6 +7,7 @@ import net.sf.jsqlparser.parser.CCJSqlParserConstants;
 import net.sf.jsqlparser.parser.Node;
 import net.sf.jsqlparser.parser.Token;
 import net.sf.jsqlparser.statement.create.table.ColDataType;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -25,7 +26,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class SqlParameterCompilerTest {
 
+    /**
+     * One SQL parser reads every source of this test and is closed when the
+     * test class is done, as one compilation run shares one parser.
+     */
+    private static final SqlParser PARSER = new SqlParser();
+
     private final SqlParameterCompiler compiler = new SqlParameterCompiler();
+
+    @AfterAll
+    static void closeParser() {
+        PARSER.close();
+    }
 
     @Test
     void shouldReplaceReportedParameterSpans() {
@@ -581,7 +593,7 @@ class SqlParameterCompilerTest {
      * of no call.
      */
     private List<String> calls(String sql) {
-        return new SqlParser().parse(sql).placeholders().stream()
+        return PARSER.parse(sql).placeholders().stream()
             .map(
                 occurrence -> occurrence.call() == null
                     ? "none"
@@ -592,14 +604,14 @@ class SqlParameterCompilerTest {
 
     /** Whether the query tests each of its placeholder occurrences for null. */
     private List<Boolean> nullTests(String sql) {
-        return new SqlParser().parse(sql).placeholders().stream()
+        return PARSER.parse(sql).placeholders().stream()
             .map(PlaceholderOccurrence::nullTested)
             .toList();
     }
 
     /** The compiled parameters of one source, as the real parser reports it. */
     private SqlParameters parameters(String sql) {
-        return new SqlParser().parse(sql).parameters();
+        return PARSER.parse(sql).parameters();
     }
 
     private SqlParameters compile(String sql, Token... tokens) {

@@ -48,8 +48,8 @@ public final class SqlcjCompiler {
 
     private final SchemaParser schemaParser;
 
-    /** Parses and analyzes one query of one group against that group's schema. */
-    private final BiFunction<Query, Schema, QueryModel> queryAnalysis;
+    /** Parses and analyzes the queries of one run through that run's parser. */
+    private final QueryAnalysis queryAnalysis;
 
     /** The generator of one configured package, by that package's name. */
     private final Function<String, CodeGenerator> codeGenerators;
@@ -57,14 +57,14 @@ public final class SqlcjCompiler {
     public SqlcjCompiler() {
         this(
             new DdlSchemaParser(),
-            defaultQueryAnalysis(),
+            SqlcjCompiler::defaultQueryAnalysis,
             JavaCodeGenerator::new
         );
     }
 
     SqlcjCompiler(
         SchemaParser schemaParser,
-        BiFunction<Query, Schema, QueryModel> queryAnalysis,
+        QueryAnalysis queryAnalysis,
         Function<String, CodeGenerator> codeGenerators
     ) {
         this.schemaParser = schemaParser;
@@ -73,9 +73,8 @@ public final class SqlcjCompiler {
     }
 
     /** Parses one query's SQL source and analyzes it against its schema. */
-    private static BiFunction<Query, Schema, QueryModel> defaultQueryAnalysis() {
-        SqlParser sqlParser = new SqlParser();
-        QueryAnalyzer queryAnalyzer = new QueryAnalyzer();
+    private static BiFunction<Query, Schema, QueryModel> defaultQueryAnalysis(SqlParser sqlParser) {
+        QueryAnalyzer queryAnalyzer = new QueryAnalyzer(sqlParser);
 
         return (query, schema) -> {
             ParsedSql parsedSql = sqlParser.parse(query.sql());
@@ -99,6 +98,10 @@ public final class SqlcjCompiler {
      * configuration file generated is never regenerated, and a file at a
      * generated path is overwritten only when it carries the generated-code
      * notice, whether or not the previous manifest lists it.
+     *
+     * <p>One SQL parser reads every query and every view query of the run and
+     * is closed when the run ends or fails, so no parser of PostgreSQL's
+     * grammar, and no thread of it, outlives a run.
      */
     public void compile(Config config, Path configFile) {
         List<Source> sources = sourceLoader.load(config);
@@ -107,7 +110,17 @@ public final class SqlcjCompiler {
 
         CodeGenerator codeGenerator = codeGenerators.apply(packageName);
 
-        List<GeneratedFile> files = generate(sources, codeGenerator, packageName, configFile);
+        List<GeneratedFile> files;
+
+        try (SqlParser sqlParser = new SqlParser()) {
+            files = generate(
+                sources,
+                codeGenerator,
+                packageName,
+                configFile,
+                queryAnalysis.of(sqlParser)
+            );
+        }
 
         Path outputDirectory = Path.of(config.java().out());
 
@@ -197,7 +210,8 @@ public final class SqlcjCompiler {
         List<Source> sources,
         CodeGenerator codeGenerator,
         String packageName,
-        Path configFile
+        Path configFile,
+        BiFunction<Query, Schema, QueryModel> analysis
     ) {
         List<String> diagnostics = new ArrayList<>();
         List<QueryGroupModel> groups = new ArrayList<>(sources.size());
@@ -217,7 +231,7 @@ public final class SqlcjCompiler {
                 throw new CompilationException(diagnostics);
             }
 
-            groups.add(analyze(source, schema, diagnostics, configFile));
+            groups.add(analyze(source, schema, diagnostics, configFile, analysis));
         }
 
         if (!diagnostics.isEmpty()) {
@@ -333,7 +347,8 @@ public final class SqlcjCompiler {
         Source source,
         Schema schema,
         List<String> diagnostics,
-        Path configFile
+        Path configFile,
+        BiFunction<Query, Schema, QueryModel> analysis
     ) {
         List<QueryModel> queries = new ArrayList<>(source.queries().size());
         List<Query> analyzed = new ArrayList<>(source.queries().size());
@@ -354,7 +369,7 @@ public final class SqlcjCompiler {
 
         for (Query query : source.queries()) {
             try {
-                queries.add(queryAnalysis.apply(query, schema));
+                queries.add(analysis.apply(query, schema));
                 analyzed.add(query);
             } catch (RuntimeException e) {
                 rejections.add(new Rejection(query.line(), analysisRejection(source, query, e)));
@@ -657,6 +672,21 @@ public final class SqlcjCompiler {
         } catch (IOException e) {
             throw new CompilationException(e.getMessage(), e);
         }
+    }
+
+    /**
+     * How one compilation run parses and analyzes its queries, which the run's
+     * own SQL parser reads, so that one parser serves every query and every
+     * view query of the run.
+     */
+    @FunctionalInterface
+    interface QueryAnalysis {
+
+        /**
+         * The analysis of one run's queries, each against its group's schema,
+         * read through {@code sqlParser}.
+         */
+        BiFunction<Query, Schema, QueryModel> of(SqlParser sqlParser);
     }
 
     private record GeneratedRepository(String groupName, Path path) {

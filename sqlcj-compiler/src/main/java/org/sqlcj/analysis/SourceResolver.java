@@ -23,7 +23,6 @@ import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.View;
 import org.sqlcj.schema.parser.SchemaNamespace;
 import org.sqlcj.sql.ParsedSql;
-import org.sqlcj.sql.SqlParser;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -219,12 +218,6 @@ final class SourceResolver {
     /** The analysis whose query these sources are resolved for. */
     private final QueryAnalyzer analyzer;
 
-    /**
-     * Parses the defining query of a recorded view, so that a view's query and
-     * a user's query are read by one SQL parser.
-     */
-    private final SqlParser sqlParser = new SqlParser();
-
     SourceResolver(QueryAnalyzer analyzer) {
         this.analyzer = analyzer;
     }
@@ -397,7 +390,7 @@ final class SourceResolver {
             throw new UnsupportedOperationException(RECURSIVE_VIEW_REASON);
         }
 
-        ParsedSql parsedSql = sqlParser.parse(view.query());
+        ParsedSql parsedSql = analyzer.sqlParser.parse(view.query());
 
         if (!parsedSql.placeholders().isEmpty()) {
             throw new UnsupportedOperationException(VIEW_PLACEHOLDER_REASON);

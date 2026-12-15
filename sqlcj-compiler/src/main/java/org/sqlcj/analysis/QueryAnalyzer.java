@@ -31,6 +31,7 @@ import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.ColumnTypeMapping;
 import org.sqlcj.schema.parser.SchemaNamespace;
 import org.sqlcj.sql.ParsedSql;
+import org.sqlcj.sql.SqlParser;
 import org.sqlcj.sql.WildcardOccurrence;
 
 import java.util.ArrayList;
@@ -174,6 +175,12 @@ public final class QueryAnalyzer {
     /** Resolves the sources of a query and the columns read through them. */
     final SourceResolver sources = new SourceResolver(this);
 
+    /**
+     * Reads the defining query of a recorded view, so that a view's query and a
+     * user's query are read by the one SQL parser of the compilation run.
+     */
+    final SqlParser sqlParser;
+
     /** Resolves the placeholders of a query and the parameters they bind. */
     final PlaceholderResolver placeholderResolver = new PlaceholderResolver(this);
 
@@ -185,6 +192,10 @@ public final class QueryAnalyzer {
 
     /** Resolves the writes of a query and the result columns they return. */
     final WriteResolver writeResolver = new WriteResolver(this);
+
+    public QueryAnalyzer(SqlParser sqlParser) {
+        this.sqlParser = sqlParser;
+    }
 
     public QueryModel analyze(Query query, ParsedSql parsedSql, Schema schema) {
         placeholderResolver.requireSupportedPlaceholders(parsedSql);
