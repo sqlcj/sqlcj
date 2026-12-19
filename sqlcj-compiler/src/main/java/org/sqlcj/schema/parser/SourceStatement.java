@@ -1,5 +1,6 @@
 package org.sqlcj.schema.parser;
 
+import org.sqlcj.sql.ScannedStatement;
 import org.sqlcj.sql.SourcePositions;
 
 import java.util.List;
@@ -18,7 +19,7 @@ import java.util.List;
  * and column are those of its first such token rather than of its text,
  * because the text begins at the whitespace and comments before the statement.
  */
-final class SourceStatement {
+final class SourceStatement implements ScannedStatement {
 
     /** The statement's own SQL text, as the file writes it. */
     private final String sql;
@@ -78,7 +79,8 @@ final class SourceStatement {
         return sql;
     }
 
-    List<String> tokens() {
+    @Override
+    public List<String> tokens() {
         return tokens;
     }
 
@@ -96,7 +98,8 @@ final class SourceStatement {
      * location the statement writes no token for, such as the {@code -1} of a
      * node PostgreSQL synthesized.
      */
-    int tokenIndexAt(int byteOffset) {
+    @Override
+    public int tokenIndexAt(int byteOffset) {
         for (int index = 0; index < byteStarts.length; index++) {
             if (byteOffset >= byteStarts[index] && byteOffset < byteEnds[index]) {
                 return index;
@@ -111,7 +114,8 @@ final class SourceStatement {
      * to the last token of {@code toToken}, with its whitespace runs written as
      * one space, so a span that crosses lines reads as one line.
      */
-    String text(int fromToken, int toToken) {
+    @Override
+    public String text(int fromToken, int toToken) {
         if (fromToken < 0 || toToken < fromToken || toToken >= charStarts.length) {
             return "";
         }

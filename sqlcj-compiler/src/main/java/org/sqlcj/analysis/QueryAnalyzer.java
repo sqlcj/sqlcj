@@ -1,41 +1,33 @@
 package org.sqlcj.analysis;
 
-import net.sf.jsqlparser.expression.Expression;
-import net.sf.jsqlparser.expression.Function;
-import net.sf.jsqlparser.schema.MultiPartName;
-import net.sf.jsqlparser.schema.Table;
-import net.sf.jsqlparser.statement.ParenthesedStatement;
-import net.sf.jsqlparser.statement.Statement;
-import net.sf.jsqlparser.statement.delete.Delete;
-import net.sf.jsqlparser.statement.delete.ParenthesedDelete;
-import net.sf.jsqlparser.statement.insert.Insert;
-import net.sf.jsqlparser.statement.insert.ParenthesedInsert;
-import net.sf.jsqlparser.statement.select.FromItem;
-import net.sf.jsqlparser.statement.select.Join;
-import net.sf.jsqlparser.statement.select.OrderByElement;
-import net.sf.jsqlparser.statement.select.ParenthesedFromItem;
-import net.sf.jsqlparser.statement.select.ParenthesedSelect;
-import net.sf.jsqlparser.statement.select.PlainSelect;
-import net.sf.jsqlparser.statement.select.Select;
-import net.sf.jsqlparser.statement.select.SelectItem;
-import net.sf.jsqlparser.statement.select.SetOperation;
-import net.sf.jsqlparser.statement.select.SetOperationList;
-import net.sf.jsqlparser.statement.select.UnionOp;
-import net.sf.jsqlparser.statement.select.WithItem;
-import net.sf.jsqlparser.statement.update.ParenthesedUpdate;
-import net.sf.jsqlparser.statement.update.Update;
 import org.sqlcj.parser.Query;
 import org.sqlcj.parser.QueryType;
+import org.sqlcj.pgparser.nodes.CommonTableExpr;
+import org.sqlcj.pgparser.nodes.DeleteStmt;
+import org.sqlcj.pgparser.nodes.FuncCall;
+import org.sqlcj.pgparser.nodes.InsertStmt;
+import org.sqlcj.pgparser.nodes.Node;
+import org.sqlcj.pgparser.nodes.RangeVar;
+import org.sqlcj.pgparser.nodes.ResTarget;
+import org.sqlcj.pgparser.nodes.SelectStmt;
+import org.sqlcj.pgparser.nodes.SetOperation;
+import org.sqlcj.pgparser.nodes.StringValue;
+import org.sqlcj.pgparser.nodes.UpdateStmt;
+import org.sqlcj.pgparser.nodes.WithClause;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.ColumnTypeMapping;
-import org.sqlcj.schema.parser.SchemaNamespace;
+import org.sqlcj.sql.NodeWalk;
 import org.sqlcj.sql.ParsedSql;
+import org.sqlcj.sql.ScannedQuery;
 import org.sqlcj.sql.SqlParser;
+import org.sqlcj.sql.SqlTokens;
+import org.sqlcj.sql.StoredName;
 import org.sqlcj.sql.WildcardOccurrence;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -202,21 +194,23 @@ public final class QueryAnalyzer {
         placeholderResolver.requireNoParameterGroupInBatch(query, parsedSql);
         placeholderResolver.requireUsableParameterRecord(query, parsedSql);
 
-        Statement statement = parsedSql.statement();
+        requireNoTableCommand(parsedSql);
 
-        if (statement instanceof Select select) {
+        Node statement = parsedSql.statement();
+
+        if (statement instanceof SelectStmt select) {
             return analyzeSelectStatement(query, parsedSql, select, schema);
         }
 
-        if (statement instanceof Insert insert) {
+        if (statement instanceof InsertStmt insert) {
             return writeResolver.analyzeInsert(query, parsedSql, insert, schema);
         }
 
-        if (statement instanceof Update update) {
+        if (statement instanceof UpdateStmt update) {
             return writeResolver.analyzeUpdate(query, parsedSql, update, schema);
         }
 
-        if (statement instanceof Delete delete) {
+        if (statement instanceof DeleteStmt delete) {
             return writeResolver.analyzeDelete(query, parsedSql, delete, schema);
         }
 
@@ -224,10 +218,76 @@ public final class QueryAnalyzer {
     }
 
     /**
-     * Analyzes a {@code SELECT} statement, which is classified by the query it
-     * writes inside its parentheses, at any depth, so a parenthesized query is
-     * the query it encloses: a plain {@code SELECT} or a set operation of
-     * {@code SELECT}s. The analyzed read is the top-level statement, so the
+     * Rejects a query that writes the {@code TABLE t} command anywhere, which
+     * PostgreSQL states identically to the {@code SELECT * FROM t} it is short
+     * for: at the start of the query, inside parentheses, and as a {@code WITH}
+     * item's body, a subquery, an arm of a set operation, or the row source of
+     * an {@code INSERT}.
+     *
+     * <p>The command writes no wildcard token, so the executed statement would
+     * keep {@code TABLE t} and read the columns a later migration adds in place
+     * of the ones analyzed, which the wildcard rule exists to prevent, and
+     * listing them would mean rewriting the statement rather than one item of
+     * it.
+     *
+     * <p>It is found from the written tokens: {@code TABLE} is a keyword
+     * PostgreSQL reserves, so a read or a write writes it either to open this
+     * command or as one result alias, which is the one position the grammar
+     * takes a reserved keyword as a label in. Every other keyword token is
+     * therefore the command, wherever it stands.
+     *
+     * <p>A view's defining query is read by the same rule, so a query that
+     * reads a view defined as the command is rejected naming that view.
+     */
+    void requireNoTableCommand(ParsedSql parsedSql) {
+        List<Integer> keywords = parsedSql.scanned().tableKeywordTokens();
+
+        if (keywords.isEmpty() || parsedSql.statement() == null) {
+            return;
+        }
+
+        Set<Integer> aliases = resultAliasTokens(parsedSql);
+
+        for (int keyword : keywords) {
+            if (!aliases.contains(keyword)) {
+                throw new UnsupportedOperationException(UNSUPPORTED_STATEMENT_REJECTION);
+            }
+        }
+    }
+
+    /**
+     * The tokens at which the selected and returned items of one statement write
+     * their own result alias, which is the last token of each item that names
+     * one, as {@link ItemAlias} reads it.
+     */
+    private Set<Integer> resultAliasTokens(ParsedSql parsedSql) {
+        ScannedQuery scanned = parsedSql.scanned();
+        Set<Integer> aliases = new HashSet<>();
+
+        NodeWalk.walk(parsedSql.statement(), node -> {
+            if (
+                !(node instanceof ResTarget item)
+                    || item.name() == null
+                    || item.name().isEmpty()
+            ) {
+                return;
+            }
+
+            int[] span = scanned.span(item);
+
+            if (span != null) {
+                aliases.add(span[1]);
+            }
+        });
+
+        return aliases;
+    }
+
+    /**
+     * Analyzes a {@code SELECT} statement, which PostgreSQL states as the query
+     * it writes whether or not parentheses enclose it: a plain {@code SELECT} or
+     * a set operation of {@code SELECT}s. The analyzed read is the top-level
+     * statement, so the
      * annotation and the query model are decided here, while the sources, the
      * result columns, the row table, and the clause placeholders follow the
      * rules every analyzed query shares.
@@ -238,30 +298,32 @@ public final class QueryAnalyzer {
     private QueryModel analyzeSelectStatement(
         Query query,
         ParsedSql parsedSql,
-        Select select,
+        SelectStmt select,
         Schema schema
     ) {
-        List<Select> selects = parenthesisLevels(select);
-
-        if (selects.get(selects.size() - 1) instanceof SetOperationList setOperation) {
-            return analyzeSetOperationStatement(query, parsedSql, selects, setOperation, schema);
+        if (select.op() != SetOperation.SETOP_NONE) {
+            return analyzeSetOperationStatement(query, parsedSql, select, schema);
         }
 
-        PlainSelect plainSelect = requirePlainSelect(selects);
+        requirePlainSelect(select);
 
-        requireNonVoidProjection(plainSelect);
+        requireNonVoidProjection(select, parsedSql.scanned());
 
         requireResultQueryType(query);
 
-        Analysis analysis = new Analysis(parsedSql, schema, placeholderResolver.toPlaceholders(parsedSql, schema));
+        Analysis analysis = new Analysis(
+            parsedSql,
+            schema,
+            placeholderResolver.toPlaceholders(parsedSql, schema)
+        );
 
         return toReadQueryModel(
             query,
             analysis,
             analyzePlainSelect(
-                plainSelect,
+                select,
                 analysis,
-                analyzeCommonTableExpressions(selects, analysis, List.of()),
+                analyzeCommonTableExpressions(select.withClause(), analysis, List.of()),
                 true,
                 0,
                 null
@@ -285,36 +347,54 @@ public final class QueryAnalyzer {
      * {@code WITH} body, and a subquery keep theirs too, because this rule
      * reads the top-level statement's own projection alone.
      */
-    private void requireNonVoidProjection(PlainSelect plainSelect) {
-        for (SelectItem<?> selectItem : plainSelect.getSelectItems()) {
+    private void requireNonVoidProjection(SelectStmt plainSelect, ScannedQuery scanned) {
+        for (Node item : plainSelect.targetList()) {
+            ResTarget selectItem = (ResTarget) item;
+
             if (
-                !(selectItem.getExpression() instanceof Function function)
-                    || !VOID_FUNCTIONS.contains(builtinFunction(function))
+                !(selectItem.val() instanceof FuncCall function)
+                    || !VOID_FUNCTIONS.contains(writtenFunction(function, scanned))
             ) {
                 continue;
             }
 
-            String call = written(function);
+            String call = scanned.writtenGroup(function);
 
             throw new UnsupportedOperationException(
-                VOID_CALL_REJECTION.formatted(call, call, projectionResolver.hintAlias(selectItem.getAlias()))
+                VOID_CALL_REJECTION.formatted(
+                    call,
+                    call,
+                    projectionResolver.hintAlias(ItemAlias.of(scanned, selectItem))
+                )
             );
         }
     }
 
     /**
-     * The built-in function one call names, in lower case, for a rule here to
-     * recognize by name: an unquoted, unqualified name compared ignoring case.
-     * A qualified call reports the empty string, and a quoted call reports its
-     * name with the SQL identifier delimiters the parser keeps, so neither
-     * names a built-in of any such rule.
+     * The built-in function one call names, in lower case, read from the query's
+     * own tokens, for a rule here to recognize by name: an unquoted, unqualified
+     * name compared ignoring case. A qualified call reports the empty text, so
+     * it names a built-in of no such rule.
      */
-    String builtinFunction(Function function) {
-        List<String> name = function.getMultipartName();
+    private String writtenFunction(FuncCall function, ScannedQuery scanned) {
+        List<String> written = WrittenNames.parts(scanned, function.location());
 
-        return name == null || name.size() != 1
-            ? ""
-            : name.get(0).toLowerCase(Locale.ROOT);
+        return written.size() == 1
+            ? written.get(0).toLowerCase(Locale.ROOT)
+            : "";
+    }
+
+    /**
+     * The function one call resolves to, in lower case, which is the name
+     * PostgreSQL stores it under. A qualified call reports the empty text, so it
+     * names a built-in of no rule that reads this.
+     */
+    String builtinFunction(FuncCall function) {
+        List<Node> name = function.funcname();
+
+        return name.size() == 1 && name.get(0) instanceof StringValue called
+            ? called.sval().toLowerCase(Locale.ROOT)
+            : "";
     }
 
     /**
@@ -326,18 +406,21 @@ public final class QueryAnalyzer {
     private QueryModel analyzeSetOperationStatement(
         Query query,
         ParsedSql parsedSql,
-        List<Select> selects,
-        SetOperationList setOperation,
+        SelectStmt setOperation,
         Schema schema
     ) {
         requireResultQueryType(query);
 
-        Analysis analysis = new Analysis(parsedSql, schema, placeholderResolver.toPlaceholders(parsedSql, schema));
+        Analysis analysis = new Analysis(
+            parsedSql,
+            schema,
+            placeholderResolver.toPlaceholders(parsedSql, schema)
+        );
 
         AnalyzedSelect analyzed = setOperationResolver.analyzeSetOperation(
             setOperation,
             analysis,
-            analyzeCommonTableExpressions(selects, analysis, List.of()),
+            analyzeCommonTableExpressions(setOperation.withClause(), analysis, List.of()),
             true,
             0,
             null
@@ -370,12 +453,11 @@ public final class QueryAnalyzer {
     }
 
     /**
-     * Analyzes one nested {@code SELECT} by the rules of a top-level read: it
-     * is classified inside its own parentheses, its own {@code WITH} list is
-     * analyzed beside the common table expressions of the queries around it,
-     * and its sources, result columns, and clause placeholders are resolved as
-     * a top-level read's are. Its annotation, its row table, and the query
-     * model stay the top-level statement's own facts.
+     * Analyzes one nested {@code SELECT} by the rules of a top-level read: its
+     * own {@code WITH} list is analyzed beside the common table expressions of
+     * the queries around it, and its sources, result columns, and clause
+     * placeholders are resolved as a top-level read's are. Its annotation, its
+     * row table, and the query model stay the top-level statement's own facts.
      *
      * <p>A set operation is analyzed as a top-level one is, so the columns a
      * {@code WITH} body or a subquery source exposes are the columns the set
@@ -392,31 +474,35 @@ public final class QueryAnalyzer {
      * way, so its bodies see no enclosing level.
      */
     AnalyzedSelect analyzeNestedSelect(
-        Select select,
+        SelectStmt select,
         Analysis analysis,
         List<Source> commonTableExpressions,
         int listedColumns,
         Scope enclosing
     ) {
-        List<Select> selects = parenthesisLevels(select);
+        List<Source> scope = analyzeCommonTableExpressions(
+            select.withClause(),
+            analysis,
+            commonTableExpressions
+        );
 
-        if (selects.get(selects.size() - 1) instanceof SetOperationList setOperation) {
+        if (select.op() != SetOperation.SETOP_NONE) {
             return setOperationResolver.analyzeSetOperation(
-                setOperation,
+                select,
                 analysis,
-                analyzeCommonTableExpressions(selects, analysis, commonTableExpressions),
+                scope,
                 true,
                 listedColumns,
                 enclosing
             );
         }
 
-        PlainSelect plainSelect = requirePlainSelect(selects);
+        requirePlainSelect(select);
 
         return analyzePlainSelect(
-            plainSelect,
+            select,
             analysis,
-            analyzeCommonTableExpressions(selects, analysis, commonTableExpressions),
+            scope,
             true,
             listedColumns,
             enclosing
@@ -424,41 +510,20 @@ public final class QueryAnalyzer {
     }
 
     /**
-     * The {@code SELECT} of each parenthesis level of one query, outermost
-     * first, because a parenthesized query is the query it encloses, at any
-     * depth, and each level may declare a {@code WITH} list of its own.
-     */
-    List<Select> parenthesisLevels(Select select) {
-        List<Select> selects = new ArrayList<>();
-        Select enclosed = select;
-
-        selects.add(enclosed);
-
-        while (enclosed instanceof ParenthesedSelect parenthesed) {
-            enclosed = parenthesed.getSelect();
-
-            selects.add(enclosed);
-        }
-
-        return selects;
-    }
-
-    /**
-     * Requires the query a {@code SELECT} encloses to be a single plain
+     * Requires the query one {@code SELECT} states to be a single plain
      * {@code SELECT}, which every caller classifies a set operation of its own
-     * before. A query form that is neither, such as a {@code VALUES} or
-     * {@code TABLE} statement, states no supported query at all, so it is
-     * rejected before the annotation is checked and before any {@code WITH}
-     * body is analyzed.
+     * before. A query form that is neither, such as a {@code VALUES} statement,
+     * states no supported query at all, so it is rejected before the annotation
+     * is checked and before any {@code WITH} body is analyzed.
+     *
+     * <p>PostgreSQL states a {@code VALUES} statement as a query whose rows are
+     * its own value lists and which selects nothing, so it is recognized by
+     * those lists.
      */
-    PlainSelect requirePlainSelect(List<Select> selects) {
-        Select enclosed = selects.get(selects.size() - 1);
-
-        if (enclosed instanceof PlainSelect plainSelect) {
-            return plainSelect;
+    void requirePlainSelect(SelectStmt select) {
+        if (!select.valuesLists().isEmpty()) {
+            throw new UnsupportedOperationException(UNSUPPORTED_STATEMENT_REJECTION);
         }
-
-        throw new UnsupportedOperationException(UNSUPPORTED_STATEMENT_REJECTION);
     }
 
     /**
@@ -482,7 +547,7 @@ public final class QueryAnalyzer {
      * and which is {@code null} for every other read.
      */
     AnalyzedSelect analyzePlainSelect(
-        PlainSelect plainSelect,
+        SelectStmt plainSelect,
         Analysis analysis,
         List<Source> commonTableExpressions,
         boolean namesResultColumns,
@@ -496,7 +561,12 @@ public final class QueryAnalyzer {
             enclosing
         );
 
-        Scope scope = new Scope(sources, commonTableExpressions, enclosing);
+        Scope scope = new Scope(
+            analysis.parsedSql().scanned(),
+            sources,
+            commonTableExpressions,
+            enclosing
+        );
 
         ResolvedProjection projection = projectionResolver.resolveProjection(
             plainSelect,
@@ -513,9 +583,13 @@ public final class QueryAnalyzer {
         }
 
         return new AnalyzedSelect(
-            declaredSourceName(plainSelect.getFromItem(), sources.get(0)),
+            declaredSourceName(plainSelect, sources.get(0), analysis.parsedSql().scanned()),
             projection,
-            projectionResolver.resolveSelectRowTable(plainSelect, sources)
+            projectionResolver.resolveSelectRowTable(
+                plainSelect,
+                sources,
+                analysis.parsedSql().scanned()
+            )
         );
     }
 
@@ -525,7 +599,7 @@ public final class QueryAnalyzer {
      * around the predicate.
      */
     void analyzePredicateSubquery(
-        ParenthesedSelect subquery,
+        SelectStmt subquery,
         Scope enclosing,
         Analysis analysis
     ) {
@@ -552,47 +626,37 @@ public final class QueryAnalyzer {
      * result are resolved here, because no analyzed column reads that result.
      */
     private void analyzePredicateQuery(
-        Select select,
+        SelectStmt select,
         List<Source> commonTableExpressionsInScope,
         Scope enclosing,
         Analysis analysis
     ) {
-        List<Select> selects = parenthesisLevels(select);
-
-        if (selects.get(selects.size() - 1) instanceof SetOperationList setOperation) {
-            setOperationResolver.requireSupportedSetOperators(setOperation);
-
-            List<Source> listCommonTableExpressions = analyzeCommonTableExpressions(
-                selects,
-                analysis,
-                commonTableExpressionsInScope
-            );
-
-            for (Select branch : setOperation.getSelects()) {
-                analyzePredicateQuery(branch, listCommonTableExpressions, enclosing, analysis);
-            }
-
-            placeholderResolver.resolvePaginationParameters(setOperation, analysis.placeholders());
-
-            return;
-        }
-
-        PlainSelect plainSelect = requirePlainSelect(selects);
-
         List<Source> commonTableExpressions = analyzeCommonTableExpressions(
-            selects,
+            select.withClause(),
             analysis,
             commonTableExpressionsInScope
         );
 
+        if (select.op() != SetOperation.SETOP_NONE) {
+            analyzePredicateQuery(select.larg(), commonTableExpressions, enclosing, analysis);
+            analyzePredicateQuery(select.rarg(), commonTableExpressions, enclosing, analysis);
+
+            placeholderResolver.resolvePaginationParameters(select, analysis.placeholders());
+
+            return;
+        }
+
+        requirePlainSelect(select);
+
         Scope scope = new Scope(
-            sources.resolvePlainSelectSources(plainSelect, analysis, commonTableExpressions, enclosing),
+            analysis.parsedSql().scanned(),
+            sources.resolvePlainSelectSources(select, analysis, commonTableExpressions, enclosing),
             commonTableExpressions,
             enclosing
         );
 
-        resolvePredicateSubqueryColumns(plainSelect, scope);
-        placeholderResolver.resolveBindingParameters(plainSelect, scope, analysis);
+        resolvePredicateSubqueryColumns(select, scope);
+        placeholderResolver.resolveBindingParameters(select, scope, analysis);
     }
 
     /**
@@ -600,9 +664,10 @@ public final class QueryAnalyzer {
      * list, which reach the database as written like every other item there but
      * name a column of the sources in scope.
      */
-    private void resolvePredicateSubqueryColumns(PlainSelect plainSelect, Scope scope) {
-        for (SelectItem<?> selectItem : plainSelect.getSelectItems()) {
-            net.sf.jsqlparser.schema.Column selectedColumn = sources.directColumn(selectItem.getExpression());
+    private void resolvePredicateSubqueryColumns(SelectStmt plainSelect, Scope scope) {
+        for (Node item : plainSelect.targetList()) {
+            org.sqlcj.pgparser.nodes.ColumnRef selectedColumn = sources
+                .directColumn(((ResTarget) item).val());
 
             if (selectedColumn != null) {
                 sources.resolveColumn(selectedColumn, scope);
@@ -615,28 +680,31 @@ public final class QueryAnalyzer {
      * carries as the query's table: the table's own name as the query spells
      * it, and the exposed name of a derived source, which names no table.
      *
-     * <p>A parenthesized group that opens the {@code FROM} list is read as the
-     * same joins unparenthesized, so the first source is the one that group
-     * encloses, at any depth of leading groups.
+     * <p>A join opens the {@code FROM} list with the source on its own left, at
+     * any depth, so the first source is the one that left side finally states.
      */
-    private String declaredSourceName(FromItem fromItem, Source source) {
+    private String declaredSourceName(
+        SelectStmt plainSelect,
+        Source source,
+        ScannedQuery scanned
+    ) {
         if (source.derived()) {
             return source.name();
         }
 
-        FromItem leading = fromItem;
+        Node leading = plainSelect.fromClause().get(0);
 
-        while (leading instanceof ParenthesedFromItem group && group.getAlias() == null) {
-            leading = group.getFromItem();
+        while (leading instanceof org.sqlcj.pgparser.nodes.JoinExpr group) {
+            leading = group.larg();
         }
 
-        return ((Table) leading).getUnquotedName();
+        return WrittenNames.relation(scanned, (RangeVar) leading);
     }
 
     /**
-     * Analyzes the {@code WITH} items each parenthesis level of one query
-     * declares, in the order the query writes them, and reports the derived
-     * sources they declare after the ones the queries around it declared.
+     * Analyzes the {@code WITH} items one query declares, in the order the query
+     * writes them, and reports the derived sources they declare after the ones
+     * the queries around it declared.
      *
      * <p>Every body is analyzed, whether or not a source reads it, so its
      * placeholders are typed by its own clause rules. A body sees the common
@@ -645,43 +713,31 @@ public final class QueryAnalyzer {
      * own body.
      */
     List<Source> analyzeCommonTableExpressions(
-        List<Select> selects,
+        WithClause withClause,
         Analysis analysis,
         List<Source> commonTableExpressions
     ) {
+        if (withClause == null) {
+            return List.copyOf(commonTableExpressions);
+        }
+
         List<Source> scope = new ArrayList<>(commonTableExpressions);
 
-        for (Select select : selects) {
-            List<WithItem<?>> withItems = select.getWithItemsList();
-
-            if (withItems == null) {
-                continue;
-            }
-
-            analyzeWithItems(withItems, analysis, scope);
-        }
+        analyzeWithItems(withClause, analysis, scope);
 
         return List.copyOf(scope);
     }
 
     /**
-     * Analyzes the {@code WITH} items of one statement, which are the only ones
-     * a write declares, and reports the derived sources they declare, which are
+     * Analyzes the {@code WITH} items of one write, which are the only ones a
+     * write declares, and reports the derived sources they declare, which are
      * in scope of the predicates of that write.
      */
     List<Source> analyzeCommonTableExpressions(
-        List<WithItem<?>> withItems,
+        WithClause withClause,
         Analysis analysis
     ) {
-        if (withItems == null) {
-            return List.of();
-        }
-
-        List<Source> scope = new ArrayList<>();
-
-        analyzeWithItems(withItems, analysis, scope);
-
-        return List.copyOf(scope);
+        return analyzeCommonTableExpressions(withClause, analysis, List.of());
     }
 
     /**
@@ -690,8 +746,8 @@ public final class QueryAnalyzer {
      * see.
      *
      * <p>{@code RECURSIVE} covers the whole list, as it does in PostgreSQL, so
-     * a list any item of which the parser reports as recursive is a recursive
-     * list. In one, an item's own name and the name of every item declared
+     * a list the query writes it on is a recursive list. In one, an item's own
+     * name and the name of every item declared
      * after it stand in that item's own scope as unreadable names, because a
      * source there may read neither: its own name only its recursive term may
      * read, and a name declared later this subset does not resolve at all. A
@@ -699,14 +755,15 @@ public final class QueryAnalyzer {
      * so it shadows the unreadable one as it shadows any other.
      */
     private void analyzeWithItems(
-        List<WithItem<?>> withItems,
+        WithClause withClause,
         Analysis analysis,
         List<Source> scope
     ) {
-        boolean recursive = withItems.stream().anyMatch(WithItem::isRecursive);
+        List<Node> withItems = withClause.ctes();
+        boolean recursive = withClause.recursive();
 
         for (int index = 0; index < withItems.size(); index++) {
-            WithItem<?> withItem = withItems.get(index);
+            CommonTableExpr withItem = (CommonTableExpr) withItems.get(index);
 
             scope.add(
                 analyzeCommonTableExpression(
@@ -729,14 +786,14 @@ public final class QueryAnalyzer {
      */
     private List<Source> withUnreadableNames(
         List<Source> scope,
-        List<WithItem<?>> withItems,
+        List<Node> withItems,
         int index
     ) {
         List<Source> names = new ArrayList<>(scope);
 
         names.add(
             Source.unreadable(
-                withItems.get(index).getUnquotedAliasName(),
+                ((CommonTableExpr) withItems.get(index)).ctename(),
                 RECURSIVE_SELF_REFERENCE_REJECTION
             )
         );
@@ -744,7 +801,7 @@ public final class QueryAnalyzer {
         for (int later = index + 1; later < withItems.size(); later++) {
             names.add(
                 Source.unreadable(
-                    withItems.get(later).getUnquotedAliasName(),
+                    ((CommonTableExpr) withItems.get(later)).ctename(),
                     FORWARD_WITH_REFERENCE_REJECTION
                 )
             );
@@ -769,27 +826,22 @@ public final class QueryAnalyzer {
      * not, is analyzed as the query its body states.
      */
     private Source analyzeCommonTableExpression(
-        WithItem<?> withItem,
+        CommonTableExpr withItem,
         Analysis analysis,
         List<Source> commonTableExpressions,
         boolean recursiveList
     ) {
         requireNoSearchOrCycleClause(withItem);
 
-        Select body = requireSelectBody(withItem);
-        String name = withItem.getUnquotedAliasName();
-        String sqlName = SchemaNamespace.storedName(withItem.getAliasName());
-        List<SelectItem<?>> columnList = withItem.getWithItemList();
-        int listedColumns = columnList == null ? 0 : columnList.size();
+        SelectStmt body = requireSelectBody(withItem);
+        String name = withItem.ctename();
+        List<Node> columnList = withItem.aliascolnames();
 
-        List<Select> levels = parenthesisLevels(body);
-
-        if (recursiveList && readsItselfRecursively(levels, name)) {
+        if (recursiveList && readsItselfRecursively(body, name, analysis)) {
             return analyzeRecursiveCommonTableExpression(
                 name,
-                sqlName,
                 columnList,
-                levels,
+                body,
                 analysis,
                 commonTableExpressions
             );
@@ -799,13 +851,13 @@ public final class QueryAnalyzer {
             body,
             analysis,
             commonTableExpressions,
-            listedColumns,
+            columnList.size(),
             null
         );
 
         return sources.toDerivedSource(
             name,
-            sqlName,
+            name,
             renamedDerivedColumns(
                 name,
                 declaredColumnListNames(columnList),
@@ -820,8 +872,8 @@ public final class QueryAnalyzer {
      * item, recursive or not, because each adds a column to that clause's rows
      * that its own {@code SELECT} does not state.
      */
-    private void requireNoSearchOrCycleClause(WithItem<?> withItem) {
-        if (withItem.getSearchClause() != null || withItem.getCycleClause() != null) {
+    private void requireNoSearchOrCycleClause(CommonTableExpr withItem) {
+        if (withItem.searchClause() != null || withItem.cycleClause() != null) {
             throw new UnsupportedOperationException(WITH_SEARCH_OR_CYCLE_REJECTION);
         }
     }
@@ -833,41 +885,36 @@ public final class QueryAnalyzer {
      * and whose last branch reads the clause itself as a {@code FROM} or
      * {@code JOIN} source.
      *
+     * <p>PostgreSQL states the operators and the parentheses of a set operation
+     * as a tree, so the last operator of the body is the body's own and its
+     * right side is the last branch.
+     *
      * <p>Only an unqualified name of that branch's own sources reads the
      * clause, as a source names a clause in scope, so a schema-qualified name
      * and a read at any other depth state no recursive term; a body that is not
      * this form is analyzed as the query it states, where the item's own name
      * is unreadable.
      */
-    private boolean readsItselfRecursively(List<Select> levels, String name) {
-        if (!(levels.get(levels.size() - 1) instanceof SetOperationList setOperation)) {
+    private boolean readsItselfRecursively(SelectStmt body, String name, Analysis analysis) {
+        if (body.op() != SetOperation.SETOP_UNION) {
             return false;
         }
 
-        List<SetOperation> operators = setOperation.getOperations();
+        SelectStmt recursiveTerm = body.rarg();
 
-        if (!(operators.get(operators.size() - 1) instanceof UnionOp)) {
+        if (recursiveTerm.op() != SetOperation.SETOP_NONE) {
             return false;
         }
 
-        List<Select> branches = setOperation.getSelects();
-        List<Select> branchLevels = parenthesisLevels(branches.get(branches.size() - 1));
+        ScannedQuery scanned = analysis.parsedSql().scanned();
 
-        if (!(branchLevels.get(branchLevels.size() - 1) instanceof PlainSelect plainSelect)) {
-            return false;
+        for (Node item : recursiveTerm.fromClause()) {
+            if (namesSource(item, name, scanned)) {
+                return true;
+            }
         }
 
-        if (namesSource(plainSelect.getFromItem(), name)) {
-            return true;
-        }
-
-        List<Join> joins = plainSelect.getJoins();
-
-        if (joins == null) {
-            return false;
-        }
-
-        return joins.stream().anyMatch(join -> namesSource(join.getFromItem(), name));
+        return false;
     }
 
     /**
@@ -875,19 +922,24 @@ public final class QueryAnalyzer {
      * unqualified table name does, compared ignoring case as a source resolves
      * a clause in scope.
      */
-    private boolean namesSource(FromItem fromItem, String name) {
-        return fromItem instanceof Table table
-            && table.getSchemaName() == null
-            && table.getUnquotedName().equalsIgnoreCase(name);
+    private boolean namesSource(Node fromItem, String name, ScannedQuery scanned) {
+        if (fromItem instanceof org.sqlcj.pgparser.nodes.JoinExpr join) {
+            return namesSource(join.larg(), name, scanned)
+                || namesSource(join.rarg(), name, scanned);
+        }
+
+        return fromItem instanceof RangeVar table
+            && (table.schemaname() == null || table.schemaname().isEmpty())
+            && WrittenNames.relation(scanned, table).equalsIgnoreCase(name);
     }
 
     /**
      * Analyzes one recursive {@code WITH} item into the derived source it
      * declares.
      *
-     * <p>The branches before the last are the clause's first term, analyzed by
-     * the set operation rules against the scope around the clause, where its
-     * own name is unreadable. Their columns, renamed by the item's column list,
+     * <p>The left side of the body's last operator is the clause's first term,
+     * analyzed by the set operation rules against the scope around the clause,
+     * where its own name is unreadable. Their columns, renamed by the item's column list,
      * are the columns the clause exposes, so the recursive term — the last
      * branch — reads them through a provisional source of that name appended to
      * the scope.
@@ -904,53 +956,39 @@ public final class QueryAnalyzer {
      */
     private Source analyzeRecursiveCommonTableExpression(
         String name,
-        String sqlName,
-        List<SelectItem<?>> columnList,
-        List<Select> levels,
+        List<Node> columnList,
+        SelectStmt body,
         Analysis analysis,
         List<Source> commonTableExpressions
     ) {
-        SetOperationList setOperation = (SetOperationList) levels.get(levels.size() - 1);
+        List<Source> scope = analyzeCommonTableExpressions(
+            body.withClause(),
+            analysis,
+            commonTableExpressions
+        );
 
-        setOperationResolver.requireSupportedSetOperators(setOperation);
-
-        List<Source> scope = analyzeCommonTableExpressions(levels, analysis, commonTableExpressions);
-
-        List<Select> branches = setOperation.getSelects();
-        int last = branches.size() - 1;
-
-        List<AnalyzedSelect> firstTerm = new ArrayList<>();
-
-        for (int index = 0; index < last; index++) {
-            firstTerm.add(
-                setOperationResolver.analyzeSetOperationBranch(
-                    branches.get(index),
-                    analysis,
-                    scope,
-                    index == 0,
-                    index == 0 && columnList != null ? columnList.size() : 0,
-                    null
-                )
-            );
-        }
+        SetOperationResolver.ResolvedSetOperation first = setOperationResolver.resolveSetOperationSide(
+            body.larg(),
+            analysis,
+            scope,
+            true,
+            columnList.size(),
+            null,
+            null
+        );
 
         List<org.sqlcj.schema.Column> firstColumns = renamedDerivedColumns(
             name,
             declaredColumnListNames(columnList),
-            firstTerm.size() == 1
-                ? firstTerm.get(0).columns()
-                : setOperationResolver.resolveSetOperationColumns(
-                    firstTerm,
-                    setOperation.getOperations().subList(0, last - 1)
-                )
+            first.columns()
         );
 
         List<Source> recursiveScope = new ArrayList<>(scope);
 
-        recursiveScope.add(sources.toDerivedSource(name, sqlName, firstColumns, false));
+        recursiveScope.add(sources.toDerivedSource(name, name, firstColumns, false));
 
         AnalyzedSelect recursiveTerm = setOperationResolver.analyzeSetOperationBranch(
-            branches.get(last),
+            body.rarg(),
             analysis,
             List.copyOf(recursiveScope),
             false,
@@ -958,7 +996,7 @@ public final class QueryAnalyzer {
             null
         );
 
-        List<AnalyzedSelect> allBranches = new ArrayList<>(firstTerm);
+        List<AnalyzedSelect> allBranches = new ArrayList<>(first.branches());
 
         allBranches.add(recursiveTerm);
 
@@ -970,11 +1008,15 @@ public final class QueryAnalyzer {
             recursiveTerm.columns()
         );
 
-        setOperationResolver.requireResultColumnOrdering(setOperation, columns);
+        setOperationResolver.requireResultColumnOrdering(
+            body,
+            columns,
+            Scope.of(analysis.parsedSql().scanned(), List.of(), scope)
+        );
 
-        placeholderResolver.resolvePaginationParameters(setOperation, analysis.placeholders());
+        placeholderResolver.resolvePaginationParameters(body, analysis.placeholders());
 
-        return sources.toDerivedSource(name, sqlName, columns, false);
+        return sources.toDerivedSource(name, name, columns, false);
     }
 
     /**
@@ -1097,14 +1139,14 @@ public final class QueryAnalyzer {
             renamed.set(
                 index,
                 new org.sqlcj.schema.Column(
-                    MultiPartName.unquote(declaredName),
+                    SqlTokens.unquote(declaredName),
                     column.type(),
                     column.nullable(),
                     column.unsupportedType(),
                     column.enumType(),
                     column.array(),
                     column.blankPadded(),
-                    SchemaNamespace.storedName(declaredName)
+                    StoredName.of(declaredName)
                 )
             );
         }
@@ -1113,36 +1155,34 @@ public final class QueryAnalyzer {
     }
 
     /**
-     * The names one column list on a derived source writes, as the query writes
-     * them, and no name at all where the source writes no list.
+     * The names one column list on a derived source writes, and no name at all
+     * where the source writes no list. PostgreSQL reports each of them as the
+     * name it stores, which is the name a wildcard of the source reads the
+     * column under and the name the generated component takes.
      */
-    private List<String> declaredColumnListNames(List<SelectItem<?>> columnList) {
-        if (columnList == null) {
-            return List.of();
-        }
-
+    private List<String> declaredColumnListNames(List<Node> columnList) {
         return columnList.stream()
-            .map(item -> ((net.sf.jsqlparser.schema.Column) item.getExpression()).getColumnName())
+            .filter(StringValue.class::isInstance)
+            .map(name -> ((StringValue) name).sval())
             .toList();
     }
 
     /**
-     * The {@code SELECT} one {@code WITH} item states inside its parentheses. A
-     * body that writes rows is rejected from the parsed statement kind, because
-     * reading such a body as a {@code SELECT} is an error of the parser's own
-     * model, and every other body states no query at all.
+     * The {@code SELECT} one {@code WITH} item states. A body that writes rows
+     * is rejected from the statement kind PostgreSQL read, and every other body
+     * states no query at all.
      */
-    private Select requireSelectBody(WithItem<?> withItem) {
-        ParenthesedStatement statement = withItem.getParenthesedStatement();
+    private SelectStmt requireSelectBody(CommonTableExpr withItem) {
+        Node body = withItem.ctequery();
 
-        if (statement instanceof ParenthesedSelect select) {
-            return select.getSelect();
+        if (body instanceof SelectStmt select) {
+            return select;
         }
 
         if (
-            statement instanceof ParenthesedInsert
-                || statement instanceof ParenthesedUpdate
-                || statement instanceof ParenthesedDelete
+            body instanceof InsertStmt
+                || body instanceof UpdateStmt
+                || body instanceof DeleteStmt
         ) {
             throw new UnsupportedOperationException(DATA_MODIFYING_WITH_REJECTION);
         }
@@ -1163,27 +1203,6 @@ public final class QueryAnalyzer {
         return query.type() == QueryType.ONE
             || query.type() == QueryType.OPTIONAL
             || query.type() == QueryType.MANY;
-    }
-
-    /**
-     * One expression as the query writes it, on one line: the parser's own
-     * spelling of the expression, with every run of whitespace written as one
-     * space, so a diagnostic naming an expression written across lines stays
-     * one line.
-     */
-    String written(Expression expression) {
-        return written(expression.toString());
-    }
-
-    /** One ordering item as the query writes it, which a diagnostic names. */
-    String written(OrderByElement orderByElement) {
-        return written(orderByElement.toString());
-    }
-
-    private String written(String sql) {
-        return sql
-            .replaceAll("\\s+", " ")
-            .trim();
     }
 
     /**

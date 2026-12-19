@@ -127,6 +127,9 @@ every position it is written at.
   `(?::text IS NULL OR title ILIKE '%' || ?::text || '%')`.
 - A placeholder no clause, cast, or other occurrence types is rejected, naming
   the expression it stands in, rather than left untyped.
+- A `:` written directly before a name inside a subscript is an array slice, as
+  in `a[1:n]` and `a[:n]`, so a placeholder subscript is written `a[(:i)]` or
+  `a[$1]`.
 - **Logical order** is the order of the generated method's parameters: index
   order for `$N`, first-occurrence order for `:name`. **Textual order** is the
   JDBC binding order. The two differ whenever the SQL writes a later parameter

@@ -1,5 +1,7 @@
 package org.sqlcj.analysis;
 
+import org.sqlcj.sql.ScannedQuery;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -16,17 +18,32 @@ import java.util.List;
  * up to and including its own joined source. The body of a
  * {@code LATERAL} source is the level inside a level of the sources
  * written before that source.
+ *
+ * <p>Every level carries the source its query was read from, because
+ * PostgreSQL's tree reports a column name only as the name PostgreSQL stores
+ * and a diagnostic quotes it as the query writes it. A view's defining query is
+ * read as a source of its own, so the level a column resolves in states which
+ * query's tokens that column's name is written in.
  */
-record Scope(List<Source> sources, List<Source> commonTableExpressions, Scope enclosing) {
+record Scope(
+    ScannedQuery scanned,
+    List<Source> sources,
+    List<Source> commonTableExpressions,
+    Scope enclosing
+) {
 
     /** A lone query level, which no analyzed query encloses. */
-    static Scope of(List<Source> sources, List<Source> commonTableExpressions) {
-        return new Scope(sources, commonTableExpressions, null);
+    static Scope of(
+        ScannedQuery scanned,
+        List<Source> sources,
+        List<Source> commonTableExpressions
+    ) {
+        return new Scope(scanned, sources, commonTableExpressions, null);
     }
 
     /** A lone query level that declares no common table expression. */
-    static Scope of(List<Source> sources) {
-        return of(sources, List.of());
+    static Scope of(ScannedQuery scanned, List<Source> sources) {
+        return of(scanned, sources, List.of());
     }
 
     /**

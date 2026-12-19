@@ -86,11 +86,12 @@ final class PlaceholderPass {
         StringBuilder text = new StringBuilder();
         List<String> names = new ArrayList<>();
         List<WrittenPlaceholder> written = new ArrayList<>();
+        List<AnonymousOperator> operators = new ArrayList<>();
+        List<UnwrittenColon> colons = new ArrayList<>();
         StringBuilder brackets = new StringBuilder();
 
-        boolean anonymousOperator = false;
-        boolean unwrittenColon = false;
         int copied = 0;
+        int delta = 0;
 
         Token previous = null;
         boolean afterConstructorBracket = false;
@@ -104,7 +105,13 @@ final class PlaceholderPass {
                 token.token() == Token.Op
                     && source.substring(start, end).indexOf(ANONYMOUS_PARAMETER) >= 0
             ) {
-                anonymousOperator = true;
+                operators.add(
+                    new AnonymousOperator(
+                        source.substring(start, end),
+                        start + delta,
+                        end + delta
+                    )
+                );
             }
 
             afterConstructorBracket = trackBracket(
@@ -129,7 +136,12 @@ final class PlaceholderPass {
             Placeholder placeholder = placeholderAt(source, positions, tokens, index);
 
             if (placeholder == null) {
-                unwrittenColon = true;
+                colons.add(
+                    new UnwrittenColon(
+                        start + delta,
+                        colonSpelling(source, positions, tokens, index)
+                    )
+                );
 
                 continue;
             }
@@ -146,12 +158,14 @@ final class PlaceholderPass {
                 new WrittenPlaceholder(
                     source.substring(start, placeholder.end()),
                     parameter,
-                    text.length()
+                    text.length(),
+                    start
                 )
             );
 
             text.append(parameter);
 
+            delta = text.length() - placeholder.end();
             copied = placeholder.end();
             index = placeholder.lastToken();
             previous = tokens.get(index).token();
@@ -163,9 +177,69 @@ final class PlaceholderPass {
             text.toString(),
             List.copyOf(names),
             List.copyOf(written),
-            anonymousOperator,
-            unwrittenColon
+            List.copyOf(operators),
+            List.copyOf(colons),
+            words(tokens)
         );
+    }
+
+    /**
+     * The tokens of one source with its comments left out, which are the words
+     * the rules that read a query's own text compare.
+     */
+    private List<ScanToken> words(List<ScanToken> tokens) {
+        return tokens.stream()
+            .filter(token -> !isComment(token.token()))
+            .toList();
+    }
+
+    /** Reports whether one token is a comment, which writes no word. */
+    private boolean isComment(Token token) {
+        return token == Token.SQL_COMMENT || token == Token.C_COMMENT;
+    }
+
+    /**
+     * The placeholder one {@code :} this pass left unwritten spells, which is
+     * its {@code :} followed by the name parts written after it with the
+     * whitespace between them dropped, as in {@code :a.b} and {@code :"x"}, so
+     * that a diagnostic quotes the form the query wrote rather than its
+     * spacing.
+     *
+     * <p>A name here is any word a placeholder could be written with, digits
+     * included, because {@code :1} names a placeholder sqlcj rejects rather than
+     * a syntax error of PostgreSQL's own. A {@code :} nothing follows at all
+     * spells itself alone, which names no placeholder, so the caller reports
+     * PostgreSQL's own message for it.
+     */
+    private String colonSpelling(
+        String source,
+        SourcePositions positions,
+        List<ScanToken> tokens,
+        int index
+    ) {
+        StringBuilder spelled = new StringBuilder(":");
+
+        for (int next = index + 1; next < tokens.size(); next++) {
+            ScanToken token = tokens.get(next);
+            String word = source.substring(
+                positions.charOffset(token.start()),
+                positions.charOffset(token.end())
+            );
+
+            boolean separator = ".".equals(word);
+
+            if (!separator && !SqlTokens.isName(word) && !isDigits(word)) {
+                break;
+            }
+
+            if (separator == (spelled.length() == 1 || spelled.charAt(spelled.length() - 1) == '.')) {
+                break;
+            }
+
+            spelled.append(word);
+        }
+
+        return spelled.toString();
     }
 
     /**
@@ -339,6 +413,17 @@ final class PlaceholderPass {
             && source.charAt(start) == NAME_SEPARATOR;
     }
 
+    /** Reports whether one word states digits alone, which names no identifier. */
+    private boolean isDigits(String word) {
+        for (int index = 0; index < word.length(); index++) {
+            if (!Character.isDigit(word.charAt(index))) {
+                return false;
+            }
+        }
+
+        return !word.isEmpty();
+    }
+
     /**
      * Reports the number of one placeholder name: the number the name already
      * has, or the next number, which records the name so that distinct names
@@ -378,41 +463,87 @@ final class PlaceholderPass {
 
     /**
      * One placeholder this pass wrote: the source's own spelling of it, the
-     * {@code $n} written for it, and the offset that {@code $n} stands at in
-     * the passed text.
+     * {@code $n} written for it, and where each of them stands.
      *
-     * @param written   the placeholder as the source spells it, such as
-     *                  {@code :page.size}
-     * @param parameter the positional placeholder written for it, such as
-     *                  {@code $2}
-     * @param offset    the offset of {@code parameter} in the passed text
+     * @param written     the placeholder as the source spells it, such as
+     *                    {@code :page.size}
+     * @param parameter   the positional placeholder written for it, such as
+     *                    {@code $2}
+     * @param offset      the offset of {@code parameter} in the passed text
+     * @param sourceStart the offset of {@code written} in the source
      */
-    record WrittenPlaceholder(String written, String parameter, int offset) {
+    record WrittenPlaceholder(String written, String parameter, int offset, int sourceStart) {
+
+        /** The offset in the source directly after this placeholder. */
+        int sourceEnd() {
+            return sourceStart + written.length();
+        }
+    }
+
+    /**
+     * One operator the source writes with a {@code ?}, which is either a JSONB
+     * key-existence operator or an anonymous placeholder.
+     *
+     * @param spelling the operator as the source writes it
+     * @param start    the offset of the operator in the passed text
+     * @param end      the offset in the passed text directly after it
+     */
+    record AnonymousOperator(String spelling, int start, int end) {
+    }
+
+    /**
+     * One {@code :} this pass left outside a subscript, which writes no
+     * placeholder PostgreSQL reads.
+     *
+     * @param offset   the offset of the {@code :} in the passed text, which is
+     *                 also where PostgreSQL stops when it rejects it
+     * @param spelling the placeholder the source spells there, which is the
+     *                 {@code :} and the name parts written after it with their
+     *                 whitespace dropped, and {@code :} alone when no name
+     *                 follows
+     */
+    record UnwrittenColon(int offset, String spelling) {
     }
 
     /**
      * One source after this pass: the text PostgreSQL reads, the placeholder
      * names in the order they were numbered, the placeholders this pass wrote,
-     * and the two forms whose own diagnostics sqlcj still states itself.
+     * the two forms whose own diagnostics sqlcj states itself, and the words the
+     * source writes.
      *
-     * @param text               the source with every placeholder this pass
-     *                           writes written as {@code $n}
-     * @param names              the placeholder names, in the order their
-     *                           numbers were given
-     * @param placeholders       the placeholders this pass wrote, in the order
-     *                           the source writes them
-     * @param hasAnonymousOperator whether the source states an operator that
-     *                           holds a {@code ?}
-     * @param hasUnwrittenColon  whether the source states a {@code :} this pass
-     *                           left outside a subscript
+     * @param text         the source with every placeholder this pass writes
+     *                     written as {@code $n}
+     * @param names        the placeholder names, in the order their numbers were
+     *                     given
+     * @param placeholders the placeholders this pass wrote, in the order the
+     *                     source writes them
+     * @param operators    the operators the source writes with a {@code ?}, in
+     *                     the order it writes them
+     * @param colons       the {@code :} tokens this pass left outside a
+     *                     subscript, in the order the source writes them
+     * @param words        the source's own tokens with its comments left out
      */
     record PassedSql(
         String text,
         List<String> names,
         List<WrittenPlaceholder> placeholders,
-        boolean hasAnonymousOperator,
-        boolean hasUnwrittenColon
+        List<AnonymousOperator> operators,
+        List<UnwrittenColon> colons,
+        List<ScanToken> words
     ) {
+
+        /** Whether the source states an operator that holds a {@code ?}. */
+        boolean hasAnonymousOperator() {
+            return !operators.isEmpty();
+        }
+
+        /**
+         * Whether the source states a {@code :} this pass left outside a
+         * subscript.
+         */
+        boolean hasUnwrittenColon() {
+            return !colons.isEmpty();
+        }
 
         /**
          * The placeholder this pass wrote at one offset of the passed text, and
@@ -423,6 +554,32 @@ final class PlaceholderPass {
                 .filter(placeholder -> placeholder.offset() == offset)
                 .findFirst()
                 .orElse(null);
+        }
+
+        /**
+         * The offset in the source one offset of the passed text stands at: the
+         * offset itself shifted by the placeholders written before it, and the
+         * start of a placeholder for an offset inside the {@code $n} written for
+         * it.
+         */
+        int sourceOffset(int offset) {
+            int shift = 0;
+
+            for (WrittenPlaceholder placeholder : placeholders) {
+                if (offset < placeholder.offset()) {
+                    break;
+                }
+
+                if (offset < placeholder.offset() + placeholder.parameter().length()) {
+                    return placeholder.sourceStart();
+                }
+
+                shift = placeholder.sourceEnd()
+                    - placeholder.offset()
+                    - placeholder.parameter().length();
+            }
+
+            return offset + shift;
         }
     }
 }

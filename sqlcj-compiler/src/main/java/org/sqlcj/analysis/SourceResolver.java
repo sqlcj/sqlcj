@@ -1,32 +1,30 @@
 package org.sqlcj.analysis;
 
-import net.sf.jsqlparser.expression.Alias;
-import net.sf.jsqlparser.expression.Expression;
-import net.sf.jsqlparser.expression.ExpressionVisitorAdapter;
-import net.sf.jsqlparser.expression.Function;
-import net.sf.jsqlparser.expression.TrimFunction;
-import net.sf.jsqlparser.schema.MultiPartName;
-import net.sf.jsqlparser.schema.Table;
-import net.sf.jsqlparser.statement.select.AllColumns;
-import net.sf.jsqlparser.statement.select.FromItem;
-import net.sf.jsqlparser.statement.select.Join;
-import net.sf.jsqlparser.statement.select.LateralSubSelect;
-import net.sf.jsqlparser.statement.select.ParenthesedFromItem;
-import net.sf.jsqlparser.statement.select.ParenthesedSelect;
-import net.sf.jsqlparser.statement.select.PlainSelect;
-import net.sf.jsqlparser.statement.select.Select;
-import net.sf.jsqlparser.statement.select.SelectItem;
-import net.sf.jsqlparser.statement.select.TableFunction;
 import org.sqlcj.diagnostic.Suggestions;
+import org.sqlcj.pgparser.nodes.A_Star;
+import org.sqlcj.pgparser.nodes.Alias;
+import org.sqlcj.pgparser.nodes.ColumnRef;
+import org.sqlcj.pgparser.nodes.FuncCall;
+import org.sqlcj.pgparser.nodes.JoinExpr;
+import org.sqlcj.pgparser.nodes.JoinType;
+import org.sqlcj.pgparser.nodes.Node;
+import org.sqlcj.pgparser.nodes.NodeList;
+import org.sqlcj.pgparser.nodes.RangeFunction;
+import org.sqlcj.pgparser.nodes.RangeSubselect;
+import org.sqlcj.pgparser.nodes.RangeVar;
+import org.sqlcj.pgparser.nodes.ResTarget;
+import org.sqlcj.pgparser.nodes.SelectStmt;
+import org.sqlcj.pgparser.nodes.StringValue;
+import org.sqlcj.pgparser.nodes.SubLink;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.View;
 import org.sqlcj.schema.parser.SchemaNamespace;
+import org.sqlcj.sql.NodeWalk;
 import org.sqlcj.sql.ParsedSql;
+import org.sqlcj.sql.ScannedQuery;
 
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -229,7 +227,7 @@ final class SourceResolver {
      * function, a qualified or quoted name included, states what a source may
      * be instead.
      */
-    private String functionSourceRejection(Function function) {
+    private String functionSourceRejection(FuncCall function) {
         return switch (analyzer.builtinFunction(function)) {
             case "unnest" -> FUNCTION_SOURCE_REJECTION;
             case "generate_series" -> SERIES_FUNCTION_SOURCE_REJECTION;
@@ -255,59 +253,101 @@ final class SourceResolver {
      * keeps the rejection its clause states.
      */
     private Source resolveSource(
-        FromItem fromItem,
+        Node fromItem,
         String unsupportedSourceRejection,
         Analysis analysis,
         List<Source> commonTableExpressions,
         boolean nullable,
         Scope lateral
     ) {
-        if (fromItem instanceof ParenthesedSelect subquery) {
+        if (fromItem instanceof RangeSubselect subquery) {
             return toSubquerySource(
                 subquery,
                 analysis,
                 commonTableExpressions,
                 nullable,
-                fromItem instanceof LateralSubSelect
+                subquery.lateral()
                     ? lateral
                     : null
             );
         }
 
-        if (fromItem instanceof TableFunction tableFunction) {
-            Function function = tableFunction.getFunctions().get(0);
+        if (fromItem instanceof RangeFunction tableFunction) {
+            FuncCall function = firstFunction(tableFunction);
 
             throw new UnsupportedOperationException(
-                functionSourceRejection(function).formatted(function.getName())
+                functionSourceRejection(function)
+                    .formatted(writtenFunctionName(analysis, function))
             );
         }
 
-        if (!(fromItem instanceof Table table)) {
+        if (!(fromItem instanceof RangeVar table)) {
             throw new UnsupportedOperationException(unsupportedSourceRejection);
         }
 
-        Source commonTableExpression = findCommonTableExpression(table, commonTableExpressions);
+        ScannedQuery scanned = analysis.parsedSql().scanned();
+        Source commonTableExpression = findCommonTableExpression(
+            scanned,
+            table,
+            commonTableExpressions
+        );
 
         if (commonTableExpression != null) {
             requireReadableCommonTableExpression(commonTableExpression);
 
             return toDerivedSource(
-                table.getAlias() == null
+                table.alias() == null
                     ? commonTableExpression.name()
-                    : table.getAlias().getUnquotedName(),
+                    : WrittenNames.alias(scanned, table.alias(), table.location()),
                 sourceSqlName(table),
                 commonTableExpression.table().columns(),
                 nullable
             );
         }
 
-        View view = recordedView(table, analysis.schema());
+        View view = recordedView(scanned, table, analysis.schema());
 
         if (view != null) {
-            return toViewSource(table, view, nullable);
+            return toViewSource(scanned, table, view, nullable);
         }
 
-        return toSource(table, analysis.schema(), nullable);
+        return toSource(scanned, table, analysis.schema(), nullable);
+    }
+
+    /**
+     * The first function one function source calls, which is the one its
+     * rejection names, the first of a {@code ROWS FROM} list included.
+     */
+    private FuncCall firstFunction(RangeFunction tableFunction) {
+        for (Node called : tableFunction.functions()) {
+            List<Node> items = called instanceof NodeList list
+                ? list.items()
+                : List.of(called);
+
+            for (Node item : items) {
+                if (item instanceof FuncCall function) {
+                    return function;
+                }
+            }
+        }
+
+        throw new UnsupportedOperationException(UNMODELED_FUNCTION_SOURCE_REJECTION.formatted(""));
+    }
+
+    /**
+     * The name one called function is written under, its qualifier included and
+     * its SQL identifier delimiters left out, because the tree reports a name
+     * only as the name PostgreSQL stores.
+     */
+    private String writtenFunctionName(Analysis analysis, FuncCall function) {
+        List<String> parts = WrittenNames.parts(
+            analysis.parsedSql().scanned(),
+            function.location()
+        );
+
+        return parts.isEmpty()
+            ? analyzer.builtinFunction(function)
+            : String.join(".", parts);
     }
 
     /**
@@ -317,12 +357,12 @@ final class SourceResolver {
      * with a schema the group does not model, which keeps the rejection its
      * qualifier states.
      */
-    private View recordedView(Table table, Schema schema) {
-        if (!new SchemaNamespace(schema.namespace()).isModeled(table)) {
+    private View recordedView(ScannedQuery scanned, RangeVar table, Schema schema) {
+        if (!new SchemaNamespace(schema.namespace()).isModeled(WrittenNames.schema(scanned, table))) {
             return null;
         }
 
-        String name = table.getUnquotedName();
+        String name = WrittenNames.relation(scanned, table);
 
         if (findTable(schema, name).isPresent()) {
             return null;
@@ -340,13 +380,16 @@ final class SourceResolver {
      * alias where it writes one and the view's written name otherwise, as a
      * table source is exposed.
      */
-    private Source toViewSource(Table table, View view, boolean nullable) {
+    private Source toViewSource(
+        ScannedQuery scanned,
+        RangeVar table,
+        View view,
+        boolean nullable
+    ) {
         return toDerivedSource(
-            table.getAlias() == null
-                ? table.getUnquotedName()
-                : table.getAlias().getUnquotedName(),
+            WrittenNames.exposed(scanned, table),
             sourceSqlName(table),
-            analyzedViewColumns(table.getUnquotedName(), view),
+            analyzedViewColumns(WrittenNames.relation(scanned, table), view),
             nullable
         );
     }
@@ -396,9 +439,11 @@ final class SourceResolver {
             throw new UnsupportedOperationException(VIEW_PLACEHOLDER_REASON);
         }
 
-        if (!(parsedSql.statement() instanceof Select select)) {
+        if (!(parsedSql.statement() instanceof SelectStmt select)) {
             throw new UnsupportedOperationException(QueryAnalyzer.UNSUPPORTED_STATEMENT_REJECTION);
         }
+
+        analyzer.requireNoTableCommand(parsedSql);
 
         Schema schema = view.schema();
         Analysis analysis = new Analysis(
@@ -488,21 +533,21 @@ final class SourceResolver {
      * keeps both rejections, because its body exposes its columns the same way.
      */
     private Source toSubquerySource(
-        ParenthesedSelect subquery,
+        RangeSubselect subquery,
         Analysis analysis,
         List<Source> commonTableExpressions,
         boolean nullable,
         Scope enclosing
     ) {
-        Alias alias = subquery.getAlias();
+        Alias alias = subquery.alias();
 
         if (alias == null) {
             throw new UnsupportedOperationException(UNALIASED_FROM_SUBQUERY_REJECTION);
         }
 
-        String name = alias.getUnquotedName();
+        String name = alias.aliasname();
 
-        if (alias.getAliasColumns() != null && !alias.getAliasColumns().isEmpty()) {
+        if (!alias.colnames().isEmpty()) {
             throw new UnsupportedOperationException(
                 DERIVED_SOURCE_COLUMN_LIST_REJECTION.formatted(name)
             );
@@ -510,9 +555,9 @@ final class SourceResolver {
 
         return toDerivedSource(
             name,
-            SchemaNamespace.storedName(alias.getName()),
+            alias.aliasname(),
             analyzer.analyzeNestedSelect(
-                subquery.getSelect(),
+                (SelectStmt) subquery.subquery(),
                 analysis,
                 commonTableExpressions,
                 0,
@@ -529,12 +574,16 @@ final class SourceResolver {
      * the innermost declaration of that name, compared ignoring case, is the
      * one the source reads.
      */
-    private Source findCommonTableExpression(Table table, List<Source> commonTableExpressions) {
-        if (table.getSchemaName() != null) {
+    private Source findCommonTableExpression(
+        ScannedQuery scanned,
+        RangeVar table,
+        List<Source> commonTableExpressions
+    ) {
+        if (table.schemaname() != null && !table.schemaname().isEmpty()) {
             return null;
         }
 
-        String name = table.getUnquotedName();
+        String name = WrittenNames.relation(scanned, table);
 
         for (int index = commonTableExpressions.size() - 1; index >= 0; index--) {
             Source commonTableExpression = commonTableExpressions.get(index);
@@ -607,22 +656,34 @@ final class SourceResolver {
      * rejection its unknown qualifier states.
      */
     List<Source> resolvePlainSelectSources(
-        PlainSelect plainSelect,
+        SelectStmt plainSelect,
         Analysis analysis,
         List<Source> commonTableExpressions,
         Scope enclosing
     ) {
-        if (plainSelect.getFromItem() != null) {
+        if (!plainSelect.fromClause().isEmpty()) {
             return resolveSources(plainSelect, analysis, commonTableExpressions, enclosing);
         }
 
-        for (SelectItem<?> selectItem : plainSelect.getSelectItems()) {
-            if (selectItem.getExpression().getClass() == AllColumns.class) {
+        for (Node selectItem : plainSelect.targetList()) {
+            if (isBareWildcard(selectItem)) {
                 throw new UnsupportedOperationException(SOURCELESS_WILDCARD_REJECTION);
             }
         }
 
         return List.of();
+    }
+
+    /**
+     * Reports whether one select item writes a bare {@code *}, which names no
+     * qualifier at all, as against a {@code qualifier.*}, which keeps the
+     * rejection its unknown qualifier states.
+     */
+    private boolean isBareWildcard(Node selectItem) {
+        return selectItem instanceof ResTarget item
+            && item.val() instanceof ColumnRef reference
+            && reference.fields().size() == 1
+            && reference.fields().get(0) instanceof A_Star;
     }
 
     /**
@@ -636,7 +697,7 @@ final class SourceResolver {
      * writes.
      */
     List<Source> resolveSources(
-        PlainSelect plainSelect,
+        SelectStmt plainSelect,
         Analysis analysis,
         List<Source> commonTableExpressions,
         Scope enclosing
@@ -645,8 +706,7 @@ final class SourceResolver {
 
         resolveJoinGroups(
             sources,
-            Collections.singletonList(plainSelect.getFromItem()),
-            plainSelect.getJoins(),
+            plainSelect.fromClause(),
             "Only table sources are supported.",
             "Only table join sources are supported.",
             analysis,
@@ -669,8 +729,7 @@ final class SourceResolver {
      */
     List<Source> resolveWriteSources(
         Source target,
-        List<FromItem> addedItems,
-        List<Join> joins,
+        List<Node> addedItems,
         Analysis analysis,
         List<Source> commonTableExpressions
     ) {
@@ -681,7 +740,6 @@ final class SourceResolver {
         resolveJoinGroups(
             sources,
             addedItems,
-            joins,
             WRITE_SOURCE_REJECTION,
             WRITE_SOURCE_REJECTION,
             analysis,
@@ -733,21 +791,20 @@ final class SourceResolver {
      */
     private void resolveJoinGroups(
         List<Source> sources,
-        List<FromItem> clauseItems,
-        List<Join> clauseJoins,
+        List<Node> clauseItems,
         String groupItemRejection,
         String joinedItemRejection,
         Analysis analysis,
         List<Source> commonTableExpressions,
         Scope enclosing
     ) {
-        List<FromItem> groupItems = new ArrayList<>(clauseItems);
-        List<Join> joins = unparenthesizedJoins(groupItems, clauseJoins);
-
         int firstGroupIndex = sources.size();
-        List<Source> group = new ArrayList<>();
 
-        for (FromItem groupItem : groupItems) {
+        for (Node clauseItem : clauseItems) {
+            List<JoinExpr> joins = new ArrayList<>();
+            Node groupItem = leftSpine(clauseItem, joins);
+            List<Source> group = new ArrayList<>();
+
             addGroupSource(
                 sources,
                 group,
@@ -758,6 +815,7 @@ final class SourceResolver {
                     commonTableExpressions,
                     false,
                     lateralScope(
+                        analysis.parsedSql().scanned(),
                         sources,
                         firstGroupIndex,
                         sources.size(),
@@ -766,105 +824,80 @@ final class SourceResolver {
                     )
                 )
             );
-        }
 
-        for (Join join : joins) {
-            if (join.isSimple()) {
-                addGroupSource(
-                    sources,
-                    group,
-                    resolveSource(
-                        join.getFromItem(),
-                        groupItemRejection,
-                        analysis,
+            for (JoinExpr join : joins) {
+                Source joined = requireSupportedJoin(
+                    join,
+                    joinedItemRejection,
+                    analysis,
+                    commonTableExpressions,
+                    lateralScope(
+                        analysis.parsedSql().scanned(),
+                        sources,
+                        firstGroupIndex,
+                        isRight(join) || isFull(join)
+                            ? sources.indexOf(group.get(0))
+                            : sources.size(),
                         commonTableExpressions,
-                        false,
-                        lateralScope(
-                            sources,
-                            firstGroupIndex,
-                            sources.size(),
-                            commonTableExpressions,
-                            enclosing
-                        )
+                        enclosing
                     )
                 );
 
-                continue;
-            }
+                addSource(sources, joined);
+                group.add(joined);
 
-            Source joined = requireSupportedJoin(
-                join,
-                joinedItemRejection,
-                analysis,
-                commonTableExpressions,
-                lateralScope(
-                    sources,
-                    firstGroupIndex,
-                    join.isRight() || join.isFull()
-                        ? sources.indexOf(group.get(0))
-                        : sources.size(),
+                List<JoinColumn> joinColumns = resolveJoinColumns(join, group, joined);
+
+                nullExtendEarlierGroupSources(join, sources, group);
+
+                mergeJoinColumns(joinColumns, sources, group, joined);
+
+                if (isCross(join) || mergesJoinColumns(join)) {
+                    continue;
+                }
+
+                Node condition = requireJoinCondition(join);
+                Scope scope = new Scope(
+                    analysis.parsedSql().scanned(),
+                    List.copyOf(group),
                     commonTableExpressions,
                     enclosing
-                )
-            );
+                );
 
-            addSource(sources, joined);
-            group.add(joined);
-
-            List<JoinColumn> joinColumns = resolveJoinColumns(join, group, joined);
-
-            nullExtendEarlierGroupSources(join, sources, group);
-
-            mergeJoinColumns(joinColumns, sources, group, joined);
-
-            if (join.isCross() || mergesJoinColumns(join)) {
-                continue;
+                resolveJoinConditionColumns(condition, scope);
+                analyzer.placeholderResolver.resolveParameters(condition, scope, analysis);
             }
-
-            Expression condition = requireJoinCondition(join);
-            Scope scope = new Scope(List.copyOf(group), commonTableExpressions, enclosing);
-
-            resolveJoinConditionColumns(condition, scope);
-            analyzer.placeholderResolver.resolveParameters(condition, scope, analysis);
         }
     }
 
     /**
-     * The joins of one {@code FROM} or {@code USING} clause with the joins of
-     * the parenthesized group that opens it written before them, replacing
-     * that group in {@code groupItems} by the source it encloses.
+     * The source one {@code FROM} item opens its join group with, collecting the
+     * joins written onto that group into {@code joins} in the order the query
+     * writes them.
      *
-     * <p>A join is left-associative, so {@code (a JOIN b) JOIN c} joins the
-     * same sources in the same order as {@code a JOIN b JOIN c}, at any depth
-     * of leading groups. {@code pg_dump} writes every join of a view that way,
-     * so a view's query and the dump of the database it was created in are
-     * read alike.
+     * <p>A join is left-associative, so PostgreSQL states {@code a JOIN b JOIN c}
+     * and {@code (a JOIN b) JOIN c} as the same left-leaning tree, and following
+     * that tree's left side reports the same sources in the same order.
      *
-     * <p>A group that writes an alias exposes its own name for its columns,
-     * which this subset does not model, and a group written anywhere but at
-     * the start of the clause is no leading group at all; both keep the
-     * rejection their clause states.
+     * <p>A join written as the right side of another join — the nested
+     * {@code a JOIN (b JOIN c ON ...) ON ...} form, which PostgreSQL also reads
+     * the doubled {@code JOIN ... JOIN ... ON ... ON ...} spelling as — is no
+     * source of this group, so it is left to the rejection a source outside the
+     * subset states.
+     *
+     * <p>A join group that writes an alias exposes its own name for its columns,
+     * which this subset does not model, so it is left to that same rejection
+     * rather than flattened.
      */
-    private List<Join> unparenthesizedJoins(List<FromItem> groupItems, List<Join> clauseJoins) {
-        List<Join> joins = new ArrayList<>();
+    private Node leftSpine(Node clauseItem, List<JoinExpr> joins) {
+        Node groupItem = clauseItem;
 
-        while (
-            !groupItems.isEmpty()
-                && groupItems.get(0) instanceof ParenthesedFromItem group
-                && group.getAlias() == null
-        ) {
-            groupItems.set(0, group.getFromItem());
-
-            if (group.getJoins() != null) {
-                joins.addAll(0, group.getJoins());
-            }
+        while (groupItem instanceof JoinExpr join && join.alias() == null) {
+            joins.add(0, join);
+            groupItem = join.larg();
         }
 
-        if (clauseJoins != null) {
-            joins.addAll(clauseJoins);
-        }
-
-        return joins;
+        return groupItem;
     }
 
     /**
@@ -877,6 +910,7 @@ final class SourceResolver {
      * on resolving.
      */
     private Scope lateralScope(
+        ScannedQuery scanned,
         List<Source> sources,
         int firstGroupIndex,
         int end,
@@ -884,6 +918,7 @@ final class SourceResolver {
         Scope enclosing
     ) {
         return new Scope(
+            scanned,
             List.copyOf(sources.subList(firstGroupIndex, end)),
             commonTableExpressions,
             enclosing
@@ -908,11 +943,11 @@ final class SourceResolver {
      * join leaves its group as it is.
      */
     private void nullExtendEarlierGroupSources(
-        Join join,
+        JoinExpr join,
         List<Source> sources,
         List<Source> group
     ) {
-        if (!join.isRight() && !join.isFull()) {
+        if (!isRight(join) && !isFull(join)) {
             return;
         }
 
@@ -925,14 +960,43 @@ final class SourceResolver {
     }
 
     /**
-     * Reports whether one join merges its join columns, which a
-     * {@code USING} list and a {@code NATURAL} join do and every other join
-     * does not, so neither of them carries an {@code ON} condition. A
-     * {@code NATURAL} join of no common column merges none and joins its
-     * sources as a cross join does.
+     * Reports whether one join merges its join columns, which a {@code USING}
+     * list and a {@code NATURAL} join do and every other join does not, so
+     * neither of them carries an {@code ON} condition. A {@code NATURAL} join of
+     * no common column merges none and joins its sources as a cross join does.
+     *
+     * <p>PostgreSQL states {@code NATURAL JOIN} and {@code NATURAL INNER JOIN}
+     * identically, so both merge their join columns.
      */
-    private boolean mergesJoinColumns(Join join) {
-        return join.isNatural() || !join.getUsingColumns().isEmpty();
+    private boolean mergesJoinColumns(JoinExpr join) {
+        return join.isNatural() || !join.usingClause().isEmpty();
+    }
+
+    /** Reports whether one join reads its left side as rows that may be absent. */
+    private boolean isLeft(JoinExpr join) {
+        return join.jointype() == JoinType.JOIN_LEFT;
+    }
+
+    /** Reports whether one join reads its right side as rows that may be absent. */
+    private boolean isRight(JoinExpr join) {
+        return join.jointype() == JoinType.JOIN_RIGHT;
+    }
+
+    /** Reports whether one join reads both sides as rows that may be absent. */
+    private boolean isFull(JoinExpr join) {
+        return join.jointype() == JoinType.JOIN_FULL;
+    }
+
+    /**
+     * Reports whether one join is a {@code CROSS JOIN}, which PostgreSQL states
+     * as an inner join that writes no condition, no {@code USING} list, and no
+     * {@code NATURAL} keyword.
+     */
+    private boolean isCross(JoinExpr join) {
+        return join.jointype() == JoinType.JOIN_INNER
+            && join.quals() == null
+            && join.usingClause().isEmpty()
+            && !join.isNatural();
     }
 
     /**
@@ -948,7 +1012,7 @@ final class SourceResolver {
      * PostgreSQL rejects it, and a {@code USING} name either side does not
      * expose is rejected naming the side that lacks it.
      */
-    private List<JoinColumn> resolveJoinColumns(Join join, List<Source> group, Source joined) {
+    private List<JoinColumn> resolveJoinColumns(JoinExpr join, List<Source> group, Source joined) {
         if (!mergesJoinColumns(join)) {
             return List.of();
         }
@@ -1016,13 +1080,14 @@ final class SourceResolver {
      * source share, in the left side's order and once each.
      */
     private List<String> joinColumnNames(
-        Join join,
+        JoinExpr join,
         List<ResolvedColumn> leftSide,
         Source joined
     ) {
-        if (!join.getUsingColumns().isEmpty()) {
-            return join.getUsingColumns().stream()
-                .map(net.sf.jsqlparser.schema.Column::getUnquotedColumnName)
+        if (!join.usingClause().isEmpty()) {
+            return join.usingClause().stream()
+                .filter(StringValue.class::isInstance)
+                .map(name -> ((StringValue) name).sval())
                 .toList();
         }
 
@@ -1048,7 +1113,7 @@ final class SourceResolver {
      * merged source already holds.
      */
     private JoinColumn resolveJoinColumn(
-        Join join,
+        JoinExpr join,
         String name,
         List<ResolvedColumn> leftSide,
         Source joined
@@ -1098,7 +1163,7 @@ final class SourceResolver {
      * spell.
      */
     private org.sqlcj.schema.Column mergedColumn(
-        Join join,
+        JoinExpr join,
         ResolvedColumn left,
         org.sqlcj.schema.Column right
     ) {
@@ -1142,12 +1207,12 @@ final class SourceResolver {
      * left column and a right join the right column, which is the value
      * PostgreSQL exposes.
      */
-    private boolean mergedNullability(Join join, boolean leftNullable, boolean rightNullable) {
-        if (join.isLeft()) {
+    private boolean mergedNullability(JoinExpr join, boolean leftNullable, boolean rightNullable) {
+        if (isLeft(join)) {
             return leftNullable;
         }
 
-        if (join.isRight()) {
+        if (isRight(join)) {
             return rightNullable;
         }
 
@@ -1324,25 +1389,31 @@ final class SourceResolver {
      * recorded view, and no modeled table, is rejected here, where every write
      * resolves its target.
      */
-    Source toSource(Table table, Schema schema) {
-        View view = recordedView(table, schema);
+    Source toSource(ScannedQuery scanned, RangeVar table, Schema schema) {
+        View view = recordedView(scanned, table, schema);
 
         if (view != null) {
             throw new UnsupportedOperationException(
-                VIEW_WRITE_REJECTION.formatted(table.getUnquotedName(), viewKind(view))
+                VIEW_WRITE_REJECTION.formatted(
+                    WrittenNames.relation(scanned, table),
+                    viewKind(view)
+                )
             );
         }
 
-        return toSource(table, schema, false);
+        return toSource(scanned, table, schema, false);
     }
 
-    private Source toSource(Table table, Schema schema, boolean nullable) {
+    private Source toSource(
+        ScannedQuery scanned,
+        RangeVar table,
+        Schema schema,
+        boolean nullable
+    ) {
         return new Source(
-            table.getAlias() == null
-                ? table.getUnquotedName()
-                : table.getAlias().getUnquotedName(),
+            WrittenNames.exposed(scanned, table),
             sourceSqlName(table),
-            findSourceTable(schema, table),
+            findSourceTable(scanned, table, schema),
             false,
             nullable
         );
@@ -1350,14 +1421,14 @@ final class SourceResolver {
 
     /**
      * The name PostgreSQL stores for the name one {@code FROM} item exposes,
-     * which is its alias where it writes one and its own name otherwise. The
-     * qualifier reaches only the source itself, so a schema qualifier the item
-     * writes is no part of it.
+     * which is its alias where it writes one and its own name otherwise, and
+     * which PostgreSQL's tree already reports stored. The qualifier reaches only
+     * the source itself, so a schema qualifier the item writes is no part of it.
      */
-    private String sourceSqlName(Table table) {
-        return table.getAlias() == null
-            ? SchemaNamespace.storedName(table.getName())
-            : SchemaNamespace.storedName(table.getAlias().getName());
+    private String sourceSqlName(RangeVar table) {
+        return table.alias() == null
+            ? table.relname()
+            : table.alias().aliasname();
     }
 
     /**
@@ -1372,23 +1443,25 @@ final class SourceResolver {
      * so a name that reaches here and names no modeled table names nothing the
      * schema holds at all.
      */
-    private org.sqlcj.schema.Table findSourceTable(Schema schema, Table table) {
+    private org.sqlcj.schema.Table findSourceTable(
+        ScannedQuery scanned,
+        RangeVar table,
+        Schema schema
+    ) {
         SchemaNamespace namespace = new SchemaNamespace(schema.namespace());
+        String declaredSchema = WrittenNames.schema(scanned, table);
+        String tableName = WrittenNames.relation(scanned, table);
 
-        if (!namespace.isModeled(table)) {
-            String declaredSchema = MultiPartName.unquote(table.getSchemaName());
-
+        if (!namespace.isModeled(declaredSchema)) {
             throw new IllegalArgumentException(
                 OTHER_SCHEMA_SOURCE_REJECTION.formatted(
-                    namespace.declaredName(table),
+                    declaredSchema + "." + tableName,
                     declaredSchema,
                     namespace.name(),
                     declaredSchema
                 )
             );
         }
-
-        String tableName = table.getUnquotedName();
 
         return findTable(schema, tableName)
             .orElseThrow(() -> unmodeledSource(schema, tableName));
@@ -1407,178 +1480,49 @@ final class SourceResolver {
     }
 
     /**
-     * Accepts a bare {@code JOIN} or explicit {@code INNER JOIN}, a
-     * {@code LEFT}, {@code RIGHT}, or {@code FULL} join in its bare or
-     * {@code OUTER} spelling, each of them {@code NATURAL} or with a
-     * {@code USING} list, and a {@code CROSS JOIN}, of one table or derived
-     * source. {@link Join#isInnerJoin()} and {@link Join#isLeft()} also report
-     * shapes that this subset excludes, so every excluded modifier is rejected
-     * explicitly.
+     * Resolves the source one join joins.
      *
-     * <p>The join kind is classified before its source, so a modifier outside
-     * the subset is reported whatever the source it joins.
+     * <p>PostgreSQL's grammar states only the inner, left, right, and full join
+     * kinds this subset supports, and rejects a {@code CROSS JOIN} that carries
+     * a condition or a {@code USING} list and a {@code NATURAL} join that
+     * carries either, so no kind reaches here that this subset excludes.
      *
-     * <p>A {@code LEFT} or {@code FULL} join reads its own joined source as a
-     * row that may be absent, so that source is resolved as null-extended, and
-     * a {@code LATERAL} joined source reads the {@code lateral} level its
-     * clause states.
+     * <p>A {@code LEFT} or {@code FULL} join reads its own joined source as a row
+     * that may be absent, so that source is resolved as null-extended, and a
+     * {@code LATERAL} joined source reads the {@code lateral} level its clause
+     * states.
      */
     private Source requireSupportedJoin(
-        Join join,
+        JoinExpr join,
         String unsupportedSourceRejection,
         Analysis analysis,
         List<Source> commonTableExpressions,
         Scope lateral
     ) {
-        requireSupportedJoinKind(join);
-
         return resolveSource(
-            join.getFromItem(),
+            join.rarg(),
             unsupportedSourceRejection,
             analysis,
             commonTableExpressions,
-            join.isLeft() || join.isFull(),
+            isLeft(join) || isFull(join),
             lateral
         );
     }
 
     /**
-     * Rejects every join kind outside the supported subset, and then each
-     * combination of a supported kind with a condition PostgreSQL does not
-     * give it although the parser reads it. A {@code NATURAL CROSS JOIN},
-     * which is no supported kind at all, keeps the general rejection.
-     */
-    private void requireSupportedJoinKind(Join join) {
-        if (
-            !isSupportedInnerJoin(join)
-                && !isSupportedOuterJoin(join)
-                && !isSupportedCrossJoin(join)
-        ) {
-            throw new UnsupportedOperationException(
-                "Only INNER, LEFT, RIGHT, FULL, and CROSS JOIN clauses are supported."
-            );
-        }
-
-        requireNoCrossJoinUsingList(join);
-        requireNoCrossJoinCondition(join);
-        requireNoNaturalJoinCondition(join);
-    }
-
-    /**
-     * Rejects a {@code USING} list on a {@code CROSS JOIN}, which PostgreSQL
-     * does not have at all although the parser reads it, naming the join that
-     * merges join columns.
-     */
-    private void requireNoCrossJoinUsingList(Join join) {
-        if (join.isCross() && !join.getUsingColumns().isEmpty()) {
-            throw new UnsupportedOperationException(CROSS_JOIN_USING_REJECTION);
-        }
-    }
-
-    /**
-     * Rejects a condition on a {@code CROSS JOIN}, which PostgreSQL does not
-     * have at all although the parser reads it, naming the join that carries
-     * one.
-     */
-    private void requireNoCrossJoinCondition(Join join) {
-        if (join.isCross() && !join.getOnExpressions().isEmpty()) {
-            throw new UnsupportedOperationException(
-                "CROSS JOIN takes no ON condition; write JOIN ... ON."
-            );
-        }
-    }
-
-    /**
-     * Rejects an {@code ON} condition and a {@code USING} list on a
-     * {@code NATURAL} join, which PostgreSQL does not have although the parser
-     * reads both, because {@code NATURAL} states the join columns itself.
-     */
-    private void requireNoNaturalJoinCondition(Join join) {
-        if (
-            join.isNatural()
-                && (!join.getOnExpressions().isEmpty() || !join.getUsingColumns().isEmpty())
-        ) {
-            throw new UnsupportedOperationException(NATURAL_JOIN_CONDITION_REJECTION);
-        }
-    }
-
-    /**
-     * Reports a bare {@code JOIN}, an explicit {@code INNER JOIN}, and a bare
-     * {@code NATURAL JOIN}, which PostgreSQL joins as an inner join and the
-     * parser reports as a {@code NATURAL} join of no named side and no inner
-     * keyword at all, so it is recognized here explicitly.
-     */
-    private boolean isSupportedInnerJoin(Join join) {
-        return (join.isInnerJoin() || join.isNatural())
-            && !join.isOuter()
-            && !join.isLeft()
-            && !join.isRight()
-            && !join.isFull()
-            && !join.isCross()
-            && hasNoOtherJoinModifier(join);
-    }
-
-    /**
-     * Reports a {@code LEFT}, {@code RIGHT}, or {@code FULL} join, whose
-     * {@code OUTER} spelling also sets the {@code OUTER} keyword. Exactly one
-     * side must be named, so the bare {@code OUTER JOIN}, which names none, is
-     * excluded, as is every other qualifier.
-     */
-    private boolean isSupportedOuterJoin(Join join) {
-        return namedOuterSides(join) == 1
-            && !join.isInner()
-            && !join.isCross()
-            && hasNoOtherJoinModifier(join);
-    }
-
-    /** The number of outer join sides one join names. */
-    private int namedOuterSides(Join join) {
-        return (join.isLeft() ? 1 : 0)
-            + (join.isRight() ? 1 : 0)
-            + (join.isFull() ? 1 : 0);
-    }
-
-    /**
-     * Reports a {@code CROSS JOIN}, which joins every row of its sources.
-     * {@code NATURAL CROSS JOIN}, which PostgreSQL does not have although the
-     * parser reads it, is excluded, because a natural join merges the columns
-     * a cross join keeps apart.
-     */
-    private boolean isSupportedCrossJoin(Join join) {
-        return join.isCross()
-            && !join.isInner()
-            && !join.isOuter()
-            && !join.isNatural()
-            && namedOuterSides(join) == 0
-            && hasNoOtherJoinModifier(join);
-    }
-
-    private boolean hasNoOtherJoinModifier(Join join) {
-        return !join.isSimple()
-            && !join.isSemi()
-            && !join.isApply()
-            && !join.isStraight()
-            && !join.isGlobal()
-            && !join.isWindowJoin()
-            && join.getJoinHint() == null;
-    }
-
-    /**
      * The single {@code ON} condition of one join, which may be any boolean
-     * expression. The parser reports no condition for a join written without
-     * one and two conditions for the nested {@code JOIN a JOIN b ON ... ON ...}
-     * form, neither of which states one condition for the joined source.
+     * expression. PostgreSQL's grammar requires a condition of every join this
+     * subset reads one for, so a join that reaches here without one states a
+     * shape no rule above classified.
      */
-    private Expression requireJoinCondition(Join join) {
-        Collection<Expression> onExpressions = join.getOnExpressions();
-
-        if (onExpressions.size() != 1) {
+    private Node requireJoinCondition(JoinExpr join) {
+        if (join.quals() == null) {
             throw new UnsupportedOperationException(
                 "A join requires one ON condition."
             );
         }
 
-        return onExpressions.iterator().next();
+        return join.quals();
     }
 
     /**
@@ -1587,50 +1531,48 @@ final class SourceResolver {
      * as PostgreSQL scopes a join condition, so a reference to a later source
      * or to another group of the same level is an unknown qualifier, and then
      * against each enclosing level. A nested {@code SELECT} is not analyzed
-     * here, which the visitor's
-     * default traversal already leaves unentered, so a subquery of the
-     * condition is analyzed by the predicate rules alone.
+     * here, so a subquery of the condition is analyzed by the predicate rules
+     * alone.
      *
-     * <p>A {@code trim} written without characters, such as
-     * {@code trim(BOTH FROM name)}, has no characters expression, which the
-     * adapter's own traversal dereferences, so the walk stops at such a call
-     * rather than descending into it.
+     * <p>A wildcard reference, such as the {@code x.*} of {@code count(x.*)},
+     * names no column of its own, so the walk leaves it to the rules of the call
+     * that writes it.
      */
-    private void resolveJoinConditionColumns(Expression condition, Scope scope) {
-        condition.accept(
-            new ExpressionVisitorAdapter<Void>() {
+    private void resolveJoinConditionColumns(Node condition, Scope scope) {
+        if (condition instanceof SubLink) {
+            return;
+        }
 
-                @Override
-                public <S> Void visit(net.sf.jsqlparser.schema.Column column, S context) {
-                    resolveColumn(column, scope);
+        if (condition instanceof ColumnRef reference && directColumn(reference) != null) {
+            resolveColumn(reference, scope);
 
-                    return null;
-                }
+            return;
+        }
 
-                @Override
-                public <S> Void visit(TrimFunction trim, S context) {
-                    return trim.getExpression() == null
-                        ? null
-                        : super.visit(trim, context);
-                }
-            }
-        );
+        for (Node child : NodeWalk.children(condition)) {
+            resolveJoinConditionColumns(child, scope);
+        }
     }
 
     /**
      * Reports the column one expression reads directly, and {@code null} when
      * the expression reads none. A reference written with a subscript or a
-     * slice, such as {@code labels[1]} or {@code labels[1:2]}, reads one
-     * element or one range of the column's array value rather than the column,
-     * so it states neither the type nor the name of the column it reads, and
-     * every rule that takes a type or a name from a column leaves it to the
-     * rules of any other expression.
+     * slice, such as {@code labels[1]} or {@code labels[1:2]}, is an indirection
+     * of the reference rather than the reference itself, so it reads one element
+     * or one range of the column's array value, states neither the type nor the
+     * name of the column it reads, and is left to the rules of any other
+     * expression. A wildcard reference names no column either.
      */
-    net.sf.jsqlparser.schema.Column directColumn(Expression expression) {
-        return expression instanceof net.sf.jsqlparser.schema.Column column
-            && column.getArrayConstructor() == null
-                ? column
-                : null;
+    ColumnRef directColumn(Node expression) {
+        if (!(expression instanceof ColumnRef reference)) {
+            return null;
+        }
+
+        List<Node> fields = reference.fields();
+
+        return fields.isEmpty() || fields.get(fields.size() - 1) instanceof A_Star
+            ? null
+            : reference;
     }
 
     /**
@@ -1652,9 +1594,9 @@ final class SourceResolver {
      * reaches it, and an ambiguity it takes part in names it by its group's
      * joined sources.
      */
-    ResolvedColumn resolveColumn(net.sf.jsqlparser.schema.Column column, Scope scope) {
-        String columnName = column.getUnquotedColumnName();
-        String qualifier = qualifier(column);
+    ResolvedColumn resolveColumn(ColumnRef column, Scope scope) {
+        String columnName = columnName(column, scope);
+        String qualifier = qualifier(column, scope);
 
         if (qualifier != null) {
             Source source = findSource(scope, qualifier);
@@ -1701,11 +1643,11 @@ final class SourceResolver {
      * operand, which leaves a reference it cannot resolve to the database.
      */
     Optional<ResolvedColumn> lookupColumn(
-        net.sf.jsqlparser.schema.Column column,
+        ColumnRef column,
         Scope scope
     ) {
-        String columnName = column.getUnquotedColumnName();
-        String qualifier = qualifier(column);
+        String columnName = columnName(column, scope);
+        String qualifier = qualifier(column, scope);
 
         if (qualifier != null) {
             return lookupSource(scope, qualifier)
@@ -1735,12 +1677,20 @@ final class SourceResolver {
             .map(column -> new ResolvedColumn(source, column));
     }
 
-    String qualifier(net.sf.jsqlparser.schema.Column column) {
-        Table table = column.getTable();
+    /**
+     * The name one column reference reads, as the query writes it, which the
+     * tree reports only as the name PostgreSQL stores.
+     */
+    String columnName(ColumnRef column, Scope scope) {
+        return WrittenNames.column(scope.scanned(), column);
+    }
 
-        return table == null || table.getName() == null
-            ? null
-            : table.getUnquotedName();
+    /**
+     * The source qualifier one column reference writes, as the query writes it,
+     * and {@code null} for an unqualified reference.
+     */
+    String qualifier(ColumnRef column, Scope scope) {
+        return WrittenNames.qualifier(scope.scanned(), column);
     }
 
     Source findSource(List<Source> sources, String name) {

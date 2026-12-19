@@ -1,7 +1,7 @@
 package org.sqlcj.schema.parser;
 
-import net.sf.jsqlparser.schema.MultiPartName;
-import net.sf.jsqlparser.schema.Table;
+import org.sqlcj.sql.SqlTokens;
+import org.sqlcj.sql.StoredName;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -42,28 +42,7 @@ public final class SchemaNamespace {
      */
     public boolean isModeled(String declaredSchema) {
         return declaredSchema == null
-            || modeledSchema.equalsIgnoreCase(MultiPartName.unquote(declaredSchema));
-    }
-
-    /**
-     * Reports whether sqlcj models the schema of the table one statement or
-     * query names.
-     */
-    public boolean isModeled(Table table) {
-        return isModeled(table.getSchemaName());
-    }
-
-    /**
-     * The name a diagnostic states for the table one statement or query names:
-     * its own name, qualified with its schema when sqlcj does not model that
-     * schema, each part without its SQL identifier delimiters.
-     */
-    public String declaredName(Table table) {
-        String declaredSchema = table.getSchemaName();
-
-        return isModeled(declaredSchema)
-            ? table.getUnquotedName()
-            : MultiPartName.unquote(declaredSchema) + "." + table.getUnquotedName();
+            || modeledSchema.equalsIgnoreCase(SqlTokens.unquote(declaredSchema));
     }
 
     /**
@@ -103,39 +82,11 @@ public final class SchemaNamespace {
     }
 
     /**
-     * The name PostgreSQL stores for one written identifier, which is the name
-     * an executed statement must write to read the object again: a delimited
-     * name keeps its own letters, with every doubled quote read as one quote,
-     * and every other name is folded to lower case, as PostgreSQL folds an
-     * undelimited identifier.
-     *
-     * <p>Only the ASCII letters are folded, because that is the folding
-     * PostgreSQL performs on the identifiers sqlcj models.
+     * The name PostgreSQL stores for one written identifier; see
+     * {@link StoredName#of(String)}.
      */
     public static String storedName(String writtenName) {
-        if (
-            writtenName.length() >= 2
-                && writtenName.charAt(0) == '"'
-                && writtenName.charAt(writtenName.length() - 1) == '"'
-        ) {
-            return writtenName
-                .substring(1, writtenName.length() - 1)
-                .replace("\"\"", "\"");
-        }
-
-        StringBuilder folded = new StringBuilder(writtenName.length());
-
-        for (int index = 0; index < writtenName.length(); index++) {
-            char character = writtenName.charAt(index);
-
-            folded.append(
-                character >= 'A' && character <= 'Z'
-                    ? (char) (character - 'A' + 'a')
-                    : character
-            );
-        }
-
-        return folded.toString();
+        return StoredName.of(writtenName);
     }
 
     /**
