@@ -1,13 +1,10 @@
 package org.sqlcj.analysis;
 
-import net.sf.jsqlparser.statement.select.ExceptOp;
-import net.sf.jsqlparser.statement.select.IntersectOp;
-import net.sf.jsqlparser.statement.select.MinusOp;
-import net.sf.jsqlparser.statement.select.OrderByElement;
-import net.sf.jsqlparser.statement.select.PlainSelect;
-import net.sf.jsqlparser.statement.select.Select;
-import net.sf.jsqlparser.statement.select.SetOperation;
-import net.sf.jsqlparser.statement.select.SetOperationList;
+import org.sqlcj.pgparser.nodes.ColumnRef;
+import org.sqlcj.pgparser.nodes.Node;
+import org.sqlcj.pgparser.nodes.SelectStmt;
+import org.sqlcj.pgparser.nodes.SetOperation;
+import org.sqlcj.pgparser.nodes.SortBy;
 import org.sqlcj.schema.ColumnType;
 
 import java.util.ArrayList;
@@ -23,12 +20,6 @@ import java.util.Set;
  * query's analysis resolves.
  */
 final class SetOperationResolver {
-
-    /**
-     * The rejection of {@code MINUS}, which PostgreSQL does not have, naming
-     * the operator it spells the same difference with.
-     */
-    private static final String MINUS_REJECTION = "MINUS is not supported; write EXCEPT.";
 
     /**
      * The rejection of a set operation whose branches select different numbers
@@ -100,12 +91,6 @@ final class SetOperationResolver {
      * this set operation is the body of renames the leading columns of, so only
      * it receives {@code listedColumns}.
      *
-     * <p>The parser reports a flat list of branches and operators with no
-     * precedence grouping, and PostgreSQL binds {@code INTERSECT} more tightly
-     * than {@code UNION} and {@code EXCEPT}, so the nullability rules group the
-     * operators themselves. A branch written in parentheses states its own
-     * grouping, as the parser reports it.
-     *
      * <p>An {@code ORDER BY} the parser reports on this list orders this list's
      * own result, so it may name only one of its result columns; the
      * {@code LIMIT} and {@code OFFSET} reported beside it page that same result
@@ -121,52 +106,278 @@ final class SetOperationResolver {
      * is {@code null} for every other set operation.
      */
     AnalyzedSelect analyzeSetOperation(
-        SetOperationList setOperation,
+        SelectStmt setOperation,
         Analysis analysis,
         List<Source> commonTableExpressions,
         boolean namesResultColumns,
         int listedColumns,
         Scope enclosing
     ) {
-        requireSupportedSetOperators(setOperation);
-
-        List<Select> branchSelects = setOperation.getSelects();
-        List<AnalyzedSelect> branches = new ArrayList<>();
-
-        for (int index = 0; index < branchSelects.size(); index++) {
-            branches.add(
-                analyzeSetOperationBranch(
-                    branchSelects.get(index),
-                    analysis,
-                    commonTableExpressions,
-                    namesResultColumns && index == 0,
-                    index == 0 ? listedColumns : 0,
-                    enclosing
-                )
-            );
-        }
-
-        List<org.sqlcj.schema.Column> columns = resolveSetOperationColumns(
-            branches,
-            setOperation.getOperations()
+        ResolvedSetOperation resolved = resolveSetOperation(
+            setOperation,
+            analysis,
+            commonTableExpressions,
+            namesResultColumns,
+            listedColumns,
+            enclosing,
+            null
         );
 
-        requireResultColumnOrdering(setOperation, columns);
+        List<org.sqlcj.schema.Column> columns = resolved.columns();
 
-        analyzer.placeholderResolver.resolvePaginationParameters(setOperation, analysis.placeholders());
+        requireResultColumnOrdering(
+            setOperation,
+            columns,
+            Scope.of(analysis.parsedSql().scanned(), List.of(), commonTableExpressions)
+        );
+
+        analyzer.placeholderResolver.resolvePaginationParameters(
+            setOperation,
+            analysis.placeholders()
+        );
 
         return new AnalyzedSelect(
-            branches.get(0).table(),
+            resolved.branches().get(0).table(),
             new ResolvedProjection(columns, analyzer.projectionResolver.toQueryColumns(columns)),
-            resolveSetOperationRowTable(branches)
+            resolveSetOperationRowTable(resolved.branches())
         );
     }
 
     /**
-     * Analyzes one branch of a set operation, which is classified inside its
-     * own parentheses as a top-level read is: a plain {@code SELECT} follows the
-     * read rules, and a set operation is analyzed as a set operation of its own.
-     * Each parenthesis level of the branch may declare a {@code WITH} list,
+     * One analyzed set operation: the branches it combines, in the order the
+     * query writes them, and the result columns they resolve to.
+     */
+    record ResolvedSetOperation(
+        List<AnalyzedSelect> branches,
+        List<org.sqlcj.schema.Column> columns
+    ) {
+    }
+
+    /**
+     * Resolves one set operation and every operation written inside it, pairing
+     * the two sides' columns by position at each operator.
+     *
+     * <p>PostgreSQL states a set operation as the tree its operators and its
+     * parentheses group, {@code INTERSECT} binding more tightly than
+     * {@code UNION} and {@code EXCEPT}, so the nullability of each result column
+     * follows that tree directly: an {@code INTERSECT} reads {@code NULL} only
+     * where both sides do, a {@code UNION} where either side does, and an
+     * {@code EXCEPT} returns rows of its left side alone, so it keeps that
+     * side's nullability.
+     *
+     * <p>Only the leftmost branch of the whole operation names the result
+     * columns, and only it is the naming projection a column list on the derived
+     * source this operation is the body of renames the leading columns of, so
+     * only it receives {@code namesResultColumns} and {@code listedColumns}.
+     */
+    ResolvedSetOperation resolveSetOperation(
+        SelectStmt setOperation,
+        Analysis analysis,
+        List<Source> commonTableExpressions,
+        boolean namesResultColumns,
+        int listedColumns,
+        Scope enclosing,
+        List<org.sqlcj.schema.Column> firstBranch
+    ) {
+        ResolvedSetOperation left = resolveSetOperationSide(
+            setOperation.larg(),
+            analysis,
+            commonTableExpressions,
+            namesResultColumns,
+            listedColumns,
+            enclosing,
+            firstBranch
+        );
+
+        List<org.sqlcj.schema.Column> first = firstBranch == null
+            ? left.branches().get(0).columns()
+            : firstBranch;
+
+        ResolvedSetOperation right = resolveSetOperationSide(
+            setOperation.rarg(),
+            analysis,
+            commonTableExpressions,
+            false,
+            0,
+            enclosing,
+            first
+        );
+
+        List<AnalyzedSelect> branches = new ArrayList<>(left.branches());
+
+        branches.addAll(right.branches());
+
+        return new ResolvedSetOperation(
+            List.copyOf(branches),
+            combineSetOperationColumns(
+                setOperation.op(),
+                left.columns(),
+                right.columns(),
+                left.branches().size(),
+                first
+            )
+        );
+    }
+
+    /**
+     * Resolves one side of a set operation, which is either a nested operation
+     * or one branch analyzed as a query of its own.
+     */
+    ResolvedSetOperation resolveSetOperationSide(
+        SelectStmt side,
+        Analysis analysis,
+        List<Source> commonTableExpressions,
+        boolean namesResultColumns,
+        int listedColumns,
+        Scope enclosing,
+        List<org.sqlcj.schema.Column> firstBranch
+    ) {
+        if (side.op() != SetOperation.SETOP_NONE) {
+            ResolvedSetOperation nested = resolveSetOperation(
+                side,
+                analysis,
+                commonTableExpressions,
+                namesResultColumns,
+                listedColumns,
+                enclosing,
+                firstBranch
+            );
+
+            resolveOwnClauses(side, nested.columns(), analysis, commonTableExpressions);
+
+            return nested;
+        }
+
+        AnalyzedSelect branch = analyzeSetOperationBranch(
+            side,
+            analysis,
+            commonTableExpressions,
+            namesResultColumns,
+            listedColumns,
+            enclosing
+        );
+
+        return new ResolvedSetOperation(List.of(branch), branch.columns());
+    }
+
+    /**
+     * Resolves the clauses one nested set operation writes of its own, which are
+     * the {@code ORDER BY} that orders its own result and the {@code LIMIT} and
+     * {@code OFFSET} that page it.
+     *
+     * <p>PostgreSQL states a nested operation and the left side of a longer
+     * chain as the same kind of node, and only one written in parentheses with
+     * clauses of its own states any, so the clauses themselves say which it is.
+     * The outermost operation's clauses are resolved by its own caller, so none
+     * is resolved twice.
+     */
+    private void resolveOwnClauses(
+        SelectStmt setOperation,
+        List<org.sqlcj.schema.Column> columns,
+        Analysis analysis,
+        List<Source> commonTableExpressions
+    ) {
+        if (
+            setOperation.sortClause().isEmpty()
+                && setOperation.limitCount() == null
+                && setOperation.limitOffset() == null
+        ) {
+            return;
+        }
+
+        requireResultColumnOrdering(
+            setOperation,
+            columns,
+            Scope.of(analysis.parsedSql().scanned(), List.of(), commonTableExpressions)
+        );
+
+        analyzer.placeholderResolver.resolvePaginationParameters(
+            setOperation,
+            analysis.placeholders()
+        );
+    }
+
+    /**
+     * The result columns of one operator, which pair its two sides' columns by
+     * position, so both sides must state the same number of them. The name and
+     * the stored name are the left side's, which are the leftmost branch's
+     * throughout, and {@code leftBranches} is how many branches that side
+     * combines, so a count rejection names the branch the query writes.
+     *
+     * <p>{@code firstBranch} is the leftmost branch of the whole operation,
+     * which a type rejection names whatever operator the conflicting pair stands
+     * at, so the diagnostic reads as it does for a set operation of two
+     * branches.
+     */
+    private List<org.sqlcj.schema.Column> combineSetOperationColumns(
+        SetOperation operator,
+        List<org.sqlcj.schema.Column> left,
+        List<org.sqlcj.schema.Column> right,
+        int leftBranches,
+        List<org.sqlcj.schema.Column> firstBranch
+    ) {
+        if (left.size() != right.size()) {
+            throw new UnsupportedOperationException(
+                SET_OPERATION_COLUMN_COUNT_REJECTION.formatted(
+                    left.size(),
+                    leftBranches + 1,
+                    right.size()
+                )
+            );
+        }
+
+        List<org.sqlcj.schema.Column> columns = new ArrayList<>();
+
+        for (int index = 0; index < left.size(); index++) {
+            org.sqlcj.schema.Column first = left.get(index);
+            org.sqlcj.schema.Column column = right.get(index);
+            org.sqlcj.schema.Column resolved = resolveSetOperationColumnType(
+                firstBranch.get(index),
+                first,
+                column
+            );
+
+            columns.add(
+                new org.sqlcj.schema.Column(
+                    first.name(),
+                    resolved.type(),
+                    resolveSetOperationNullability(
+                        operator,
+                        first.nullable(),
+                        column.nullable()
+                    ),
+                    null,
+                    resolved.enumType(),
+                    resolved.array(),
+                    resolved.blankPadded(),
+                    first.sqlName()
+                )
+            );
+        }
+
+        return List.copyOf(columns);
+    }
+
+    /**
+     * The nullability of one result column at one operator, from the nullability
+     * its two sides state.
+     */
+    private boolean resolveSetOperationNullability(
+        SetOperation operator,
+        boolean left,
+        boolean right
+    ) {
+        return switch (operator) {
+            case SETOP_INTERSECT -> left && right;
+            case SETOP_EXCEPT -> left;
+            default -> left || right;
+        };
+    }
+
+    /**
+     * Analyzes one branch of a set operation: a plain {@code SELECT} follows the
+     * read rules, and a set operation written in parentheses is analyzed as a
+     * set operation of its own. The branch may declare a {@code WITH} list,
      * which is analyzed beside the common table expressions in scope around it.
      *
      * <p>{@code listedColumns} is the number of leading columns a column list
@@ -178,37 +389,22 @@ final class SetOperationResolver {
      * is {@code null} for every other branch.
      */
     AnalyzedSelect analyzeSetOperationBranch(
-        Select branch,
+        SelectStmt branch,
         Analysis analysis,
         List<Source> commonTableExpressions,
         boolean namesResultColumns,
         int listedColumns,
         Scope enclosing
     ) {
-        List<Select> selects = analyzer.parenthesisLevels(branch);
-
         List<Source> branchCommonTableExpressions = analyzer.analyzeCommonTableExpressions(
-            selects,
+            branch.withClause(),
             analysis,
             commonTableExpressions
         );
 
-        Select enclosed = selects.get(selects.size() - 1);
-
-        if (enclosed instanceof PlainSelect plainSelect) {
-            return analyzer.analyzePlainSelect(
-                plainSelect,
-                analysis,
-                branchCommonTableExpressions,
-                namesResultColumns,
-                listedColumns,
-                enclosing
-            );
-        }
-
-        if (enclosed instanceof SetOperationList nested) {
+        if (branch.op() != SetOperation.SETOP_NONE) {
             return analyzeSetOperation(
-                nested,
+                branch,
                 analysis,
                 branchCommonTableExpressions,
                 namesResultColumns,
@@ -217,42 +413,14 @@ final class SetOperationResolver {
             );
         }
 
-        throw new UnsupportedOperationException(QueryAnalyzer.UNSUPPORTED_STATEMENT_REJECTION);
-    }
-
-    /**
-     * Requires every operator of one set operation to be an operator
-     * PostgreSQL has, which {@code MINUS} is not, so the difference is written
-     * as PostgreSQL spells it.
-     */
-    void requireSupportedSetOperators(SetOperationList setOperation) {
-        for (SetOperation operator : setOperation.getOperations()) {
-            if (operator instanceof MinusOp) {
-                throw new UnsupportedOperationException(MINUS_REJECTION);
-            }
-        }
-    }
-
-    /**
-     * Resolves the result columns of one set operation, which pair with the
-     * leftmost branch's columns by position, so every branch must select the
-     * same number of them.
-     */
-    List<org.sqlcj.schema.Column> resolveSetOperationColumns(
-        List<AnalyzedSelect> branches,
-        List<SetOperation> operators
-    ) {
-        requireSameSetOperationColumnCounts(branches);
-
-        List<org.sqlcj.schema.Column> first = branches.get(0).columns();
-
-        List<org.sqlcj.schema.Column> columns = new ArrayList<>();
-
-        for (int index = 0; index < first.size(); index++) {
-            columns.add(resolveSetOperationColumn(branches, operators, index));
-        }
-
-        return List.copyOf(columns);
+        return analyzer.analyzePlainSelect(
+            branch,
+            analysis,
+            branchCommonTableExpressions,
+            namesResultColumns,
+            listedColumns,
+            enclosing
+        );
     }
 
     /**
@@ -277,44 +445,6 @@ final class SetOperationResolver {
                 );
             }
         }
-    }
-
-    /**
-     * Resolves one result column of a set operation from the column each branch
-     * selects in that position: its name is the leftmost branch's, its type is
-     * the type every branch's resolves to, and its nullability follows the
-     * operators.
-     */
-    private org.sqlcj.schema.Column resolveSetOperationColumn(
-        List<AnalyzedSelect> branches,
-        List<SetOperation> operators,
-        int index
-    ) {
-        org.sqlcj.schema.Column first = branches.get(0).columns().get(index);
-        org.sqlcj.schema.Column resolved = first;
-
-        List<Boolean> nullability = new ArrayList<>();
-
-        nullability.add(first.nullable());
-
-        for (int branch = 1; branch < branches.size(); branch++) {
-            org.sqlcj.schema.Column column = branches.get(branch).columns().get(index);
-
-            resolved = resolveSetOperationColumnType(first, resolved, column);
-
-            nullability.add(column.nullable());
-        }
-
-        return new org.sqlcj.schema.Column(
-            first.name(),
-            resolved.type(),
-            resolveSetOperationNullability(nullability, operators),
-            null,
-            resolved.enumType(),
-            resolved.array(),
-            resolved.blankPadded(),
-            first.sqlName()
-        );
     }
 
     /**
@@ -454,55 +584,6 @@ final class SetOperationResolver {
     }
 
     /**
-     * Resolves the nullability of one result column from each branch's, in
-     * branch order, and the operators between them.
-     *
-     * <p>{@code INTERSECT} binds more tightly than {@code UNION} and
-     * {@code EXCEPT}, as it does in PostgreSQL, so consecutive
-     * {@code INTERSECT} branches form one group, which reads {@code NULL} only
-     * where every branch in it does. The groups then fold left to right: a
-     * {@code UNION} reads {@code NULL} where either side does, and an
-     * {@code EXCEPT} returns rows of its left side alone, so it keeps that
-     * side's nullability.
-     */
-    private boolean resolveSetOperationNullability(
-        List<Boolean> branchNullability,
-        List<SetOperation> operators
-    ) {
-        List<Boolean> groups = new ArrayList<>();
-        List<SetOperation> groupOperators = new ArrayList<>();
-
-        boolean group = branchNullability.get(0);
-
-        for (int index = 0; index < operators.size(); index++) {
-            boolean next = branchNullability.get(index + 1);
-
-            if (operators.get(index) instanceof IntersectOp) {
-                group = group && next;
-
-                continue;
-            }
-
-            groups.add(group);
-            groupOperators.add(operators.get(index));
-
-            group = next;
-        }
-
-        groups.add(group);
-
-        boolean nullable = groups.get(0);
-
-        for (int index = 0; index < groupOperators.size(); index++) {
-            nullable = groupOperators.get(index) instanceof ExceptOp
-                ? nullable
-                : nullable || groups.get(index + 1);
-        }
-
-        return nullable;
-    }
-
-    /**
      * Reports the table whose complete row a set operation returns, which is
      * the table every branch returns whole, and {@code null} when any branch
      * returns a result of its own, because a set operation's column belongs to
@@ -572,32 +653,28 @@ final class SetOperationResolver {
      * database as written, as an ordering item of a plain read does.
      */
     void requireResultColumnOrdering(
-        SetOperationList setOperation,
-        List<org.sqlcj.schema.Column> columns
+        SelectStmt setOperation,
+        List<org.sqlcj.schema.Column> columns,
+        Scope scope
     ) {
-        List<OrderByElement> orderByElements = setOperation.getOrderByElements();
-
-        if (orderByElements == null) {
-            return;
-        }
-
-        for (OrderByElement orderByElement : orderByElements) {
-            net.sf.jsqlparser.schema.Column column = analyzer.sources.directColumn(orderByElement.getExpression());
+        for (Node item : setOperation.sortClause()) {
+            SortBy orderByElement = (SortBy) item;
+            ColumnRef column = analyzer.sources.directColumn(orderByElement.node());
 
             if (column == null) {
                 continue;
             }
 
-            boolean named = analyzer.sources.qualifier(column) == null
-                && columns.stream().anyMatch(
-                    resultColumn -> resultColumn.name()
-                        .equalsIgnoreCase(column.getUnquotedColumnName())
-                );
+            String columnName = analyzer.sources.columnName(column, scope);
+
+            boolean named = analyzer.sources.qualifier(column, scope) == null
+                && columns.stream()
+                    .anyMatch(resultColumn -> resultColumn.name().equalsIgnoreCase(columnName));
 
             if (!named) {
                 throw new UnsupportedOperationException(
                     SET_OPERATION_ORDER_BY_REJECTION.formatted(
-                        analyzer.written(orderByElement),
+                        scope.scanned().written(orderByElement),
                         columns.get(0).name()
                     )
                 );

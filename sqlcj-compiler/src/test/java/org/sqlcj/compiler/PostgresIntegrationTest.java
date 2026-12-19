@@ -924,7 +924,7 @@ class PostgresIntegrationTest {
 
     /**
      * The second migration file, without the {@code COMMENT ON TYPE} statement
-     * JSqlParser does not parse, so that the directory loads.
+     * sqlcj does not model, so that the directory loads.
      */
     private static final String STAGE_MIGRATION = """
         CREATE TYPE stage_setting AS ENUM ('indoor', 'outdoor');

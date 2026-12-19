@@ -544,6 +544,8 @@ class QueryAnalyzerTest {
                 false
             ),
             view("unreadable_view", "SELEC id FROM users"),
+            view("table_command_view", "TABLE users"),
+            view("nested_table_command_view", "SELECT * FROM (TABLE users) s"),
             view("missing_column_view", "SELECT nickname FROM users"),
             view("placeholder_view", "SELECT id FROM users WHERE id = $1"),
             view("long_list_view", "SELECT id, name FROM users", List.of("a", "b", "c")),
@@ -882,15 +884,18 @@ class QueryAnalyzerTest {
     /**
      * A query form PostgreSQL's own grammar does not read fails with
      * PostgreSQL's own message before the analysis reads it at all. Each of
-     * these forms was rejected by the analysis while JSqlParser read it: a
+     * these forms was rejected by the analysis while the compiler read its own
+     * parse tree: a
      * join qualifier of another dialect, a join written without its condition,
      * {@code MINUS} at any depth, a multi-table {@code UPDATE} and a joined
      * {@code DELETE}, an aliased {@code RETURNING *}, an insert row source
      * outside the subset, {@code COUNT(DISTINCT *)} and {@code COUNT(ALL *)},
      * {@code IGNORE NULLS}, a list predicate outside the shape this subset
      * reads, MySQL's two-value {@code LIMIT}, a cast in the count of
-     * {@code FETCH FIRST}, which PostgreSQL takes parenthesized, and a
-     * {@code FLOAT} precision PostgreSQL rejects.
+     * {@code FETCH FIRST}, which PostgreSQL takes parenthesized, a
+     * {@code FLOAT} precision PostgreSQL rejects, and an {@code EXISTS} of a
+     * {@code ?}, which reads no further with that {@code ?} written as a
+     * parameter either, because {@code EXISTS} takes a parenthesized subquery.
      */
     @ParameterizedTest
     @CsvSource(
@@ -972,7 +977,8 @@ class QueryAnalyzerTest {
             "SELECT id FROM users ORDER BY id FETCH FIRST $1::int ROWS ONLY"
                 + "|syntax error at or near \"::\"",
             "SELECT id FROM users WHERE id = :value::float(54)"
-                + "|precision for type float must be less than 54 bits"
+                + "|precision for type float must be less than 54 bits",
+            "SELECT exists ? FROM users|syntax error at or near \"FROM\""
         }
     )
     void shouldRejectAQueryFormPostgresqlDoesNotRead(String sql, String reason) {
@@ -1934,11 +1940,13 @@ class QueryAnalyzerTest {
             "SELECT id FROM users WHERE name NOT ILIKE $1"
                 + "|A negated LIKE pattern placeholder is not supported.",
             "SELECT id FROM users WHERE name SIMILAR TO $1"
-                + "|Only LIKE and ILIKE pattern placeholders are supported, but was: SIMILAR_TO",
+                + "|Cannot infer the type of $1 in SIMILAR TO $1;"
+                + " state it with a cast, such as $1::<type>",
             "SELECT id FROM users WHERE name LIKE $1 ESCAPE '!'"
-                + "|A LIKE pattern placeholder must not have an ESCAPE clause.",
+                + "|Cannot infer the type of $1 in LIKE $1 ESCAPE '!';"
+                + " state it with a cast, such as $1::<type>",
             "SELECT id FROM users WHERE name LIKE BINARY $1"
-                + "|A binary LIKE pattern placeholder is not supported.",
+                + "|Placeholder $1 has unsupported cast type BINARY",
             "SELECT id FROM users WHERE id LIKE $1"
                 + "|A LIKE pattern placeholder requires a VARCHAR, TEXT, or CITEXT column,"
                 + " but id is BIGINT.",
@@ -2428,8 +2436,7 @@ class QueryAnalyzerTest {
     @ValueSource(
         strings = {
             "SELECT id FROM users ORDER BY id LIMIT $1 + 1",
-            "SELECT id FROM users ORDER BY id OFFSET $1 + 1",
-            "SELECT id FROM users ORDER BY id FETCH FIRST $1 ROWS ONLY"
+            "SELECT id FROM users ORDER BY id OFFSET $1 + 1"
         }
     )
     void shouldRejectPlaceholderInUnsupportedPaginationValue(String sql) {
@@ -3346,7 +3353,7 @@ class QueryAnalyzerTest {
             "SELECT active FROM users GROUP BY active HAVING max(tags) > :n|max(tags) > :n",
             "SELECT active FROM users GROUP BY active HAVING active > :n|active > :n",
             "SELECT active FROM users GROUP BY active HAVING count(*) > :n * 2"
-                + "|count(*) > :n * 2"
+                + "|:n * 2"
         }
     )
     void shouldRejectAHavingPlaceholderNoAggregateTypes(String sql, String written) {
@@ -3589,11 +3596,7 @@ class QueryAnalyzerTest {
             "SELECT metadata ->> 'a' -> 'b' AS k FROM users"
                 + "|Cannot infer the type of metadata ->> 'a' -> 'b' in SELECT;"
                 + " state it with a cast and an alias,"
-                + " such as (metadata ->> 'a' -> 'b')::<type> AS k",
-            "SELECT (metadata ->> 'k') AS k FROM users"
-                + "|Cannot infer the type of (metadata ->> 'k') in SELECT;"
-                + " state it with a cast and an alias,"
-                + " such as ((metadata ->> 'k'))::<type> AS k"
+                + " such as (metadata ->> 'a' -> 'b')::<type> AS k"
         }
     )
     void shouldRejectAProjectedJsonPathThatReadsNoText(String sql, String message) {
@@ -3938,9 +3941,14 @@ class QueryAnalyzerTest {
     /**
      * The computed-projection rejection quotes the user's own expression and
      * alias rather than a fixed example: the expression as the query writes it,
-     * cast directly where it is a function call and in parentheses otherwise,
-     * followed by {@code <type>} for the user to fill in and the query's own
-     * alias, or {@code <alias>} where the query writes none.
+     * cast directly where the query writes it as a call, a {@code nullif}
+     * PostgreSQL states as an operation of its own included, and in parentheses
+     * otherwise, followed by {@code <type>} for the user to fill in and the
+     * query's own alias, or {@code <alias>} where the query writes none.
+     *
+     * <p>A value function is quoted with the precision it writes, which
+     * PostgreSQL states in the node rather than as a location, so the alias
+     * written after that precision is the query's own.
      */
     @Test
     void shouldQuoteTheProjectionAndItsAliasInTheComputedProjectionRejection() {
@@ -3949,6 +3957,27 @@ class QueryAnalyzerTest {
                 + " state it with a cast and an alias,"
                 + " such as initcap(name)::<type> AS cased",
             aggregateRejection("SELECT initcap(name) AS cased FROM users")
+        );
+
+        assertEquals(
+            "Cannot infer the type of nullif(score, 0) in SELECT;"
+                + " state it with a cast and an alias,"
+                + " such as nullif(score, 0)::<type> AS s",
+            aggregateRejection("SELECT nullif(score, 0) AS s FROM users")
+        );
+
+        assertEquals(
+            "Cannot infer the type of current_timestamp(3) in SELECT;"
+                + " state it with a cast and an alias,"
+                + " such as (current_timestamp(3))::<type> AS d",
+            aggregateRejection("SELECT current_timestamp(3) AS d FROM users")
+        );
+
+        assertEquals(
+            "Cannot infer the type of current_date in SELECT;"
+                + " state it with a cast and an alias,"
+                + " such as (current_date)::<type> AS <alias>",
+            aggregateRejection("SELECT current_date FROM users")
         );
 
         assertEquals(
@@ -7353,27 +7382,19 @@ class QueryAnalyzerTest {
     }
 
     /**
-     * Each inner, left, right, and full join carries exactly one {@code ON}
-     * condition. The parser reports two for the nested
-     * {@code JOIN a JOIN b ON ... ON ...} form. A {@code NATURAL INNER JOIN},
-     * which the parser reads as an {@code INNER JOIN} with no condition, keeps
-     * the same rejection, because accepting it would analyze a cross join
-     * PostgreSQL does not run. A join written without a condition at all is
-     * rejected by PostgreSQL's own grammar.
+     * A join written as the right side of another join states a source kind
+     * this subset does not model, which PostgreSQL reads the doubled
+     * {@code JOIN ... JOIN ... ON ... ON ...} spelling as, so it keeps the
+     * rejection every other unmodeled join source states. A join written
+     * without a condition at all is rejected by PostgreSQL's own grammar.
      */
-    @ParameterizedTest
-    @ValueSource(
-        strings = {
-            "NATURAL INNER JOIN profiles p",
-            "JOIN profiles p JOIN orders o ON o.user_id = u.id ON p.user_id = u.id"
-        }
-    )
-    void shouldRejectJoinWithoutOneOnCondition(String joinClause) {
+    @Test
+    void shouldRejectARightNestedJoin() {
         String sql = """
             SELECT u.id
             FROM users u
-            %s
-            """.formatted(joinClause);
+            JOIN profiles p JOIN orders o ON o.user_id = u.id ON p.user_id = u.id
+            """;
 
         Query query = new Query("ListIds", QueryType.MANY, sql);
         ParsedSql parsedSql = PARSER.parse(sql);
@@ -7384,8 +7405,193 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "A join requires one ON condition.",
+            "Only table join sources are supported.",
             exception.getMessage()
+        );
+    }
+
+    /**
+     * {@code NATURAL INNER JOIN} is the {@code NATURAL JOIN} PostgreSQL states
+     * it identically to, so it merges the columns its two sides share exactly as
+     * the bare spelling does.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { "NATURAL JOIN", "NATURAL INNER JOIN" })
+    void shouldMergeTheJoinColumnsOfEveryNaturalJoinSpelling(String joinClause) {
+        String sql = """
+            SELECT *
+            FROM users u
+            %s profiles p
+            """.formatted(joinClause);
+
+        QueryModel model = analyzer.analyze(
+            new Query("ListIds", QueryType.MANY, sql),
+            PARSER.parse(sql),
+            joinSchema
+        );
+
+        assertEquals(
+            analyzer.analyze(
+                new Query("ListIds", QueryType.MANY, sql.replace(joinClause, "NATURAL JOIN")),
+                PARSER.parse(sql.replace(joinClause, "NATURAL JOIN")),
+                joinSchema
+            )
+                .columns(),
+            model.columns()
+        );
+    }
+
+    /**
+     * The spellings PostgreSQL states identically to a form this subset already
+     * supports analyze to that form's own model: parentheses around a join
+     * group, around a subquery source, around a cast operand, and around a JSON
+     * path state nothing of their own; {@code SOME} is the operator {@code ANY}
+     * is; {@code FETCH FIRST ... ROWS ONLY} is {@code LIMIT}; and
+     * {@code = ANY (SELECT ...)} is the subquery predicate {@code IN (SELECT ...)}
+     * is.
+     *
+     * <p>A typed literal is the cast of its own string, which PostgreSQL states
+     * it as, so it takes that cast's result type.
+     *
+     * <p>Each of these was rejected while the compiler read its own parse tree,
+     * which kept a distinction PostgreSQL's grammar does not.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "SELECT s.id FROM ((SELECT id FROM users)) s"
+                + "|SELECT s.id FROM (SELECT id FROM users) s",
+            "SELECT id FROM users WHERE id = SOME($1)"
+                + "|SELECT id FROM users WHERE id = ANY($1)",
+            "SELECT id FROM users ORDER BY id FETCH FIRST $1 ROWS ONLY"
+                + "|SELECT id FROM users ORDER BY id LIMIT $1",
+            "SELECT (document ->> 'k') AS k FROM users"
+                + "|SELECT document ->> 'k' AS k FROM users",
+            "SELECT id FROM users ORDER BY (:sort)::int"
+                + "|SELECT id FROM users ORDER BY :sort::int",
+            "SELECT id FROM users WHERE id = ANY (SELECT parent_id FROM users p WHERE p.name = :n)"
+                + "|SELECT id FROM users WHERE id IN (SELECT parent_id FROM users p"
+                + " WHERE p.name = :n)",
+            "SELECT interval '1 day' AS v FROM users|SELECT '1 day'::interval AS v FROM users",
+            "SELECT date '2026-12-19' AS v FROM users|SELECT '2026-12-19'::date AS v FROM users",
+            "SELECT timestamp '2026-12-19 10:00' AS v FROM users"
+                + "|SELECT '2026-12-19 10:00'::timestamp AS v FROM users",
+            "SELECT boolean 'true' AS v FROM users|SELECT 'true'::boolean AS v FROM users"
+        }
+    )
+    void shouldAnalyzeASpellingPostgresStatesAsASupportedFormAlike(
+        String written,
+        String equivalent
+    ) {
+        QueryModel model = analyzer.analyze(
+            new Query("ListIds", QueryType.MANY, written),
+            PARSER.parse(written),
+            anyListSchema
+        );
+
+        QueryModel expected = analyzer.analyze(
+            new Query("ListIds", QueryType.MANY, equivalent),
+            PARSER.parse(equivalent),
+            anyListSchema
+        );
+
+        assertEquals(expected.columns(), model.columns());
+        assertEquals(expected.parameters(), model.parameters());
+    }
+
+    /**
+     * The {@code TABLE t} command is no supported read, although PostgreSQL
+     * states it identically to the {@code SELECT * FROM t} it is short for: it
+     * writes no wildcard token, so the executed statement would keep
+     * {@code TABLE t} and read the columns a later migration adds in place of
+     * the ones analyzed. It is rejected wherever the query writes it, because
+     * the {@code TABLE} keyword PostgreSQL reserves opens nothing else in a read
+     * or a write.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "TABLE users",
+            "table users",
+            "(TABLE users)",
+            "((TABLE users))",
+            "TABLE ONLY users",
+            "WITH a AS (TABLE users) SELECT id FROM a",
+            "SELECT id FROM (TABLE users) u",
+            "SELECT id FROM users UNION TABLE users",
+            "SELECT id FROM users WHERE id IN (TABLE users)",
+            "INSERT INTO users TABLE users",
+            "UPDATE users SET name = 'x' FROM (TABLE users) u WHERE u.id = users.id",
+            "DELETE FROM users WHERE id IN (TABLE users)"
+        }
+    )
+    void shouldRejectTheTableCommand(String sql) {
+        Query query = new Query("ListUsers", QueryType.MANY, sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
+
+        UnsupportedOperationException exception = assertThrows(
+            UnsupportedOperationException.class,
+            () -> analyzer.analyze(query, parsedSql, anyListSchema)
+        );
+
+        assertEquals(
+            "Only SELECT, INSERT, UPDATE, and DELETE statements are supported.",
+            exception.getMessage()
+        );
+    }
+
+    /**
+     * A result alias is the one position the grammar takes a reserved keyword
+     * in, written with or without {@code AS}, so an item aliased {@code table}
+     * selects its column under that name and is no {@code TABLE} command. A
+     * quoted {@code "table"} is no keyword at all.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT id AS table FROM users",
+            "SELECT id table FROM users",
+            "SELECT id AS \"table\" FROM users"
+        }
+    )
+    void shouldReadATableAliasAsTheResultColumnName(String sql) {
+        QueryModel model = analyzer.analyze(
+            new Query("ListUsers", QueryType.MANY, sql),
+            PARSER.parse(sql),
+            anyListSchema
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("table", ColumnType.BIGINT, false)),
+            model.columns()
+        );
+    }
+
+    /**
+     * Parentheses around a join group written beside another source state
+     * nothing of their own, so the group reads the same sources in the same
+     * order as the unparenthesized spelling.
+     */
+    @Test
+    void shouldAnalyzeAParenthesizedJoinGroupAsTheUnparenthesizedOne() {
+        String written = "SELECT u.id FROM users u, (users b JOIN active_users a ON a.id = b.id)";
+        String equivalent = "SELECT u.id FROM users u, users b JOIN active_users a ON a.id = b.id";
+
+        assertEquals(
+            analyzer.analyze(
+                new Query("ListIds", QueryType.MANY, equivalent),
+                PARSER.parse(equivalent),
+                viewSchema
+            )
+                .columns(),
+            analyzer.analyze(
+                new Query("ListIds", QueryType.MANY, written),
+                PARSER.parse(written),
+                viewSchema
+            )
+                .columns()
         );
     }
 
@@ -10515,7 +10721,7 @@ class QueryAnalyzerTest {
             "SELECT id FROM users ORDER BY id FETCH FIRST (:pageSize::int) ROWS ONLY"
                 + "|pageSize|INTEGER",
             "SELECT id FROM users ORDER BY id LIMIT LEAST($1::int, 100)|param1|INTEGER",
-            "SELECT id FROM users ORDER BY id FETCH FIRST ($1::int) ROWS ONLY|param1|INTEGER"
+            "SELECT id FROM users ORDER BY id FETCH FIRST ($1::int) ROWS ONLY|limit|INTEGER"
         }
     )
     void shouldResolveCastPlaceholderOfEveryReadClause(String sql, String name, ColumnType type) {
@@ -10695,11 +10901,7 @@ class QueryAnalyzerTest {
         value = {
             "SELECT id FROM users ORDER BY $1|$1|ORDER BY",
             "SELECT id FROM users ORDER BY CASE WHEN :sort = 'name' THEN name END"
-                + "|:sort|:sort = 'name'",
-            "SELECT id FROM users ORDER BY (:sort)::int|:sort|(:sort)::int",
-            "SELECT id FROM users"
-                + " WHERE id = ANY (SELECT user_id FROM orders WHERE orders.id = :id)"
-                + "|:id|orders.id = :id"
+                + "|:sort|:sort = 'name'"
         }
     )
     void shouldRejectUncastPlaceholderOutsideTheAnalyzedClauses(
@@ -10800,7 +11002,7 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Cannot infer the type of :q in name LIKE '%' || :q || '%';"
+            "Cannot infer the type of :q in '%' || :q;"
                 + " state it with a cast, such as :q::<type>",
             exception.getMessage()
         );
@@ -11309,44 +11511,41 @@ class QueryAnalyzerTest {
     }
 
     /**
-     * A selected or returned item the parser read as a date unit is a word it
-     * reserves standing where a name was written, which is an alias written
-     * without {@code AS} after it, so it is rejected naming that word as the
-     * query writes it and the two ways to write it, rather than with a cast
-     * hint. Only {@code year}, {@code month}, {@code day}, {@code hour},
-     * {@code minute}, and {@code second} are read that way.
+     * The six words a date unit may be written with — {@code year},
+     * {@code month}, {@code day}, {@code hour}, {@code minute}, and
+     * {@code second} — are ordinary names wherever a name was written, so an
+     * item that writes one and an alias after it selects that column under that
+     * alias. PostgreSQL reserves none of them in this position; a word the
+     * schema has no column of keeps the unknown-column rejection every other
+     * name does.
      */
     @ParameterizedTest
     @CsvSource(
         delimiter = '|',
         value = {
-            "SELECT day d FROM events"
-                + "|Cannot read day as a name here; quote it as \"day\","
-                + " or qualify a column as <table>.day",
-            "SELECT Day d FROM events"
-                + "|Cannot read Day as a name here; quote it as \"day\","
-                + " or qualify a column as <table>.Day",
-            "SELECT second s FROM events"
-                + "|Cannot read second as a name here; quote it as \"second\","
-                + " or qualify a column as <table>.second",
-            "INSERT INTO events (id, day) VALUES ($1, $2) RETURNING day d"
-                + "|Cannot read day as a name here; quote it as \"day\","
-                + " or qualify a column as <table>.day",
-            "INSERT INTO events (id, day) VALUES ($1, $2) RETURNING Day d"
-                + "|Cannot read Day as a name here; quote it as \"day\","
-                + " or qualify a column as <table>.Day"
+            "MANY|SELECT day d FROM events|d",
+            "MANY|SELECT Day d FROM events|d",
+            "ONE|INSERT INTO events (id, day) VALUES ($1, $2) RETURNING day d|d",
+            "ONE|INSERT INTO events (id, day) VALUES ($1, $2) RETURNING Day d|d"
         }
     )
-    void shouldRejectADateUnitWordWrittenWhereANameWas(String sql, String message) {
-        Query query = new Query("ReadEvents", QueryType.MANY, sql);
-        ParsedSql parsedSql = PARSER.parse(sql);
-
-        UnsupportedOperationException exception = assertThrows(
-            UnsupportedOperationException.class,
-            () -> analyzer.analyze(query, parsedSql, keywordNameSchema)
+    void shouldReadADateUnitWordWrittenWhereANameWasAsThatColumn(
+        QueryType type,
+        String sql,
+        String column
+    ) {
+        QueryModel model = analyzer.analyze(
+            new Query("ReadEvents", type, sql),
+            PARSER.parse(sql),
+            keywordNameSchema
         );
 
-        assertEquals(message, exception.getMessage());
+        assertEquals(
+            List.of(column),
+            model.columns().stream()
+                .map(QueryColumn::name)
+                .toList()
+        );
     }
 
     /**
@@ -11433,9 +11632,10 @@ class QueryAnalyzerTest {
     }
 
     /**
-     * A {@code ?} written where no operand follows it, and a {@code ?} that
-     * states a row count, are the anonymous placeholder and no key-existence
-     * operator, so the words around them keep their keyword meaning and the
+     * A {@code ?} PostgreSQL's grammar reads a value at, such as one written
+     * where no operand follows it or one that states a row count or a window
+     * frame's bound, is the anonymous placeholder and no key-existence
+     * operator, so the words around it keep their keyword meaning and the
      * placeholder is rejected as it is today.
      */
     @ParameterizedTest
@@ -11443,9 +11643,11 @@ class QueryAnalyzerTest {
         strings = {
             "SELECT id FROM events WHERE day > now() - interval ?",
             "SELECT id FROM events WHERE id = prior ?",
-            "SELECT exists ? FROM events",
             "SELECT id FROM events ORDER BY id OFFSET ? ROWS",
-            "SELECT id FROM events ORDER BY id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
+            "SELECT id FROM events ORDER BY id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+            "SELECT (count(*) OVER (ORDER BY id DESC ROWS ? PRECEDING))::bigint AS r FROM events",
+            "SELECT (count(*) OVER (ORDER BY id ROWS BETWEEN ? PRECEDING AND CURRENT ROW))"
+                + "::bigint AS r FROM events"
         }
     )
     void shouldRejectAnAnonymousPlaceholderWrittenAfterAKeyword(String sql) {
@@ -11953,7 +12155,7 @@ class QueryAnalyzerTest {
         quoteCharacter = '"',
         value = {
             "SELECT tags[1] AS first FROM stages|tags[1]|first",
-            "SELECT tags[1:2] AS s FROM stages|tags[1 : 2]|s",
+            "SELECT tags[1:2] AS s FROM stages|tags[1:2]|s",
             "SELECT s.tags[1] FROM stages s|s.tags[1]|<alias>"
         }
     )
@@ -12021,8 +12223,8 @@ class QueryAnalyzerTest {
         value = {
             "UPDATE stages SET handle = :h RETURNING tags[1]|tags[1]|<alias>",
             "UPDATE stages SET handle = :h RETURNING tags[1] AS t|tags[1]|t",
-            "UPDATE stages SET handle = :h RETURNING tags[1:2]|tags[1 : 2]|<alias>",
-            "UPDATE stages SET handle = :h RETURNING tags[1:2] AS s|tags[1 : 2]|s"
+            "UPDATE stages SET handle = :h RETURNING tags[1:2]|tags[1:2]|<alias>",
+            "UPDATE stages SET handle = :h RETURNING tags[1:2] AS s|tags[1:2]|s"
         }
     )
     void shouldRejectASubscriptedReturningItem(String sql, String written, String alias) {
@@ -12063,7 +12265,7 @@ class QueryAnalyzerTest {
                 + "|MANY|:a|scores[1] BETWEEN :a AND :b",
             "SELECT id FROM stages WHERE scores[1:2] BETWEEN :a AND :b"
                 + "|MANY|:a|scores[1:2] BETWEEN :a AND :b",
-            "SELECT id FROM stages WHERE tags[1] = ANY(:xs)|MANY|:xs|ANY(:xs)",
+            "SELECT id FROM stages WHERE tags[1] = ANY(:xs)|MANY|:xs|tags[1] = ANY(:xs)",
             "SELECT s.id FROM stages s JOIN stages t ON s.tags[1] = :x AND t.id = s.id"
                 + "|MANY|:x|s.tags[1] = :x",
             "UPDATE stages SET handle = 'x' WHERE tags[1] = :w|EXEC|:w|tags[1] = :w",
@@ -14055,8 +14257,7 @@ class QueryAnalyzerTest {
         delimiter = '|',
         quoteCharacter = '"',
         value = {
-            "SELECT id FROM users WHERE id <> ANY($1)|ANY($1)",
-            "SELECT id FROM users WHERE id = SOME($1)|SOME($1)",
+            "SELECT id FROM users WHERE id <> ANY($1)|id <> ANY($1)",
             "SELECT id FROM users WHERE id = ANY(ARRAY[$1, $2])|ARRAY[$1, $2]"
         }
     )
@@ -14508,7 +14709,8 @@ class QueryAnalyzerTest {
      * states its kind and the reason, which is the failure's own text: a query
      * the SQL parser cannot read, a query whose own analysis fails, a query
      * that writes a placeholder, a column list longer than the query's columns,
-     * and a recursive view.
+     * a recursive view, and a query written as the {@code TABLE t} command,
+     * which the view's query is read by the same rule as a user's own.
      */
     @ParameterizedTest
     @CsvSource(
@@ -14516,6 +14718,10 @@ class QueryAnalyzerTest {
         value = {
             "SELECT id FROM unreadable_view|unreadable_view|view"
                 + "|syntax error at or near \"SELEC\"",
+            "SELECT id FROM table_command_view|table_command_view|view"
+                + "|Only SELECT, INSERT, UPDATE, and DELETE statements are supported.",
+            "SELECT id FROM nested_table_command_view|nested_table_command_view|view"
+                + "|Only SELECT, INSERT, UPDATE, and DELETE statements are supported.",
             "SELECT nickname FROM missing_column_view|missing_column_view|view"
                 + "|Column not found in sources users: nickname",
             "SELECT id FROM placeholder_view|placeholder_view|view"
@@ -14703,8 +14909,6 @@ class QueryAnalyzerTest {
         delimiter = '|',
         value = {
             "SELECT x.id FROM (users u JOIN active_users a ON a.id = u.id) x"
-                + "|Only table sources are supported.",
-            "SELECT u.id FROM users u, (users b JOIN active_users a ON a.id = b.id)"
                 + "|Only table sources are supported.",
             "SELECT u.id FROM users u JOIN (users b JOIN active_users a ON a.id = b.id) ON TRUE"
                 + "|Only table join sources are supported."
@@ -15647,8 +15851,7 @@ class QueryAnalyzerTest {
      * either of them on a {@code LATERAL} source, which exposes its columns the
      * same way, a
      * body that states no supported query at all, which is classified inside
-     * its own parentheses,
-     * a doubly parenthesized source, which states a source kind of its own, a
+     * its own parentheses, a
      * column list on a {@code WITH} name that names more columns than its body
      * returns, and a derived source whose columns repeat a name, whether its
      * body or its column list states that name.
@@ -15682,8 +15885,6 @@ class QueryAnalyzerTest {
                 + "|A subquery in FROM requires an alias, such as (SELECT ...) AS recent.",
             "MANY|SELECT l.m FROM users u JOIN LATERAL (SELECT u.id) AS l(m) ON TRUE"
                 + "|A column list on l is not supported; alias the columns in its SELECT instead.",
-            "MANY|SELECT s.id FROM ((SELECT id FROM users)) s"
-                + "|Only table sources are supported.",
             "MANY|WITH recent (a, b, c) AS (SELECT id, total FROM orders) SELECT * FROM recent"
                 + "|The column list of recent names 3 columns,"
                 + " but its SELECT returns only 2.",

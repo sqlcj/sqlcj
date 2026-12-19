@@ -6,7 +6,7 @@
 
     <!--
         This module declares no parent, so that none of the reactor's own
-        dependency management, such as JUnit, H2, Jackson, or JSqlParser,
+        dependency management, such as JUnit, H2, or Jackson,
         reaches a project that imports this bill of materials. Its version is
         therefore written out and kept equal to the reactor's.
     -->

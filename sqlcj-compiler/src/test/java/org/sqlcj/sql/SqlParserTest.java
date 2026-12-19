@@ -1,11 +1,11 @@
 package org.sqlcj.sql;
 
-import net.sf.jsqlparser.expression.JdbcNamedParameter;
-import net.sf.jsqlparser.statement.select.Select;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.sqlcj.pgparser.nodes.SelectStmt;
 
 import java.util.List;
 
@@ -39,7 +39,7 @@ class SqlParserTest {
 
         ParsedSql parsedSql = PARSER.parse(sql);
 
-        assertInstanceOf(Select.class, parsedSql.statement());
+        assertInstanceOf(SelectStmt.class, parsedSql.statement());
 
         assertEquals(
             """
@@ -180,9 +180,9 @@ class SqlParserTest {
     }
 
     /**
-     * A named placeholder the parser reported and this compiler did not replace
-     * is reported as the source spells it, so semantic analysis can reject it
-     * wherever it appears.
+     * A source PostgreSQL rejects reports the one unsupported named placeholder
+     * its error stands at, because its tree was never completed and the other
+     * forms it writes are found only by reading it again.
      */
     @Test
     void shouldReportNamedPlaceholdersThatWereNotCompiled() {
@@ -191,7 +191,7 @@ class SqlParserTest {
         );
 
         assertEquals(
-            List.of(":a.b.c", ":\"x\"", "&y"),
+            List.of(":\"x\""),
             parsedSql.parameters().uncompiledPlaceholders()
         );
     }
@@ -231,9 +231,9 @@ class SqlParserTest {
     }
 
     /**
-     * A deeper chain names no parameter group, so the compiler compiles the
-     * name written after the colon, leaves the rest of the chain in the SQL,
-     * and reports the whole placeholder as one it did not compile, which
+     * A deeper chain names no parameter group, so the placeholder pass writes the
+     * group and the field it reads, leaves the rest of the chain in the SQL, and
+     * the whole placeholder is reported as one that was not compiled, which
      * semantic analysis rejects.
      */
     @Test
@@ -241,11 +241,11 @@ class SqlParserTest {
         ParsedSql parsedSql = PARSER.parse("SELECT * FROM users WHERE id = :a.b.c");
 
         assertEquals(
-            "SELECT * FROM users WHERE id = ?.b.c",
+            "SELECT * FROM users WHERE id = ?.c",
             parsedSql.parameters().executableSql()
         );
 
-        assertEquals(List.of("a"), parsedSql.parameters().names());
+        assertEquals(List.of("a.b"), parsedSql.parameters().names());
 
         assertEquals(
             List.of(":a.b.c"),
@@ -432,55 +432,124 @@ class SqlParserTest {
     }
 
     /**
-     * A parse that fails at a word PostgreSQL does not reserve but the SQL
-     * parser does stands where the name rules read no name: a select item's
-     * alias written without {@code AS}, a derived table's alias, and a
-     * {@code WITH} name. Each such failure names the word and the two ways to
-     * write it, rather than the parser's own token message.
+     * A source that writes a binary JSONB key-existence operator and then fails
+     * somewhere else keeps PostgreSQL's own message: the {@code ?} is that
+     * operator, and the error stands outside the bracket group, if any, that
+     * encloses it.
      */
     @Test
-    void shouldReportHowToWriteAWordItCannotReadAsAName() {
-        String reason = "Cannot read settings as a name here; quote it as \"settings\","
-            + " or qualify a column as <table>.settings";
-
-        assertEquals(reason, parseFailureOf("SELECT id settings FROM events"));
-
+    void shouldReportPostgresMessageForAFailureAwayFromAJsonKeyOperator() {
         assertEquals(
-            reason,
-            parseFailureOf("SELECT id FROM (SELECT id FROM events) settings")
-        );
-
-        assertEquals(
-            reason,
-            parseFailureOf(
-                "SELECT e.id FROM events e JOIN (SELECT id FROM events) settings"
-                    + " ON settings.id = e.id"
-            )
-        );
-
-        assertEquals(
-            reason,
-            parseFailureOf("SELECT e.id FROM events e, LATERAL (SELECT id FROM events) settings")
-        );
-
-        assertEquals(
-            reason,
-            parseFailureOf("WITH settings AS (SELECT id FROM events) SELECT id FROM settings")
+            "syntax error at end of input",
+            parseFailureOf("SELECT meta ? 'k' FROM t WHERE")
         );
     }
 
     /**
-     * The word of such a failure is named as the source writes it, while the
-     * quoted form it names is lower-cased, because PostgreSQL folds an unquoted
-     * name to lower case and {@code "Settings"} would name another column.
+     * A {@code ?} written after an operand is the key-existence operator
+     * wherever a bracket group encloses it too, so a failure elsewhere inside
+     * that group is PostgreSQL's own rather than the anonymous placeholder's.
+     * Only a {@code ?} written where an operand was expected, such as a frame
+     * bound's, carries its group's own failure.
+     *
+     * <p>A column named with a keyword PostgreSQL does not reserve, such as
+     * {@code data} or {@code options}, is scanned as that keyword and ends an
+     * operand all the same, qualified or not.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "SELECT id FROM users WHERE (metadata ? 'k' AND name foo)"
+                + "|syntax error at or near \"foo\"",
+            "SELECT id FROM users"
+                + " WHERE id IN (SELECT id FROM users WHERE metadata ? 'k' AND total oops)"
+                + "|syntax error at or near \"oops\"",
+            "WITH a AS (SELECT id FROM users WHERE metadata ? 'k' ORDER BY) SELECT id FROM a"
+                + "|syntax error at or near \")\"",
+            "SELECT id FROM items WHERE (data ? 'k' oops)|syntax error at or near \"oops\"",
+            "SELECT id FROM items i WHERE (i.data ? 'k' oops)"
+                + "|syntax error at or near \"oops\"",
+            "SELECT id FROM items WHERE (data ? 'k' AND id = 1 oops)"
+                + "|syntax error at or near \"oops\""
+        }
+    )
+    void shouldReportPostgresMessageForAFailureInTheGroupOfAJsonKeyOperator(
+        String sql,
+        String reason
+    ) {
+        assertEquals(reason, parseFailureOf(sql));
+    }
+
+    /**
+     * A {@code ?} PostgreSQL's grammar reads no value at keeps PostgreSQL's own
+     * message, even where the query writes no operand before it at all: an
+     * {@code EXISTS} takes a parenthesized subquery, so reading the {@code ?} as
+     * a parameter stops the grammar sooner than the query's own failure does.
      */
     @Test
-    void shouldNameTheUnreadableWordAsWrittenAndItsQuotedFormInLowerCase() {
+    void shouldReportPostgresMessageWhereAParameterReadsNoFurther() {
         assertEquals(
-            "Cannot read Settings as a name here; quote it as \"settings\","
-                + " or qualify a column as <table>.Settings",
-            parseFailureOf("SELECT id Settings FROM events")
+            "syntax error at or near \"FROM\"",
+            parseFailureOf("SELECT exists ? FROM t")
         );
+    }
+
+    /**
+     * The same holds for the two key-existence operators whose own spelling
+     * holds a {@code |} or an {@code &}, written after a keyword-named column.
+     */
+    @Test
+    void shouldReportPostgresMessageForAFailureInTheGroupOfAnArrayJsonKeyOperator() {
+        assertEquals(
+            "syntax error at or near \"oops\"",
+            parseFailureOf("SELECT id FROM items WHERE (options ?| array['a'] oops)")
+        );
+
+        assertEquals(
+            "syntax error at or near \"oops\"",
+            parseFailureOf("SELECT id FROM items i WHERE (i.value ?& array['a'] oops)")
+        );
+    }
+
+    /**
+     * A comment written between an operand and the key-existence operator is no
+     * token of the expression, so the operator still stands after that operand
+     * and a failure elsewhere in its group stays PostgreSQL's own.
+     */
+    @Test
+    void shouldReadAJsonKeyOperatorWrittenAfterAComment() {
+        assertEquals(
+            "syntax error at or near \"foo\"",
+            parseFailureOf("""
+                SELECT id FROM users
+                WHERE (metadata -- note
+                  ? 'k' AND name foo)""")
+        );
+    }
+
+    /**
+     * PostgreSQL reads a word it does not reserve as a name wherever a name was
+     * written: a select item's alias written without {@code AS}, a derived
+     * table's alias, and a {@code WITH} name. Each such source is read as the
+     * statement it writes, where the compiler's own grammar reserved the word
+     * and reported how to write it instead.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT id settings FROM events",
+            "SELECT id Settings FROM events",
+            "SELECT id FROM (SELECT id FROM events) settings",
+            "SELECT e.id FROM events e JOIN (SELECT id FROM events) settings"
+                + " ON settings.id = e.id",
+            "SELECT e.id FROM events e, LATERAL (SELECT id FROM events) settings",
+            "WITH settings AS (SELECT id FROM events) SELECT id FROM settings"
+        }
+    )
+    void shouldReadAWordPostgresDoesNotReserveAsAName(String sql) {
+        assertInstanceOf(SelectStmt.class, PARSER.parse(sql).statement());
     }
 
     /** The reason of one source the parser cannot read. */
@@ -578,26 +647,42 @@ class SqlParserTest {
     }
 
     /**
-     * A {@code ?} that stands after an operand but before a token that ends
-     * one, and a {@code ?} that states a row count or a frame offset, are the
-     * anonymous placeholder and no key-existence operator, so the words around
-     * them keep their keyword meaning and the placeholder reaches the analyzer
-     * as written.
+     * A {@code ?} PostgreSQL's grammar reads a value at is the anonymous
+     * placeholder and no key-existence operator, so the words around it keep
+     * their keyword meaning and the placeholder reaches the analyzer as written.
+     * The grammar decides it, so every row count, every window frame bound, and
+     * every bound of a {@code BETWEEN} frame is one, under an ordering the query
+     * writes {@code ASC}, {@code DESC}, or {@code NULLS} on as well.
      */
     @ParameterizedTest
     @ValueSource(
         strings = {
             "SELECT id FROM events WHERE a > now() - interval ?",
             "SELECT id FROM events WHERE a = prior ?",
-            "SELECT exists ? FROM t",
             "SELECT id FROM events ORDER BY id OFFSET ? ROWS",
             "SELECT id FROM events ORDER BY id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
             "SELECT id FROM events ORDER BY id OFFSET ? ROW FETCH FIRST 1 ROW ONLY",
             "SELECT id FROM events ORDER BY id LIMIT ? OFFSET ? ROWS",
             "SELECT id FROM events ORDER BY id FETCH FIRST ? ROWS ONLY",
+            "SELECT id FROM events WHERE id = ?",
+            "SELECT id FROM events WHERE id BETWEEN ? AND 3",
             "SELECT (sum(amount) OVER (ORDER BY id ROWS ? PRECEDING))::numeric AS r FROM events",
             "SELECT (count(*) OVER (ORDER BY id RANGE ? PRECEDING))::bigint AS r FROM events",
-            "SELECT (count(*) OVER (ORDER BY id GROUPS ? PRECEDING))::bigint AS r FROM events"
+            "SELECT (count(*) OVER (ORDER BY id GROUPS ? PRECEDING))::bigint AS r FROM events",
+            "SELECT (sum(amount) OVER (PARTITION BY name ROWS ? PRECEDING))::numeric AS r"
+                + " FROM events",
+            "SELECT (sum(amount) OVER (ORDER BY id DESC ROWS ? PRECEDING))::numeric AS r"
+                + " FROM events",
+            "SELECT (sum(amount) OVER (ORDER BY id ASC RANGE ? PRECEDING))::numeric AS r"
+                + " FROM events",
+            "SELECT (sum(amount) OVER (ORDER BY id DESC NULLS LAST ROWS ? PRECEDING))::numeric"
+                + " AS r FROM events",
+            "SELECT (sum(amount) OVER (ORDER BY id ROWS BETWEEN ? PRECEDING AND CURRENT ROW))"
+                + "::numeric AS r FROM events",
+            "SELECT (sum(amount) OVER (ORDER BY id GROUPS BETWEEN ? PRECEDING AND CURRENT ROW))"
+                + "::numeric AS r FROM events",
+            "SELECT (sum(amount) OVER (ORDER BY id ROWS BETWEEN ? PRECEDING AND 1 FOLLOWING))"
+                + "::numeric AS r FROM events"
         }
     )
     void shouldLeaveAnAnonymousPlaceholderAfterAKeywordAsItIs(String sql) {
@@ -628,7 +713,7 @@ class SqlParserTest {
             "unterminated quoted string at or near \"'abc;\"",
             exception.getMessage()
         );
-        assertFalse(exception.getMessage().contains("net.sf.jsqlparser"));
+        assertFalse(exception.getMessage().contains("org.sqlcj.pgparser"));
     }
 
     /**
@@ -671,7 +756,7 @@ class SqlParserTest {
         );
 
         assertEquals(List.of("a", "b", "a"), placeholderNames(parsedSql));
-        assertEquals(List.of("text", "none", "none"), castTypes(parsedSql));
+        assertEquals(List.of("text", "int", "none"), castTypes(parsedSql));
         assertEquals(List.of(1, 2, 1), parsedSql.parameters().indexes());
     }
 
@@ -695,7 +780,7 @@ class SqlParserTest {
         );
 
         assertEquals(
-            List.of("name LIKE '%' || :q || '%'"),
+            List.of("'%' || :q"),
             enclosings("""
                 SELECT id
                 FROM users
@@ -754,8 +839,10 @@ class SqlParserTest {
     }
 
     private List<String> placeholderNames(ParsedSql parsedSql) {
+        List<String> names = parsedSql.parameters().names();
+
         return parsedSql.placeholders().stream()
-            .map(occurrence -> ((JdbcNamedParameter) occurrence.placeholder()).getName())
+            .map(occurrence -> names.get(occurrence.placeholder().number() - 1))
             .toList();
     }
 
@@ -766,7 +853,7 @@ class SqlParserTest {
             .map(
                 cast -> cast == null
                     ? "none"
-                    : cast.getColDataType().getDataType()
+                    : SqlTokens.typeSpelling(parsedSql.scanned(), cast.typeName())
             )
             .toList();
     }

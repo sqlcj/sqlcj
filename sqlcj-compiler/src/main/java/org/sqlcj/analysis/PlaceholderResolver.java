@@ -1,49 +1,27 @@
 package org.sqlcj.analysis;
 
-import net.sf.jsqlparser.expression.AnalyticExpression;
-import net.sf.jsqlparser.expression.BinaryExpression;
-import net.sf.jsqlparser.expression.Expression;
-import net.sf.jsqlparser.expression.Function;
-import net.sf.jsqlparser.expression.JdbcNamedParameter;
-import net.sf.jsqlparser.expression.JdbcParameter;
-import net.sf.jsqlparser.expression.JsonExpression;
-import net.sf.jsqlparser.expression.NotExpression;
-import net.sf.jsqlparser.expression.operators.arithmetic.Addition;
-import net.sf.jsqlparser.expression.operators.arithmetic.Division;
-import net.sf.jsqlparser.expression.operators.arithmetic.Multiplication;
-import net.sf.jsqlparser.expression.operators.arithmetic.Subtraction;
-import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
-import net.sf.jsqlparser.expression.operators.conditional.OrExpression;
-import net.sf.jsqlparser.expression.operators.relational.Between;
-import net.sf.jsqlparser.expression.operators.relational.ComparisonOperator;
-import net.sf.jsqlparser.expression.operators.relational.EqualsTo;
-import net.sf.jsqlparser.expression.operators.relational.ExistsExpression;
-import net.sf.jsqlparser.expression.operators.relational.ExpressionList;
-import net.sf.jsqlparser.expression.operators.relational.GreaterThan;
-import net.sf.jsqlparser.expression.operators.relational.GreaterThanEquals;
-import net.sf.jsqlparser.expression.operators.relational.InExpression;
-import net.sf.jsqlparser.expression.operators.relational.IsDistinctExpression;
-import net.sf.jsqlparser.expression.operators.relational.IsNullExpression;
-import net.sf.jsqlparser.expression.operators.relational.JsonOperator;
-import net.sf.jsqlparser.expression.operators.relational.LikeExpression;
-import net.sf.jsqlparser.expression.operators.relational.MinorThan;
-import net.sf.jsqlparser.expression.operators.relational.MinorThanEquals;
-import net.sf.jsqlparser.expression.operators.relational.NotEqualsTo;
-import net.sf.jsqlparser.expression.operators.relational.ParenthesedExpressionList;
-import net.sf.jsqlparser.expression.operators.relational.RegExpMatchOperator;
-import net.sf.jsqlparser.statement.select.AllTableColumns;
-import net.sf.jsqlparser.statement.select.Limit;
-import net.sf.jsqlparser.statement.select.Offset;
-import net.sf.jsqlparser.statement.select.ParenthesedSelect;
-import net.sf.jsqlparser.statement.select.PlainSelect;
-import net.sf.jsqlparser.statement.select.Select;
 import org.sqlcj.parser.Query;
 import org.sqlcj.parser.QueryType;
+import org.sqlcj.pgparser.nodes.A_Expr;
+import org.sqlcj.pgparser.nodes.A_Expr_Kind;
+import org.sqlcj.pgparser.nodes.A_Star;
+import org.sqlcj.pgparser.nodes.BoolExpr;
+import org.sqlcj.pgparser.nodes.ColumnRef;
+import org.sqlcj.pgparser.nodes.FuncCall;
+import org.sqlcj.pgparser.nodes.Node;
+import org.sqlcj.pgparser.nodes.NodeList;
+import org.sqlcj.pgparser.nodes.NullTest;
+import org.sqlcj.pgparser.nodes.ParamRef;
+import org.sqlcj.pgparser.nodes.SelectStmt;
+import org.sqlcj.pgparser.nodes.StringValue;
+import org.sqlcj.pgparser.nodes.SubLink;
+import org.sqlcj.pgparser.nodes.SubLinkType;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.ColumnTypeMapping;
 import org.sqlcj.sql.ParsedSql;
 import org.sqlcj.sql.PlaceholderOccurrence;
+import org.sqlcj.sql.ScannedQuery;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -122,11 +100,38 @@ final class PlaceholderResolver {
     private static final String JSON_KEY_OPERATOR = "?";
 
     /**
-     * The JSONB key-existence operators, written as the parser reports them:
+     * The JSONB key-existence operators, written as PostgreSQL names them:
      * {@code ?} tests one key, {@code ?|} tests any of a list of keys, and
      * {@code ?&} tests all of them.
      */
     private static final List<String> JSON_KEY_OPERATORS = List.of(JSON_KEY_OPERATOR, "?|", "?&");
+
+    /**
+     * The comparison operators whose operand is a value of the compared column's
+     * type, as PostgreSQL names them. {@code !=} is stored as {@code <>}, so one
+     * name states both spellings.
+     */
+    private static final List<String> COLUMN_TYPED_OPERATORS = List.of(
+        "=",
+        "<>",
+        ">",
+        ">=",
+        "<",
+        "<="
+    );
+
+    /**
+     * The regular-expression match operators, which compare one column value
+     * with a pattern of the column's own type.
+     */
+    private static final List<String> MATCH_OPERATORS = List.of("~", "~*", "!~", "!~*");
+
+    /**
+     * The arithmetic operators that type a placeholder from the column it is
+     * written beside. {@code %} is none of them, because the decision names
+     * exactly the four operators PostgreSQL was probed with.
+     */
+    private static final List<String> ARITHMETIC_OPERATORS = List.of("+", "-", "*", "/");
 
     /**
      * The JSON path operators whose result is {@code text}, written as the
@@ -202,7 +207,7 @@ final class PlaceholderResolver {
 
         placeholders.requireReportedOccurrences();
 
-        typeCallArguments(reported, placeholders, occurrences, firstTyped);
+        typeCallArguments(reported, placeholders, occurrences, firstTyped, parsedSql.scanned());
         typeHavingComparisons(reported, placeholders, occurrences, firstTyped);
 
         List<Integer> writtenTypes = new ArrayList<>();
@@ -218,7 +223,7 @@ final class PlaceholderResolver {
             );
 
             if (parameter == null) {
-                throw untypedPlaceholder(occurrence);
+                throw untypedPlaceholder(occurrence, parsedSql.parameters().names());
             }
 
             occurrences.set(position, parameter);
@@ -251,7 +256,8 @@ final class PlaceholderResolver {
         List<PlaceholderOccurrence> reported,
         Placeholders placeholders,
         List<QueryParameter> occurrences,
-        Map<Integer, QueryParameter> firstTyped
+        Map<Integer, QueryParameter> firstTyped,
+        ScannedQuery scanned
     ) {
         Set<Integer> stated = new HashSet<>(firstTyped.keySet());
 
@@ -267,7 +273,7 @@ final class PlaceholderResolver {
                 continue;
             }
 
-            ColumnType type = argumentPlaceholderType(occurrence);
+            ColumnType type = argumentPlaceholderType(occurrence, scanned);
 
             if (type == null) {
                 continue;
@@ -341,12 +347,15 @@ final class PlaceholderResolver {
      * as a qualified or a {@code DISTINCT} one, and of a position that states
      * no placeholder type.
      */
-    private ColumnType argumentPlaceholderType(PlaceholderOccurrence occurrence) {
+    private ColumnType argumentPlaceholderType(
+        PlaceholderOccurrence occurrence,
+        ScannedQuery scanned
+    ) {
         if (occurrence.call() == null) {
             return null;
         }
 
-        CatalogueCall call = analyzer.projectionResolver.catalogueCall(occurrence.call());
+        CatalogueCall call = analyzer.projectionResolver.catalogueCall(occurrence.call(), scanned);
 
         return call == null
             ? null
@@ -363,8 +372,11 @@ final class PlaceholderResolver {
      * and no cast states the type of, which the SQL parser reported together
      * with where the query writes it.
      */
-    UnsupportedOperationException untypedPlaceholder(PlaceholderOccurrence occurrence) {
-        String spelled = spelledPlaceholder(occurrence.placeholder());
+    UnsupportedOperationException untypedPlaceholder(
+        PlaceholderOccurrence occurrence,
+        List<String> names
+    ) {
+        String spelled = spelledPlaceholder(occurrence.placeholder(), names);
 
         return new UnsupportedOperationException(
             UNTYPED_PLACEHOLDER_REJECTION.formatted(spelled, occurrence.enclosing(), spelled)
@@ -376,21 +388,21 @@ final class PlaceholderResolver {
      * for a named placeholder and its index for an indexed one. Every other
      * placeholder form is already rejected before a placeholder is spelled.
      */
-    private String spelledPlaceholder(Expression placeholder) {
-        if (placeholder instanceof JdbcNamedParameter named) {
-            return QueryAnalyzer.NAME_PREFIX + named.getName();
-        }
+    private String spelledPlaceholder(ParamRef placeholder, List<String> names) {
+        int index = placeholder.number();
 
-        return "$" + ((JdbcParameter) placeholder).getIndex();
+        return index >= 1 && index <= names.size()
+            ? QueryAnalyzer.NAME_PREFIX + names.get(index - 1)
+            : "$" + index;
     }
 
     /**
      * The occurrence the SQL parser reported for one placeholder expression of
      * the parsed source, which every placeholder of that source has.
      */
-    PlaceholderOccurrence occurrenceOf(ParsedSql parsedSql, Expression placeholder) {
+    PlaceholderOccurrence occurrenceOf(ParsedSql parsedSql, ParamRef placeholder) {
         return parsedSql.placeholders().stream()
-            .filter(occurrence -> occurrence.placeholder() == placeholder)
+            .filter(occurrence -> occurrence.location() == placeholder.location())
             .findFirst()
             .orElseThrow(
                 () -> new IllegalStateException(
@@ -543,21 +555,21 @@ final class PlaceholderResolver {
      * reported, not from the order the clauses are analyzed in.
      */
     void resolveBindingParameters(
-        PlainSelect plainSelect,
+        SelectStmt plainSelect,
         Scope scope,
         Analysis analysis
     ) {
-        if (plainSelect.getWhere() != null) {
+        if (plainSelect.whereClause() != null) {
             resolveParameters(
-                plainSelect.getWhere(),
+                plainSelect.whereClause(),
                 scope,
                 analysis
             );
         }
 
-        if (plainSelect.getHaving() != null) {
+        if (plainSelect.havingClause() != null) {
             resolveHavingParameters(
-                plainSelect.getHaving(),
+                plainSelect.havingClause(),
                 scope,
                 analysis
             );
@@ -569,46 +581,40 @@ final class PlaceholderResolver {
     /**
      * Resolves the parameters a {@code HAVING} predicate types from the
      * aggregates it compares, over the level the predicate stands in. The rules
-     * descend through {@code AND}, {@code OR}, {@code NOT}, and parentheses as
-     * the predicate rules of a {@code WHERE} clause do, and every other
-     * expression of the clause reaches the database as written, so PostgreSQL
-     * rather than sqlcj checks it.
+     * descend through {@code AND}, {@code OR}, and {@code NOT} as the predicate
+     * rules of a {@code WHERE} clause do, and every other expression of the
+     * clause reaches the database as written, so PostgreSQL rather than sqlcj
+     * checks it.
      */
     private void resolveHavingParameters(
-        Expression expression,
+        Node expression,
         Scope scope,
         Analysis analysis
     ) {
-        if (expression instanceof AndExpression and) {
-            resolveHavingParameters(and.getLeftExpression(), scope, analysis);
-            resolveHavingParameters(and.getRightExpression(), scope, analysis);
-            return;
-        }
-
-        if (expression instanceof OrExpression or) {
-            resolveHavingParameters(or.getLeftExpression(), scope, analysis);
-            resolveHavingParameters(or.getRightExpression(), scope, analysis);
-            return;
-        }
-
-        if (expression instanceof NotExpression not) {
-            resolveHavingParameters(not.getExpression(), scope, analysis);
-            return;
-        }
-
-        if (expression instanceof ParenthesedExpressionList<?> parentheses) {
-            for (Expression nestedExpression : parentheses) {
-                resolveHavingParameters(nestedExpression, scope, analysis);
+        if (expression instanceof BoolExpr predicate) {
+            for (Node argument : predicate.args()) {
+                resolveHavingParameters(argument, scope, analysis);
             }
+
             return;
         }
 
         if (
-            expression instanceof ComparisonOperator comparison
-                && isColumnTypedComparison(comparison)
+            expression instanceof A_Expr comparison
+                && comparison.kind() == A_Expr_Kind.AEXPR_OP
+                && COLUMN_TYPED_OPERATORS.contains(operatorName(comparison))
         ) {
             resolveHavingComparison(comparison, scope, analysis);
         }
+    }
+
+    /** The operator one expression names, and the empty text for none. */
+    private String operatorName(A_Expr expression) {
+        List<Node> name = expression.name();
+
+        return name.size() == 1 && name.get(0) instanceof StringValue operator
+            ? operator.sval()
+            : "";
     }
 
     /**
@@ -625,14 +631,14 @@ final class PlaceholderResolver {
      * occurrence of it, as a catalogue argument position is deferred.
      */
     private void resolveHavingComparison(
-        ComparisonOperator comparison,
+        A_Expr comparison,
         Scope scope,
         Analysis analysis
     ) {
         Placeholders placeholders = analysis.placeholders();
 
-        Expression left = comparison.getLeftExpression();
-        Expression right = comparison.getRightExpression();
+        Node left = comparison.lexpr();
+        Node right = comparison.rexpr();
 
         Placeholder leftPlaceholder = placeholders.of(left);
 
@@ -658,7 +664,7 @@ final class PlaceholderResolver {
      */
     private void deferHavingAggregateParameter(
         Placeholder placeholder,
-        Expression aggregate,
+        Node aggregate,
         Scope scope,
         Placeholders placeholders
     ) {
@@ -702,20 +708,24 @@ final class PlaceholderResolver {
      * PostgreSQL gives it, which an indexed placeholder takes as its parameter
      * name.
      */
-    private org.sqlcj.schema.Column havingAggregateColumn(Expression aggregate, Scope scope) {
-        if (aggregate instanceof Function function) {
-            return analyzer.projectionResolver.leavesAggregateUntyped(function, scope, false)
-                ? null
-                : analyzer.projectionResolver.aggregateColumn(function, null, scope, true);
+    private org.sqlcj.schema.Column havingAggregateColumn(Node aggregate, Scope scope) {
+        if (!(aggregate instanceof FuncCall call)) {
+            return null;
         }
 
-        if (aggregate instanceof AnalyticExpression analytic) {
-            return leavesFilteredCountUntyped(analytic, scope)
+        if (call.aggFilter() != null && call.over() == null) {
+            return leavesFilteredCountUntyped(call, scope)
                 ? null
-                : analyzer.projectionResolver.filteredCountColumn(analytic, null, scope, true);
+                : analyzer.projectionResolver.filteredCountColumn(call, null, scope, true);
         }
 
-        return null;
+        if (call.aggFilter() != null || call.over() != null) {
+            return null;
+        }
+
+        return analyzer.projectionResolver.leavesAggregateUntyped(call, scope, false)
+            ? null
+            : analyzer.projectionResolver.aggregateColumn(call, null, scope, true);
     }
 
     /**
@@ -728,14 +738,24 @@ final class PlaceholderResolver {
      * decides here, and an argument that is no reference at all reaches the
      * database as written, as a plain {@code COUNT}'s does.
      */
-    private boolean leavesFilteredCountUntyped(AnalyticExpression analytic, Scope scope) {
-        Expression argument = analytic.getExpression();
-
-        if (argument instanceof AllTableColumns qualified) {
-            return analyzer.sources.lookupSource(scope, qualified.getTable().getUnquotedName()).isEmpty();
+    private boolean leavesFilteredCountUntyped(FuncCall analytic, Scope scope) {
+        if (analytic.args().isEmpty()) {
+            return false;
         }
 
-        net.sf.jsqlparser.schema.Column column = analyzer.sources.directColumn(argument);
+        Node argument = analytic.args().get(0);
+
+        if (
+            argument instanceof ColumnRef reference
+                && !reference.fields().isEmpty()
+                && reference.fields().get(reference.fields().size() - 1) instanceof A_Star
+        ) {
+            return analyzer.sources
+                .lookupSource(scope, WrittenNames.qualifier(scope.scanned(), reference))
+                .isEmpty();
+        }
+
+        ColumnRef column = analyzer.sources.directColumn(argument);
 
         return column != null && analyzer.sources.lookupColumn(column, scope).isEmpty();
     }
@@ -744,29 +764,16 @@ final class PlaceholderResolver {
      * Resolves the pagination parameters, which are the {@code LIMIT} row count
      * and the {@code OFFSET} value. Either value binds one parameter named after
      * its own clause, or after the placeholder when the placeholder is named.
-     * The parser stores {@code OFFSET a LIMIT b} exactly like
+     * PostgreSQL stores {@code OFFSET a LIMIT b} exactly like
      * {@code LIMIT b OFFSET a}, so the two bind in the order the parser reported
      * their placeholders, not in the order they are resolved here.
      *
      * <p>The clauses page a plain {@code SELECT} and the result of a set
      * operation by the same rules, so either query states them.
      */
-    void resolvePaginationParameters(Select select, Placeholders placeholders) {
-        Offset offset = select.getOffset();
-
-        resolvePaginationValue(
-            resolveLimitRowCount(select.getLimit()),
-            LIMIT_PARAMETER_NAME,
-            placeholders
-        );
-
-        resolvePaginationValue(
-            offset == null
-                ? null
-                : offset.getOffset(),
-            OFFSET_PARAMETER_NAME,
-            placeholders
-        );
+    void resolvePaginationParameters(SelectStmt select, Placeholders placeholders) {
+        resolvePaginationValue(select.limitCount(), LIMIT_PARAMETER_NAME, placeholders);
+        resolvePaginationValue(select.limitOffset(), OFFSET_PARAMETER_NAME, placeholders);
     }
 
     /**
@@ -776,7 +783,7 @@ final class PlaceholderResolver {
      * as written.
      */
     private void resolvePaginationValue(
-        Expression value,
+        Node value,
         String name,
         Placeholders placeholders
     ) {
@@ -796,17 +803,6 @@ final class PlaceholderResolver {
     }
 
     /**
-     * Reports the analyzed row count of a {@code LIMIT} clause, which is absent
-     * when the clause carries an offset of its own, as in the {@code LIMIT a, b}
-     * form.
-     */
-    private Expression resolveLimitRowCount(Limit limit) {
-        return limit == null || limit.getOffset() != null
-            ? null
-            : limit.getRowCount();
-    }
-
-    /**
      * Resolves the parameters one predicate types, over the level the predicate
      * stands in. A negated predicate states the same operands as the predicate
      * it negates, so the rules descend through {@code NOT} as they do through
@@ -816,86 +812,74 @@ final class PlaceholderResolver {
      * analyzed as the level inside this one.
      */
     void resolveParameters(
-        Expression expression,
+        Node expression,
         Scope scope,
         Analysis analysis
     ) {
-        if (expression instanceof AndExpression and) {
-            resolveParameters(and.getLeftExpression(), scope, analysis);
-            resolveParameters(and.getRightExpression(), scope, analysis);
-            return;
-        }
-
-        if (expression instanceof OrExpression or) {
-            resolveParameters(or.getLeftExpression(), scope, analysis);
-            resolveParameters(or.getRightExpression(), scope, analysis);
-            return;
-        }
-
-        if (expression instanceof NotExpression not) {
-            resolveParameters(not.getExpression(), scope, analysis);
-            return;
-        }
-
-        if (expression instanceof ParenthesedExpressionList<?> parentheses) {
-            for (Expression nestedExpression : parentheses) {
-                resolveParameters(
-                    nestedExpression,
-                    scope,
-                    analysis
-                );
-            }
-            return;
-        }
-
-        if (expression instanceof ExistsExpression exists) {
-            if (exists.getRightExpression() instanceof ParenthesedSelect subquery) {
-                analyzer.analyzePredicateSubquery(subquery, scope, analysis);
+        if (expression instanceof BoolExpr predicate) {
+            for (Node argument : predicate.args()) {
+                resolveParameters(argument, scope, analysis);
             }
 
             return;
         }
 
-        if (expression instanceof InExpression in) {
-            resolveInExpression(in, scope, analysis);
+        if (expression instanceof SubLink subquery) {
+            resolveSubLink(subquery, scope, analysis);
+
             return;
         }
 
-        if (expression instanceof LikeExpression like) {
-            resolveLikeExpression(like, scope, analysis);
-            return;
-        }
-
-        if (expression instanceof IsNullExpression isNull) {
+        if (expression instanceof NullTest isNull) {
             resolveIsNullExpression(isNull, scope);
+
             return;
         }
 
-        if (expression instanceof Between between) {
-            resolveBetweenExpression(between, scope, analysis);
+        if (!(expression instanceof A_Expr predicate)) {
             return;
         }
 
-        if (
-            expression instanceof JsonOperator json
-                && JSON_KEY_OPERATORS.contains(json.getStringExpression())
-        ) {
-            resolveJsonKeyExistence(json, scope, analysis);
-            return;
+        switch (predicate.kind()) {
+            case AEXPR_IN -> resolveInExpression(predicate, scope, analysis);
+            case AEXPR_LIKE, AEXPR_ILIKE -> resolveLikeExpression(predicate, scope, analysis);
+            case AEXPR_BETWEEN, AEXPR_NOT_BETWEEN, AEXPR_BETWEEN_SYM, AEXPR_NOT_BETWEEN_SYM ->
+                resolveBetweenExpression(predicate, scope, analysis);
+            case AEXPR_OP_ANY -> resolveAnyComparison(predicate, scope, analysis);
+            case AEXPR_DISTINCT, AEXPR_NOT_DISTINCT ->
+                resolveParameterComparison(predicate, scope, analysis);
+            case AEXPR_OP -> {
+                if (JSON_KEY_OPERATORS.contains(operatorName(predicate))) {
+                    resolveJsonKeyExistence(predicate, scope, analysis);
+                } else {
+                    resolveParameterComparison(predicate, scope, analysis);
+                }
+            }
+            default -> {
+            }
+        }
+    }
+
+    /**
+     * Resolves one predicate written with a subquery, which is the level inside
+     * the level the predicate stands in.
+     *
+     * <p>An {@code IN (SELECT ...)} predicate states its tested value beside the
+     * subquery, so a direct column there resolves against the level the
+     * predicate stands in, as a comparison's operand does. Every other subquery
+     * predicate states the rows of its own query alone.
+     */
+    private void resolveSubLink(SubLink subquery, Scope scope, Analysis analysis) {
+        if (subquery.subLinkType() == SubLinkType.ANY_SUBLINK) {
+            ColumnRef column = analyzer.sources.directColumn(subquery.testexpr());
+
+            if (column != null) {
+                analyzer.sources.resolveColumn(column, scope);
+            }
         }
 
-        if (expression instanceof ComparisonOperator comparison) {
-            resolveParameterComparison(comparison, scope, analysis);
-            return;
-        }
-
-        if (expression instanceof IsDistinctExpression isDistinct) {
-            resolveParameterComparison(isDistinct, scope, analysis);
-            return;
-        }
-
-        if (expression instanceof RegExpMatchOperator match) {
-            resolveParameterComparison(match, scope, analysis);
+        if (subquery.subselect() instanceof SelectStmt select) {
+            analyzer.analyzePredicateSubquery(select, scope, analysis);
         }
     }
 
@@ -913,20 +897,20 @@ final class PlaceholderResolver {
      * own type.
      */
     private void resolveJsonKeyExistence(
-        JsonOperator json,
+        A_Expr json,
         Scope scope,
         Analysis analysis
     ) {
         Placeholders placeholders = analysis.placeholders();
 
-        net.sf.jsqlparser.schema.Column leftColumn = analyzer.sources.directColumn(json.getLeftExpression());
+        ColumnRef leftColumn = analyzer.sources.directColumn(json.lexpr());
 
         if (leftColumn != null) {
             analyzer.sources.resolveColumn(leftColumn, scope);
         }
 
-        Expression right = json.getRightExpression();
-        net.sf.jsqlparser.schema.Column rightColumn = analyzer.sources.directColumn(right);
+        Node right = json.rexpr();
+        ColumnRef rightColumn = analyzer.sources.directColumn(right);
 
         if (rightColumn != null) {
             analyzer.sources.resolveColumn(rightColumn, scope);
@@ -940,7 +924,7 @@ final class PlaceholderResolver {
                 indexedParameterName(placeholder),
                 ColumnType.TEXT,
                 null,
-                !JSON_KEY_OPERATOR.equals(json.getStringExpression()),
+                !JSON_KEY_OPERATOR.equals(operatorName(json)),
                 false,
                 placeholders
             );
@@ -948,24 +932,15 @@ final class PlaceholderResolver {
     }
 
     /**
-     * Resolves one {@code IN} or {@code NOT IN} predicate. A tested direct
-     * column resolves against the level the predicate stands in, and a
-     * membership query is analyzed as the level inside it, whatever the tested
-     * value is, because the query states its own rows rather than values of
-     * that column.
+     * Resolves one {@code IN} or {@code NOT IN} predicate over a written list. A
+     * tested direct column resolves against the level the predicate stands in,
+     * and each listed value is typed from it.
+     *
+     * <p>PostgreSQL states a membership query as a subquery predicate of its
+     * own, which {@link #resolveSubLink} analyzes as the level inside this one.
      */
-    private void resolveInExpression(InExpression in, Scope scope, Analysis analysis) {
-        net.sf.jsqlparser.schema.Column column = analyzer.sources.directColumn(in.getLeftExpression());
-
-        if (in.getRightExpression() instanceof ParenthesedSelect subquery) {
-            if (column != null) {
-                analyzer.sources.resolveColumn(column, scope);
-            }
-
-            analyzer.analyzePredicateSubquery(subquery, scope, analysis);
-
-            return;
-        }
+    private void resolveInExpression(A_Expr in, Scope scope, Analysis analysis) {
+        ColumnRef column = analyzer.sources.directColumn(in.lexpr());
 
         if (column == null) {
             return;
@@ -973,10 +948,10 @@ final class PlaceholderResolver {
 
         org.sqlcj.schema.Column schemaColumn = analyzer.sources.resolveColumn(column, scope).column();
 
-        Expression rightExpression = in.getRightExpression();
+        Node rightExpression = in.rexpr();
 
-        if (rightExpression instanceof ExpressionList<?> expressionList) {
-            for (Expression expression : expressionList) {
+        if (rightExpression instanceof NodeList expressionList) {
+            for (Node expression : expressionList.items()) {
                 resolveColumnValue(expression, schemaColumn, analysis.placeholders());
             }
 
@@ -992,7 +967,7 @@ final class PlaceholderResolver {
     }
 
     private void resolveInExpression(
-        Expression expression,
+        Node expression,
         org.sqlcj.schema.Column schemaColumn,
         Scope scope,
         Analysis analysis
@@ -1006,55 +981,9 @@ final class PlaceholderResolver {
             return;
         }
 
-        if (expression instanceof AndExpression and) {
-            resolveInExpression(
-                and.getLeftExpression(),
-                schemaColumn,
-                scope,
-                analysis
-            );
-
-            resolveInExpression(
-                and.getRightExpression(),
-                schemaColumn,
-                scope,
-                analysis
-            );
-
-            return;
-        }
-
-        if (expression instanceof OrExpression or) {
-            resolveInExpression(
-                or.getLeftExpression(),
-                schemaColumn,
-                scope,
-                analysis
-            );
-
-            resolveInExpression(
-                or.getRightExpression(),
-                schemaColumn,
-                scope,
-                analysis
-            );
-
-            return;
-        }
-
-        if (expression instanceof ParenthesedExpressionList<?> expressionList) {
-            for (Expression nestedExpression : expressionList) {
-                Placeholder nested = placeholders.of(nestedExpression);
-
-                if (nested != null) {
-                    addParameter(nested, schemaColumn, placeholders);
-                } else {
-                    resolveParameters(
-                        nestedExpression,
-                        scope,
-                        analysis
-                    );
-                }
+        if (expression instanceof BoolExpr predicate) {
+            for (Node argument : predicate.args()) {
+                resolveInExpression(argument, schemaColumn, scope, analysis);
             }
 
             return;
@@ -1081,14 +1010,14 @@ final class PlaceholderResolver {
      * named after its own placeholder.
      */
     private void resolveLikeExpression(
-        LikeExpression like,
+        A_Expr like,
         Scope scope,
         Analysis analysis
     ) {
         Placeholders placeholders = analysis.placeholders();
 
-        Expression left = like.getLeftExpression();
-        Expression right = like.getRightExpression();
+        Node left = like.lexpr();
+        Node right = like.rexpr();
 
         if (placeholders.of(left) != null) {
             throw new UnsupportedOperationException(
@@ -1101,7 +1030,7 @@ final class PlaceholderResolver {
         if (pattern != null) {
             requireSupportedLikePattern(like);
 
-            net.sf.jsqlparser.schema.Column testedColumn = analyzer.sources.directColumn(left);
+            ColumnRef testedColumn = analyzer.sources.directColumn(left);
 
             if (testedColumn == null) {
                 return;
@@ -1121,7 +1050,7 @@ final class PlaceholderResolver {
         }
 
         CastPlaceholder castPattern = placeholders.ofCast(right);
-        net.sf.jsqlparser.schema.Column testedColumn = analyzer.sources.directColumn(left);
+        ColumnRef testedColumn = analyzer.sources.directColumn(left);
 
         if (
             castPattern != null
@@ -1141,7 +1070,7 @@ final class PlaceholderResolver {
      * types, so a related keyword or modifier is never analyzed as a plain
      * pattern match.
      */
-    private void requireSupportedLikePattern(LikeExpression like) {
+    private void requireSupportedLikePattern(A_Expr like) {
         String reason = unsupportedLikePatternReason(like);
 
         if (reason != null) {
@@ -1154,27 +1083,18 @@ final class PlaceholderResolver {
      * subset types, and {@code null} when it is that shape. The reason is the
      * rejection of an uncast pattern placeholder, and it is also what decides
      * whether a cast pattern is named after the tested column.
+     *
+     * <p>PostgreSQL names a negated match with a {@code !} operator, so the
+     * operator itself states the negation. Every other shape states no pattern
+     * this subset could type at all: an {@code ESCAPE} clause and
+     * {@code SIMILAR TO} wrap their pattern in a call of PostgreSQL's own, and
+     * {@code LIKE BINARY} casts it, so none of them writes a placeholder here
+     * and each keeps the rejection its own form states.
      */
-    private String unsupportedLikePatternReason(LikeExpression like) {
-        if (like.isNot()) {
-            return "A negated LIKE pattern placeholder is not supported.";
-        }
-
-        LikeExpression.KeyWord keyword = like.getLikeKeyWord();
-
-        if (keyword != LikeExpression.KeyWord.LIKE && keyword != LikeExpression.KeyWord.ILIKE) {
-            return "Only LIKE and ILIKE pattern placeholders are supported, but was: " + keyword;
-        }
-
-        if (like.getEscape() != null) {
-            return "A LIKE pattern placeholder must not have an ESCAPE clause.";
-        }
-
-        if (like.isUseBinary()) {
-            return "A binary LIKE pattern placeholder is not supported.";
-        }
-
-        return null;
+    private String unsupportedLikePatternReason(A_Expr like) {
+        return operatorName(like).startsWith("!")
+            ? "A negated LIKE pattern placeholder is not supported."
+            : null;
     }
 
     /**
@@ -1210,11 +1130,11 @@ final class PlaceholderResolver {
      * tested value, so a tested value that is not a direct column is left to
      * the cast that types its own placeholder.
      */
-    private void resolveIsNullExpression(IsNullExpression isNull, Scope scope) {
-        Expression tested = isNull.getLeftExpression();
+    private void resolveIsNullExpression(NullTest isNull, Scope scope) {
+        ColumnRef tested = analyzer.sources.directColumn(isNull.arg());
 
-        if (tested instanceof net.sf.jsqlparser.schema.Column column) {
-            analyzer.sources.resolveColumn(column, scope);
+        if (tested != null) {
+            analyzer.sources.resolveColumn(tested, scope);
         }
     }
 
@@ -1226,21 +1146,25 @@ final class PlaceholderResolver {
      * unanalyzed.
      */
     private void resolveBetweenExpression(
-        Between between,
+        A_Expr between,
         Scope scope,
         Analysis analysis
     ) {
         Placeholders placeholders = analysis.placeholders();
 
-        Expression left = between.getLeftExpression();
-        Expression start = between.getBetweenExpressionStart();
-        Expression end = between.getBetweenExpressionEnd();
+        if (!(between.rexpr() instanceof NodeList bounds) || bounds.items().size() != 2) {
+            return;
+        }
+
+        Node left = between.lexpr();
+        Node start = bounds.items().get(0);
+        Node end = bounds.items().get(1);
 
         if (placeholders.of(left) != null) {
             return;
         }
 
-        net.sf.jsqlparser.schema.Column testedColumn = analyzer.sources.directColumn(left);
+        ColumnRef testedColumn = analyzer.sources.directColumn(left);
 
         if (testedColumn != null && (bindsValue(start, placeholders) || bindsValue(end, placeholders))) {
             org.sqlcj.schema.Column schemaColumn = analyzer.sources.resolveColumn(testedColumn, scope).column();
@@ -1266,20 +1190,21 @@ final class PlaceholderResolver {
      * beside a numeric column, which the comparison's own rules never reach.
      *
      * <p>{@code IS [NOT] DISTINCT FROM} and the regular-expression matches
-     * {@code ~}, {@code ~*}, {@code !~}, and {@code !~*}, which the parser
-     * reports as plain binary expressions rather than comparisons, compare one
-     * column value as a comparison does and so are resolved by these same
-     * rules.
+     * {@code ~}, {@code ~*}, {@code !~}, and {@code !~*} compare one column
+     * value as a comparison does and so are resolved by these same rules.
+     *
+     * <p>PostgreSQL states {@code <column> = ANY(p)} as an operator of its own,
+     * so {@link #resolveAnyComparison} resolves the list it looks a value up in.
      */
     private void resolveParameterComparison(
-        BinaryExpression comparison,
+        A_Expr comparison,
         Scope scope,
         Analysis analysis
     ) {
         Placeholders placeholders = analysis.placeholders();
 
-        Expression left = comparison.getLeftExpression();
-        Expression right = comparison.getRightExpression();
+        Node left = comparison.lexpr();
+        Node right = comparison.rexpr();
 
         resolveArithmeticParameters(left, scope, placeholders);
         resolveArithmeticParameters(right, scope, placeholders);
@@ -1291,8 +1216,8 @@ final class PlaceholderResolver {
         Placeholder leftPlaceholder = placeholders.of(left);
         Placeholder rightPlaceholder = placeholders.of(right);
 
-        net.sf.jsqlparser.schema.Column leftColumn = analyzer.sources.directColumn(left);
-        net.sf.jsqlparser.schema.Column rightColumn = analyzer.sources.directColumn(right);
+        ColumnRef leftColumn = analyzer.sources.directColumn(left);
+        ColumnRef rightColumn = analyzer.sources.directColumn(right);
 
         if (leftColumn != null && rightPlaceholder != null) {
             addParameter(
@@ -1310,15 +1235,6 @@ final class PlaceholderResolver {
                 placeholders
             );
             return;
-        }
-
-        if (comparison instanceof EqualsTo && leftColumn != null) {
-            Expression listArgument = anyListArgument(right, placeholders);
-
-            if (listArgument != null) {
-                resolveAnyListParameter(listArgument, leftColumn, scope, placeholders);
-                return;
-            }
         }
 
         if (isColumnTypedComparison(comparison)) {
@@ -1375,44 +1291,17 @@ final class PlaceholderResolver {
      * Reports whether one operand is a JSON path whose written result is
      * {@code text}, which is a path whose last step is {@code ->>} or
      * {@code #>>}. A path whose last step is {@code ->} or {@code #>} returns
-     * {@code json} or {@code jsonb}, and a parenthesized path is another
-     * expression, so neither types a placeholder written beside it.
+     * {@code json} or {@code jsonb}, so it types no placeholder written beside
+     * it.
+     *
+     * <p>PostgreSQL nests each earlier step inside the operator written after
+     * it, so the last step of a written path is the operator of the path's own
+     * node.
      */
-    boolean readsJsonText(Expression operand) {
-        if (!(operand instanceof JsonExpression json)) {
-            return false;
-        }
-
-        String operator = lastJsonOperator(json);
-
-        return operator != null && JSON_TEXT_OPERATORS.contains(operator);
-    }
-
-    /**
-     * The operator of the last step of one JSON path, and {@code null} for a
-     * path that writes no step. The parser nests a chain of steps into the key
-     * of the step before it, so {@code meta -> 'a' ->> 'b'} is one {@code ->}
-     * step whose key is the path {@code 'a' ->> 'b'}, and the last step of the
-     * written path is the last step of that key.
-     */
-    private String lastJsonOperator(JsonExpression json) {
-        List<Map.Entry<Expression, String>> steps = json.getIdentList();
-
-        if (steps.isEmpty()) {
-            return null;
-        }
-
-        Map.Entry<Expression, String> last = steps.get(steps.size() - 1);
-
-        if (last.getKey() instanceof JsonExpression nested) {
-            String nestedOperator = lastJsonOperator(nested);
-
-            if (nestedOperator != null) {
-                return nestedOperator;
-            }
-        }
-
-        return last.getValue();
+    boolean readsJsonText(Node operand) {
+        return operand instanceof A_Expr json
+            && json.kind() == A_Expr_Kind.AEXPR_OP
+            && JSON_TEXT_OPERATORS.contains(operatorName(json));
     }
 
     /**
@@ -1431,24 +1320,21 @@ final class PlaceholderResolver {
      * operand, among them a signed placeholder, a function argument, and a
      * placeholder written beside a computed expression, states no column, so it
      * keeps needing a cast.
+     *
+     * <p>PostgreSQL's tree states no parenthesis of an expression, so a
+     * parenthesized operand is the expression it encloses.
      */
     void resolveArithmeticParameters(
-        Expression expression,
+        Node expression,
         Scope scope,
         Placeholders placeholders
     ) {
-        if (expression instanceof ParenthesedExpressionList<?> parentheses && parentheses.size() == 1) {
-            resolveArithmeticParameters(parentheses.get(0), scope, placeholders);
-
+        if (!(expression instanceof A_Expr arithmetic) || !isArithmetic(arithmetic)) {
             return;
         }
 
-        if (!(expression instanceof BinaryExpression arithmetic) || !isArithmetic(arithmetic)) {
-            return;
-        }
-
-        Expression left = arithmetic.getLeftExpression();
-        Expression right = arithmetic.getRightExpression();
+        Node left = arithmetic.lexpr();
+        Node right = arithmetic.rexpr();
 
         resolveArithmeticOperand(left, right, scope, placeholders);
         resolveArithmeticOperand(right, left, scope, placeholders);
@@ -1463,11 +1349,11 @@ final class PlaceholderResolver {
      * none of them, because the decision names exactly the four operators
      * PostgreSQL was probed with.
      */
-    private boolean isArithmetic(BinaryExpression expression) {
-        return expression instanceof Addition
-            || expression instanceof Subtraction
-            || expression instanceof Multiplication
-            || expression instanceof Division;
+    private boolean isArithmetic(A_Expr expression) {
+        return expression.kind() == A_Expr_Kind.AEXPR_OP
+            && expression.lexpr() != null
+            && expression.rexpr() != null
+            && ARITHMETIC_OPERATORS.contains(operatorName(expression));
     }
 
     /**
@@ -1479,8 +1365,8 @@ final class PlaceholderResolver {
      * placeholder to the cast that states its type.
      */
     private void resolveArithmeticOperand(
-        Expression operand,
-        Expression sibling,
+        Node operand,
+        Node sibling,
         Scope scope,
         Placeholders placeholders
     ) {
@@ -1490,7 +1376,7 @@ final class PlaceholderResolver {
             return;
         }
 
-        net.sf.jsqlparser.schema.Column siblingColumn = analyzer.sources.directColumn(sibling);
+        ColumnRef siblingColumn = analyzer.sources.directColumn(sibling);
 
         if (siblingColumn == null) {
             return;
@@ -1517,26 +1403,30 @@ final class PlaceholderResolver {
      * leaves a placeholder beside it to the cast that states its type.
      */
     private boolean resolveComparisonSubqueries(
-        Expression left,
-        Expression right,
+        Node left,
+        Node right,
         Scope scope,
         Analysis analysis
     ) {
-        boolean subquery = false;
+        return resolveComparisonSubquery(left, scope, analysis)
+            | resolveComparisonSubquery(right, scope, analysis);
+    }
 
-        if (left instanceof ParenthesedSelect leftSubquery) {
-            analyzer.analyzePredicateSubquery(leftSubquery, scope, analysis);
-
-            subquery = true;
+    /**
+     * Analyzes one operand that is a subquery, as the level inside the one its
+     * comparison stands in, and reports whether the operand was one.
+     */
+    private boolean resolveComparisonSubquery(Node operand, Scope scope, Analysis analysis) {
+        if (
+            !(operand instanceof SubLink subquery)
+                || !(subquery.subselect() instanceof SelectStmt select)
+        ) {
+            return false;
         }
 
-        if (right instanceof ParenthesedSelect rightSubquery) {
-            analyzer.analyzePredicateSubquery(rightSubquery, scope, analysis);
+        analyzer.analyzePredicateSubquery(select, scope, analysis);
 
-            subquery = true;
-        }
-
-        return subquery;
+        return true;
     }
 
     /**
@@ -1550,57 +1440,57 @@ final class PlaceholderResolver {
      * <p>{@code IS [NOT] DISTINCT FROM} compares one column value as
      * {@code =} does, apart from its reading of {@code NULL}, and each
      * regular-expression match compares one column value with a pattern of the
-     * column's own type, so all five are column-typed comparisons.
+     * column's own type, so all of them are column-typed comparisons.
      */
-    private boolean isColumnTypedComparison(BinaryExpression comparison) {
-        return comparison instanceof EqualsTo
-            || comparison instanceof NotEqualsTo
-            || comparison instanceof GreaterThan
-            || comparison instanceof GreaterThanEquals
-            || comparison instanceof MinorThan
-            || comparison instanceof MinorThanEquals
-            || comparison instanceof IsDistinctExpression
-            || comparison instanceof RegExpMatchOperator;
+    private boolean isColumnTypedComparison(A_Expr comparison) {
+        if (
+            comparison.kind() == A_Expr_Kind.AEXPR_DISTINCT
+                || comparison.kind() == A_Expr_Kind.AEXPR_NOT_DISTINCT
+        ) {
+            return true;
+        }
+
+        if (comparison.kind() != A_Expr_Kind.AEXPR_OP) {
+            return false;
+        }
+
+        String operator = operatorName(comparison);
+
+        return COLUMN_TYPED_OPERATORS.contains(operator) || MATCH_OPERATORS.contains(operator);
     }
 
     /**
-     * The argument of the {@code ANY(p)} operand whose parameter is the list a
-     * compared column's value is looked up in, and {@code null} when the
-     * expression is not that operand. The operand is an unquoted, unqualified,
-     * case-insensitive {@code ANY} with no modifier and with exactly one
-     * argument that is itself one parameter's value, which is a placeholder or
-     * a cast of one.
+     * Resolves one {@code <column> = ANY(p)} comparison, which PostgreSQL states
+     * as an operator of its own: the compared column is looked up in the list
+     * {@code p} states.
      *
-     * <p>Every other spelling, modifier, and argument, such as a quoted
-     * {@code "ANY"}, {@code pg_catalog.any}, an array constructor, and a
-     * literal, is another expression, which binds no list here.
+     * <p>Only the operator {@code =} looks a value up in a list this subset
+     * binds, and only where the compared side is a direct column and the list is
+     * itself one parameter's value, which is a placeholder or a cast of one.
+     * Every other operator, and a call of a function named {@code any}, such as
+     * {@code "ANY"(p)} or {@code pg_catalog.any(p)}, which PostgreSQL reads as a
+     * plain call rather than as this operator, binds no list here.
      */
-    private Expression anyListArgument(Expression expression, Placeholders placeholders) {
-        if (!(expression instanceof Function function)) {
-            return null;
+    private void resolveAnyComparison(A_Expr comparison, Scope scope, Analysis analysis) {
+        Placeholders placeholders = analysis.placeholders();
+
+        Node left = comparison.lexpr();
+        Node right = comparison.rexpr();
+
+        resolveArithmeticParameters(left, scope, placeholders);
+        resolveArithmeticParameters(right, scope, placeholders);
+
+        ColumnRef leftColumn = analyzer.sources.directColumn(left);
+
+        if (
+            !"=".equals(operatorName(comparison))
+                || leftColumn == null
+                || !bindsValue(right, placeholders)
+        ) {
+            return;
         }
 
-        List<String> name = function.getMultipartName();
-
-        if (name == null || name.size() != 1 || !name.get(0).equalsIgnoreCase("any")) {
-            return null;
-        }
-
-        if (function.isDistinct() || function.getOrderByElements() != null) {
-            return null;
-        }
-
-        ExpressionList<?> arguments = function.getParameters();
-
-        if (arguments == null || arguments.size() != 1) {
-            return null;
-        }
-
-        Expression argument = arguments.get(0);
-
-        return bindsValue(argument, placeholders)
-            ? argument
-            : null;
+        resolveAnyListParameter(right, leftColumn, scope, placeholders);
     }
 
     /**
@@ -1615,8 +1505,8 @@ final class PlaceholderResolver {
      * resolved for it.
      */
     private void resolveAnyListParameter(
-        Expression argument,
-        net.sf.jsqlparser.schema.Column column,
+        Node argument,
+        ColumnRef column,
         Scope scope,
         Placeholders placeholders
     ) {
@@ -1677,7 +1567,7 @@ final class PlaceholderResolver {
      * insert's {@code SELECT} are.
      */
     void resolveColumnValue(
-        Expression value,
+        Node value,
         org.sqlcj.schema.Column column,
         Placeholders placeholders
     ) {
@@ -1691,7 +1581,7 @@ final class PlaceholderResolver {
      * {@code NULL} in it.
      */
     void resolveColumnValue(
-        Expression value,
+        Node value,
         org.sqlcj.schema.Column column,
         Placeholders placeholders,
         boolean nullable
@@ -1714,7 +1604,7 @@ final class PlaceholderResolver {
      * Reports whether an expression is itself the value of one parameter, which
      * is a placeholder or a cast of one.
      */
-    private boolean bindsValue(Expression value, Placeholders placeholders) {
+    private boolean bindsValue(Node value, Placeholders placeholders) {
         return placeholders.of(value) != null || placeholders.ofCast(value) != null;
     }
 
@@ -1952,7 +1842,8 @@ final class PlaceholderResolver {
         return new Placeholders(
             parsedSql.parameters().names(),
             schema,
-            analyzer.columnTypeMapping
+            analyzer.columnTypeMapping,
+            parsedSql.scanned()
         );
     }
 }

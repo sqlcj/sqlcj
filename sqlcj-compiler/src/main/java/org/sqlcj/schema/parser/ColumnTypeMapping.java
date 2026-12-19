@@ -1,6 +1,5 @@
 package org.sqlcj.schema.parser;
 
-import net.sf.jsqlparser.statement.create.table.ColDataType;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.DomainType;
 import org.sqlcj.schema.EnumType;
@@ -64,40 +63,30 @@ public final class ColumnTypeMapping {
     }
 
     /**
-     * Maps one declared SQL type, recording a type sqlcj cannot map with its
-     * declared type text instead of failing. A declaration of exactly one array
-     * dimension is an array of its declared element type; a declaration of more
-     * dimensions, and an array whose element type has no array mapping, is
-     * recorded like any other unmapped type.
+     * Maps one declared SQL type from the element spelling the statement writes
+     * for it and the array dimensions it states, which is what a schema
+     * statement declares its columns and its domains with and what a query cast
+     * declares its type with, read by the same rules every declared type is.
+     *
+     * <p>A type sqlcj cannot map is recorded with its declared type text instead
+     * of failing. A declaration of exactly one array dimension is an array of
+     * its declared element type; a declaration of more dimensions, and an array
+     * whose element type has no array mapping, is recorded like any other
+     * unmapped type.
      *
      * <p>A type argument is ignored, except that a {@code FLOAT} precision
      * selects the type it maps to, as PostgreSQL defines it; see
      * {@link #floatType(String, int)}.
      *
      * <p>A built-in spelling is resolved before a domain and a domain before an
-     * enum type, as PostgreSQL resolves a declared name: a domain is the type
-     * it is declared over, so it carries that type's mapping; see
+     * enum type, as PostgreSQL resolves a declared name: a domain is the type it
+     * is declared over, so it carries that type's mapping; see
      * {@link #declaredDomain(String, List, SchemaNamespace)}.
      *
      * <p>A declared name is resolved in the one namespace the query group
      * models, so a domain and an enum type of any other schema never resolve.
      */
     public MappedType map(
-        ColDataType declaredType,
-        List<EnumType> enums,
-        List<DomainType> domains,
-        SchemaNamespace namespace
-    ) {
-        return map(declaredType.getDataType(), arrayDimensions(declaredType), enums, domains, namespace);
-    }
-
-    /**
-     * Maps one declared SQL type from the element spelling the statement writes
-     * for it and the array dimensions it states, which is what a schema
-     * statement declares its columns and its domains with, read by the same
-     * rules every declared type is.
-     */
-    MappedType map(
         String declaredType,
         int arrayDimensions,
         List<EnumType> enums,
@@ -330,23 +319,6 @@ public final class ColumnTypeMapping {
             .filter(enumType -> enumType.name().equalsIgnoreCase(typeName))
             .findFirst()
             .orElse(null);
-    }
-
-    /**
-     * Reports how many array dimensions a declaration states. The parser
-     * reports an array's dimensions separately from its element type, so a
-     * declaration with any dimension is an array of the reported type, except
-     * that a qualified element type carries its dimensions inside its own text,
-     * as in {@code public.mood[]}.
-     */
-    private int arrayDimensions(ColDataType declaredType) {
-        List<Integer> arrayData = declaredType.getArrayData();
-
-        int dimensions = arrayData == null
-            ? 0
-            : arrayData.size();
-
-        return dimensions + textDimensions(declaredType.getDataType());
     }
 
     /** How many array dimension groups a declared type text itself ends with. */

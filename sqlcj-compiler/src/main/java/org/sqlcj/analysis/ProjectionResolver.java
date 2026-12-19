@@ -1,37 +1,30 @@
 package org.sqlcj.analysis;
 
-import net.sf.jsqlparser.expression.Alias;
-import net.sf.jsqlparser.expression.AnalyticExpression;
-import net.sf.jsqlparser.expression.AnalyticType;
-import net.sf.jsqlparser.expression.BooleanValue;
-import net.sf.jsqlparser.expression.CastExpression;
-import net.sf.jsqlparser.expression.DateUnitExpression;
-import net.sf.jsqlparser.expression.DoubleValue;
-import net.sf.jsqlparser.expression.Expression;
-import net.sf.jsqlparser.expression.Function;
-import net.sf.jsqlparser.expression.JdbcNamedParameter;
-import net.sf.jsqlparser.expression.JdbcParameter;
-import net.sf.jsqlparser.expression.JsonExpression;
-import net.sf.jsqlparser.expression.LongValue;
-import net.sf.jsqlparser.expression.NullValue;
-import net.sf.jsqlparser.expression.OracleNamedFunctionParameter;
-import net.sf.jsqlparser.expression.SignedExpression;
-import net.sf.jsqlparser.expression.StringValue;
-import net.sf.jsqlparser.expression.TrimFunction;
-import net.sf.jsqlparser.expression.operators.relational.ExistsExpression;
-import net.sf.jsqlparser.expression.operators.relational.ExpressionList;
-import net.sf.jsqlparser.parser.Node;
-import net.sf.jsqlparser.statement.select.AllColumns;
-import net.sf.jsqlparser.statement.select.AllTableColumns;
-import net.sf.jsqlparser.statement.select.ParenthesedSelect;
-import net.sf.jsqlparser.statement.select.PlainSelect;
-import net.sf.jsqlparser.statement.select.SelectItem;
+import org.sqlcj.pgparser.nodes.A_Const;
+import org.sqlcj.pgparser.nodes.A_Expr;
+import org.sqlcj.pgparser.nodes.A_Expr_Kind;
+import org.sqlcj.pgparser.nodes.A_Star;
+import org.sqlcj.pgparser.nodes.BooleanValue;
+import org.sqlcj.pgparser.nodes.CoalesceExpr;
+import org.sqlcj.pgparser.nodes.ColumnRef;
+import org.sqlcj.pgparser.nodes.FloatValue;
+import org.sqlcj.pgparser.nodes.FuncCall;
+import org.sqlcj.pgparser.nodes.IntegerValue;
+import org.sqlcj.pgparser.nodes.MinMaxExpr;
+import org.sqlcj.pgparser.nodes.MinMaxOp;
+import org.sqlcj.pgparser.nodes.NamedArgExpr;
+import org.sqlcj.pgparser.nodes.Node;
+import org.sqlcj.pgparser.nodes.ParamRef;
+import org.sqlcj.pgparser.nodes.ResTarget;
+import org.sqlcj.pgparser.nodes.SelectStmt;
+import org.sqlcj.pgparser.nodes.StringValue;
+import org.sqlcj.pgparser.nodes.SubLink;
+import org.sqlcj.pgparser.nodes.SubLinkType;
+import org.sqlcj.pgparser.nodes.TypeCast;
 import org.sqlcj.schema.ColumnType;
-import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.ColumnTypeMapping;
-import org.sqlcj.schema.parser.SchemaNamespace;
-import org.sqlcj.sql.KeywordNames;
 import org.sqlcj.sql.PlaceholderOccurrence;
+import org.sqlcj.sql.ScannedQuery;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -205,7 +198,7 @@ final class ProjectionResolver {
      * first such aggregate the projection writes.
      */
     ResolvedProjection resolveProjection(
-        PlainSelect plainSelect,
+        SelectStmt plainSelect,
         Analysis analysis,
         Scope scope,
         boolean namesResultColumns,
@@ -217,14 +210,14 @@ final class ProjectionResolver {
         List<QueryColumn> resultColumns = new ArrayList<>();
         List<ImplicitAggregate> implicitAggregates = new ArrayList<>();
 
-        for (SelectItem<?> selectItem : plainSelect.getSelectItems()) {
-            Expression expression = selectItem.getExpression();
+        for (Node item : plainSelect.targetList()) {
+            ResTarget selectItem = (ResTarget) item;
+            Node expression = selectItem.val();
 
-            if (expression instanceof AllTableColumns allTableColumns) {
-                Source qualified = analyzer.sources.findSource(
-                    sources,
-                    allTableColumns.getTable().getUnquotedName()
-                );
+            String wildcardQualifier = qualifiedWildcard(expression, scope.scanned());
+
+            if (wildcardQualifier != null) {
+                Source qualified = analyzer.sources.findSource(sources, wildcardQualifier);
 
                 addWildcardColumns(columns, resultColumns, qualified);
 
@@ -238,7 +231,7 @@ final class ProjectionResolver {
                 continue;
             }
 
-            if (expression instanceof AllColumns) {
+            if (isBareWildcard(expression)) {
                 for (WildcardSource wildcardSource : bareWildcardSources(sources)) {
                     if (wildcardSource.flat()) {
                         List<org.sqlcj.schema.Column> flatColumns = analyzer.sources.resolveWildcardColumns(
@@ -308,6 +301,33 @@ final class ProjectionResolver {
     }
 
     /**
+     * The qualifier one {@code qualifier.*} names, as the query writes it, and
+     * {@code null} for every other item. PostgreSQL states a wildcard as a
+     * reference whose last field is the {@code *}, so the qualifier is the field
+     * written before it.
+     */
+    private String qualifiedWildcard(Node expression, ScannedQuery scanned) {
+        if (!(expression instanceof ColumnRef reference)) {
+            return null;
+        }
+
+        List<Node> fields = reference.fields();
+
+        if (fields.size() < 2 || !(fields.get(fields.size() - 1) instanceof A_Star)) {
+            return null;
+        }
+
+        return WrittenNames.qualifier(scanned, reference);
+    }
+
+    /** Reports whether one item writes a bare {@code *}, which names no qualifier. */
+    private boolean isBareWildcard(Node expression) {
+        return expression instanceof ColumnRef reference
+            && reference.fields().size() == 1
+            && reference.fields().get(0) instanceof A_Star;
+    }
+
+    /**
      * The sources a bare {@code *} expands, in the order PostgreSQL lists
      * their columns: every join group of the level in the order the query
      * writes it, and within a group that merges columns its merged columns
@@ -372,7 +392,7 @@ final class ProjectionResolver {
      */
     void recordWildcardColumns(
         Wildcards wildcards,
-        SelectItem<?> selectItem,
+        ResTarget selectItem,
         Source qualified,
         List<Source> sources
     ) {
@@ -548,36 +568,38 @@ final class ProjectionResolver {
      * every item of it has resolved.
      */
     private org.sqlcj.schema.Column resolveColumnItem(
-        SelectItem<?> selectItem,
+        ResTarget selectItem,
         Analysis analysis,
         Scope scope,
         boolean namesResultColumns,
         List<ImplicitAggregate> implicitAggregates
     ) {
-        Expression expression = selectItem.getExpression();
+        Node expression = selectItem.val();
+        ScannedQuery scanned = scope.scanned();
+        ItemAlias alias = ItemAlias.of(scanned, selectItem);
 
-        net.sf.jsqlparser.schema.Column selectedColumn = analyzer.sources.directColumn(expression);
+        ColumnRef selectedColumn = analyzer.sources.directColumn(expression);
 
         if (selectedColumn != null) {
             ResolvedColumn resolved = analyzer.sources.resolveColumn(selectedColumn, scope);
             org.sqlcj.schema.Column schemaColumn = resolved.column();
 
             return new org.sqlcj.schema.Column(
-                selectedColumnName(selectItem.getAlias(), schemaColumn),
+                selectedColumnName(alias, schemaColumn),
                 analyzer.sources.requireSupportedType(schemaColumn),
                 schemaColumn.nullable() || resolved.source().nullable(),
                 null,
                 schemaColumn.enumType(),
                 schemaColumn.array(),
                 schemaColumn.blankPadded(),
-                selectedColumnSqlName(selectItem.getAlias(), schemaColumn)
+                selectedColumnSqlName(alias, schemaColumn)
             );
         }
 
-        if (expression instanceof Function function) {
+        if (expression instanceof FuncCall function && isPlainCall(function)) {
             org.sqlcj.schema.Column aggregate = aggregateColumn(
                 function,
-                selectItem.getAlias(),
+                alias,
                 scope,
                 namesResultColumns
             );
@@ -585,7 +607,7 @@ final class ProjectionResolver {
             if (aggregate == null) {
                 aggregate = arrayAggregateColumn(
                     function,
-                    selectItem.getAlias(),
+                    alias,
                     scope,
                     namesResultColumns
                 );
@@ -596,17 +618,19 @@ final class ProjectionResolver {
                     implicitAggregates,
                     selectItem,
                     aggregate,
-                    namesResultColumns
+                    alias,
+                    namesResultColumns,
+                    scanned
                 );
 
                 return aggregate;
             }
         }
 
-        if (expression instanceof AnalyticExpression analytic) {
+        if (expression instanceof FuncCall analytic && isFilteredCall(analytic)) {
             org.sqlcj.schema.Column filtered = filteredCountColumn(
                 analytic,
-                selectItem.getAlias(),
+                alias,
                 scope,
                 namesResultColumns
             );
@@ -616,7 +640,9 @@ final class ProjectionResolver {
                     implicitAggregates,
                     selectItem,
                     filtered,
-                    namesResultColumns
+                    alias,
+                    namesResultColumns,
+                    scanned
                 );
 
                 return filtered;
@@ -625,7 +651,7 @@ final class ProjectionResolver {
 
         org.sqlcj.schema.Column catalogued = catalogueColumn(
             expression,
-            selectItem.getAlias(),
+            alias,
             analysis,
             scope,
             namesResultColumns
@@ -635,62 +661,83 @@ final class ProjectionResolver {
             return catalogued;
         }
 
-        if (expression instanceof CastExpression cast && cast.getColDataType() != null) {
+        if (expression instanceof TypeCast cast) {
             return castColumn(
                 cast,
-                selectItem.getAlias(),
-                analysis.schema(),
+                alias,
+                analysis.placeholders(),
                 scope,
                 namesResultColumns
             );
         }
 
         if (
-            expression instanceof ExistsExpression exists
-                && exists.getRightExpression() instanceof ParenthesedSelect subquery
+            expression instanceof SubLink exists
+                && exists.subLinkType() == SubLinkType.EXISTS_SUBLINK
         ) {
-            Alias alias = selectItem.getAlias();
-
             if (alias == null && namesResultColumns) {
                 throw new UnsupportedOperationException(EXISTS_ALIAS_REJECTION);
             }
 
-            analyzer.analyzePredicateSubquery(subquery, scope, analysis);
+            analyzer.analyzePredicateSubquery(
+                (SelectStmt) exists.subselect(),
+                scope,
+                analysis
+            );
+
+            String written = scanned.writtenGroup(exists);
 
             return new org.sqlcj.schema.Column(
                 alias == null
-                    ? analyzer.written(exists)
-                    : alias.getUnquotedName(),
+                    ? written
+                    : alias.written(),
                 ColumnType.BOOLEAN,
                 false,
                 null,
                 null,
                 false,
                 false,
-                aliasSqlName(alias, analyzer.written(exists))
+                aliasSqlName(alias, written)
             );
         }
 
-        if (expression instanceof JsonExpression json && analyzer.placeholderResolver.readsJsonText(json)) {
-            return jsonTextColumn(json, selectItem.getAlias(), scope, namesResultColumns);
+        if (
+            expression instanceof A_Expr json
+                && analyzer.placeholderResolver.readsJsonText(json)
+        ) {
+            return jsonTextColumn(json, alias, scope, namesResultColumns);
         }
 
-        if (expression instanceof JdbcParameter || expression instanceof JdbcNamedParameter) {
-            throw analyzer.placeholderResolver
-                .untypedPlaceholder(analyzer.placeholderResolver.occurrenceOf(analysis.parsedSql(), expression));
-        }
-
-        if (expression instanceof DateUnitExpression dateUnit) {
-            throw new UnsupportedOperationException(KeywordNames.unreadableName(writtenWord(dateUnit)));
+        if (expression instanceof ParamRef placeholder) {
+            throw analyzer.placeholderResolver.untypedPlaceholder(
+                analyzer.placeholderResolver.occurrenceOf(analysis.parsedSql(), placeholder),
+                analysis.parsedSql().parameters().names()
+            );
         }
 
         throw new UnsupportedOperationException(
             COMPUTED_PROJECTION_REJECTION.formatted(
-                analyzer.written(expression),
-                castOperand(expression),
-                hintAlias(selectItem.getAlias())
+                scanned.writtenGroup(expression),
+                castOperand(expression, scanned),
+                hintAlias(alias)
             )
         );
+    }
+
+    /**
+     * Reports whether one call is a plain function call, which writes neither a
+     * {@code FILTER} condition nor an {@code OVER} window.
+     */
+    private boolean isPlainCall(FuncCall function) {
+        return function.aggFilter() == null && function.over() == null;
+    }
+
+    /**
+     * Reports whether one call writes a {@code FILTER} condition and no
+     * {@code OVER} window, which is the filtered form of an aggregate.
+     */
+    private boolean isFilteredCall(FuncCall function) {
+        return function.aggFilter() != null && function.over() == null;
     }
 
     /**
@@ -701,15 +748,17 @@ final class ProjectionResolver {
      */
     private void recordImplicitAggregate(
         List<ImplicitAggregate> implicitAggregates,
-        SelectItem<?> selectItem,
+        ResTarget selectItem,
         org.sqlcj.schema.Column aggregate,
-        boolean namesResultColumns
+        ItemAlias alias,
+        boolean namesResultColumns,
+        ScannedQuery scanned
     ) {
-        if (selectItem.getAlias() == null && namesResultColumns) {
+        if (alias == null && namesResultColumns) {
             implicitAggregates.add(
                 new ImplicitAggregate(
                     aggregate.name(),
-                    analyzer.written(selectItem.getExpression())
+                    scanned.writtenGroup(selectItem.val())
                 )
             );
         }
@@ -721,12 +770,35 @@ final class ProjectionResolver {
      * cast directly, and every other expression in parentheses, because
      * {@code ::} binds tighter than an operator the expression writes.
      */
-    String castOperand(Expression expression) {
-        String written = analyzer.written(expression);
+    String castOperand(Node expression, ScannedQuery scanned) {
+        String written = scanned.writtenGroup(expression);
 
-        return expression instanceof Function
+        return isCallShaped(expression)
             ? written
             : "(" + written + ")";
+    }
+
+    /**
+     * Reports whether one expression is written as a call, which a cast casts
+     * directly, as against every other expression, which {@code ::} binds
+     * tighter than and so needs parentheses around it.
+     *
+     * <p>A {@code FILTER} or {@code OVER} clause stands after the call's own
+     * argument list, so a call that writes either is not cast directly.
+     * PostgreSQL states {@code coalesce}, {@code greatest}, {@code least}, and
+     * {@code nullif} as nodes of their own, which the query writes as calls all
+     * the same.
+     */
+    private boolean isCallShaped(Node expression) {
+        if (expression instanceof FuncCall call) {
+            return call.aggFilter() == null && call.over() == null;
+        }
+
+        if (expression instanceof A_Expr operation) {
+            return operation.kind() == A_Expr_Kind.AEXPR_NULLIF;
+        }
+
+        return expression instanceof CoalesceExpr || expression instanceof MinMaxExpr;
     }
 
     /**
@@ -734,30 +806,10 @@ final class ProjectionResolver {
      * as it spells it, and {@code <alias>} for the user to fill in where the
      * query writes none.
      */
-    String hintAlias(Alias alias) {
+    String hintAlias(ItemAlias alias) {
         return alias == null
             ? "<alias>"
-            : alias.getName();
-    }
-
-    /**
-     * The word one date unit is written at, as the query spells it, which is the
-     * first token of the unit's own parse-tree node, because the expression
-     * itself reports the unit upper-cased. A node the parse tree left no token
-     * on falls back to that upper-case spelling.
-     *
-     * <p>The parser reads {@code year}, {@code month}, {@code day},
-     * {@code hour}, {@code minute}, and {@code second} as a date unit wherever
-     * an item is followed by an alias written without {@code AS}, which is a
-     * position {@link KeywordNames} reads no name in, so the word is reported
-     * rather than cast.
-     */
-    String writtenWord(DateUnitExpression dateUnit) {
-        Node node = dateUnit.getASTNode();
-
-        return node == null || node.jjtGetFirstToken() == null
-            ? analyzer.written(dateUnit)
-            : node.jjtGetFirstToken().image;
+            : alias.raw();
     }
 
     /**
@@ -796,26 +848,44 @@ final class ProjectionResolver {
      * it.
      */
     org.sqlcj.schema.Column aggregateColumn(
-        Function function,
-        Alias alias,
+        FuncCall function,
+        ItemAlias alias,
         Scope scope,
         boolean namesResultColumns
     ) {
-        List<String> name = function.getMultipartName();
-        ExpressionList<?> arguments = function.getParameters();
+        String aggregate = unqualifiedName(function, scope.scanned());
+        List<Node> arguments = function.args();
 
-        if (name == null || name.size() != 1 || arguments == null || arguments.size() != 1) {
+        if (aggregate == null || !function.aggOrder().isEmpty()) {
             return null;
         }
 
-        String aggregate = name.get(0).toLowerCase(Locale.ROOT);
-        Expression argument = arguments.get(0);
-        String implicitName = implicitAggregateName(aggregate, function, namesResultColumns);
+        if (aggregate.equals("count") && function.aggStar()) {
+            return countedColumn(
+                null,
+                function.aggDistinct(),
+                alias,
+                implicitAggregateName(aggregate, function, namesResultColumns, scope.scanned()),
+                scope
+            );
+        }
+
+        if (arguments.size() != 1) {
+            return null;
+        }
+
+        Node argument = arguments.get(0);
+        String implicitName = implicitAggregateName(
+            aggregate,
+            function,
+            namesResultColumns,
+            scope.scanned()
+        );
 
         if (aggregate.equals("count")) {
             return countedColumn(
                 argument,
-                function.isDistinct() || function.isAllColumns(),
+                function.aggDistinct(),
                 alias,
                 implicitName,
                 scope
@@ -834,7 +904,7 @@ final class ProjectionResolver {
             return null;
         }
 
-        net.sf.jsqlparser.schema.Column argumentColumn = analyzer.sources.directColumn(argument);
+        ColumnRef argumentColumn = analyzer.sources.directColumn(argument);
 
         if (argumentColumn == null) {
             return null;
@@ -899,25 +969,19 @@ final class ProjectionResolver {
      * is, because the result takes its type from the column.
      */
     private org.sqlcj.schema.Column arrayAggregateColumn(
-        Function function,
-        Alias alias,
+        FuncCall function,
+        ItemAlias alias,
         Scope scope,
         boolean namesResultColumns
     ) {
-        List<String> name = function.getMultipartName();
-        ExpressionList<?> arguments = function.getParameters();
+        String name = unqualifiedName(function, scope.scanned());
+        List<Node> arguments = function.args();
 
-        if (
-            name == null
-                || name.size() != 1
-                || !name.get(0).equalsIgnoreCase("array_agg")
-                || arguments == null
-                || arguments.size() != 1
-        ) {
+        if (name == null || !name.equals("array_agg") || arguments.size() != 1) {
             return null;
         }
 
-        net.sf.jsqlparser.schema.Column argumentColumn = analyzer.sources.directColumn(arguments.get(0));
+        ColumnRef argumentColumn = analyzer.sources.directColumn(arguments.get(0));
 
         if (argumentColumn == null) {
             return null;
@@ -930,7 +994,12 @@ final class ProjectionResolver {
             return null;
         }
 
-        String implicitName = implicitAggregateName("array_agg", function, namesResultColumns);
+        String implicitName = implicitAggregateName(
+            "array_agg",
+            function,
+            namesResultColumns,
+            scope.scanned()
+        );
 
         return new org.sqlcj.schema.Column(
             aggregateName(alias, implicitName),
@@ -969,28 +1038,31 @@ final class ProjectionResolver {
      * unmapped type is counted too. Every other argument reaches the database
      * as written, as the operand of a cast projection does.
      *
-     * <p>{@code quantified} states that the query writes {@code DISTINCT} or
-     * {@code ALL} before the argument, and {@code implicitName} the name the
-     * column takes where the query writes no alias, so a plain and a filtered
-     * {@code COUNT} count one argument by the same rules.
+     * <p>{@code quantified} states that the query writes {@code DISTINCT} before
+     * the argument, {@code argument} is {@code null} for the {@code *} form, and
+     * {@code implicitName} is the name the column takes where the query writes no
+     * alias, so a plain and a filtered {@code COUNT} count one argument by the
+     * same rules.
      */
     private org.sqlcj.schema.Column countedColumn(
-        Expression argument,
+        Node argument,
         boolean quantified,
-        Alias alias,
+        ItemAlias alias,
         String implicitName,
         Scope scope
     ) {
-        net.sf.jsqlparser.schema.Column counted = analyzer.sources.directColumn(argument);
-
-        if (argument.getClass() == AllColumns.class) {
+        if (argument == null) {
             if (quantified) {
                 return null;
             }
-        } else if (argument instanceof AllTableColumns qualified) {
-            analyzer.sources.findSource(scope, qualified.getTable().getUnquotedName());
-        } else if (counted != null) {
-            analyzer.sources.resolveColumn(counted, scope);
+        } else if (qualifiedWildcard(argument, scope.scanned()) != null) {
+            analyzer.sources.findSource(scope, qualifiedWildcard(argument, scope.scanned()));
+        } else {
+            ColumnRef counted = analyzer.sources.directColumn(argument);
+
+            if (counted != null) {
+                analyzer.sources.resolveColumn(counted, scope);
+            }
         }
 
         return new org.sqlcj.schema.Column(
@@ -1024,32 +1096,42 @@ final class ProjectionResolver {
      * the {@code OVER} forms are typed by no rule here.
      */
     org.sqlcj.schema.Column filteredCountColumn(
-        AnalyticExpression analytic,
-        Alias alias,
+        FuncCall analytic,
+        ItemAlias alias,
         Scope scope,
         boolean namesResultColumns
     ) {
-        String name = analytic.getName();
-        Expression argument = analytic.getExpression();
+        String name = unqualifiedName(analytic, scope.scanned());
 
         if (
-            analytic.getType() != AnalyticType.FILTER_ONLY
+            !isFilteredCall(analytic)
                 || name == null
-                || !name.equalsIgnoreCase("count")
-                || argument == null
-                || analytic.getOffset() != null
-                || analytic.getDefaultValue() != null
+                || !name.equals("count")
+                || !analytic.aggOrder().isEmpty()
+                || countedArgumentCount(analytic) != 1
         ) {
             return null;
         }
 
         return countedColumn(
-            argument,
-            analytic.isDistinct() || analytic.isAllColumns(),
+            analytic.aggStar()
+                ? null
+                : analytic.args().get(0),
+            analytic.aggDistinct(),
             alias,
-            implicitAggregateName("count", analytic, namesResultColumns),
+            implicitAggregateName("count", analytic, namesResultColumns, scope.scanned()),
             scope
         );
+    }
+
+    /**
+     * The number of arguments one call counts, where the {@code *} form counts as
+     * the one argument it writes.
+     */
+    private int countedArgumentCount(FuncCall function) {
+        return function.aggStar()
+            ? 1
+            : function.args().size();
     }
 
     /**
@@ -1057,10 +1139,10 @@ final class ProjectionResolver {
      * written with or without {@code AS}, and {@code implicitName} where the
      * query writes no alias at all.
      */
-    private String aggregateName(Alias alias, String implicitName) {
+    private String aggregateName(ItemAlias alias, String implicitName) {
         return alias == null
             ? implicitName
-            : alias.getUnquotedName();
+            : alias.written();
     }
 
     /**
@@ -1078,12 +1160,13 @@ final class ProjectionResolver {
      */
     private String implicitAggregateName(
         String aggregate,
-        Expression expression,
-        boolean namesResultColumns
+        Node expression,
+        boolean namesResultColumns,
+        ScannedQuery scanned
     ) {
         return namesResultColumns
             ? aggregate
-            : analyzer.written(expression);
+            : scanned.writtenGroup(expression);
     }
 
     /**
@@ -1107,8 +1190,8 @@ final class ProjectionResolver {
      * the alias itself is required exactly where an aggregate's is.
      */
     private org.sqlcj.schema.Column catalogueColumn(
-        Expression expression,
-        Alias alias,
+        Node expression,
+        ItemAlias alias,
         Analysis analysis,
         Scope scope,
         boolean namesResultColumns
@@ -1119,7 +1202,7 @@ final class ProjectionResolver {
             return null;
         }
 
-        String written = analyzer.written(expression);
+        String written = scope.scanned().writtenGroup(expression);
 
         if (alias == null && namesResultColumns) {
             throw new UnsupportedOperationException(
@@ -1132,7 +1215,7 @@ final class ProjectionResolver {
         return new org.sqlcj.schema.Column(
             alias == null
                 ? written
-                : alias.getUnquotedName(),
+                : alias.written(),
             type.type(),
             !result.nonNull(),
             null,
@@ -1160,18 +1243,18 @@ final class ProjectionResolver {
      * same diagnostic, naming the path as the query writes it.
      */
     private org.sqlcj.schema.Column jsonTextColumn(
-        JsonExpression json,
-        Alias alias,
+        A_Expr json,
+        ItemAlias alias,
         Scope scope,
         boolean namesResultColumns
     ) {
-        net.sf.jsqlparser.schema.Column base = analyzer.sources.directColumn(json.getExpression());
+        ColumnRef base = analyzer.sources.directColumn(json.lexpr());
 
         if (base != null) {
             analyzer.sources.resolveColumn(base, scope);
         }
 
-        String written = analyzer.written(json);
+        String written = scope.scanned().writtenGroup(json);
 
         if (alias == null && namesResultColumns) {
             throw new UnsupportedOperationException(
@@ -1182,7 +1265,7 @@ final class ProjectionResolver {
         return new org.sqlcj.schema.Column(
             alias == null
                 ? written
-                : alias.getUnquotedName(),
+                : alias.written(),
             ColumnType.TEXT,
             true,
             null,
@@ -1203,7 +1286,7 @@ final class ProjectionResolver {
      * the rejection it has without this catalogue.
      */
     private FunctionCatalogue.Result catalogueResult(
-        Expression expression,
+        Node expression,
         Analysis analysis,
         Scope scope
     ) {
@@ -1215,12 +1298,12 @@ final class ProjectionResolver {
      * arguments' references as {@code resolving} requires.
      */
     private FunctionCatalogue.Result catalogueResult(
-        Expression expression,
+        Node expression,
         Analysis analysis,
         Scope scope,
         boolean resolving
     ) {
-        CatalogueCall call = catalogueCall(expression);
+        CatalogueCall call = catalogueCall(expression, scope.scanned());
 
         if (call == null || !analyzer.functionCatalogue.holds(call.name(), call.form())) {
             return null;
@@ -1228,7 +1311,7 @@ final class ProjectionResolver {
 
         List<FunctionCatalogue.Argument> arguments = new ArrayList<>();
 
-        for (Expression argument : call.arguments()) {
+        for (Node argument : call.arguments()) {
             arguments.add(argumentFact(argument, analysis, scope, resolving));
         }
 
@@ -1239,58 +1322,61 @@ final class ProjectionResolver {
      * The call one expression writes for the catalogue to read, and
      * {@code null} for every expression that writes none.
      */
-    CatalogueCall catalogueCall(Expression expression) {
-        if (expression instanceof TrimFunction trim) {
+    CatalogueCall catalogueCall(Node expression, ScannedQuery scanned) {
+        if (expression instanceof CoalesceExpr coalesce) {
+            return writtenCall("coalesce", FunctionCatalogue.Form.PLAIN, coalesce.args());
+        }
+
+        if (expression instanceof MinMaxExpr choice) {
             return writtenCall(
-                "trim",
+                choice.op() == MinMaxOp.IS_GREATEST
+                    ? "greatest"
+                    : "least",
                 FunctionCatalogue.Form.PLAIN,
-                trimArguments(trim)
+                choice.args()
             );
         }
 
-        if (expression instanceof Function function) {
-            List<String> name = function.getMultipartName();
-
-            if (
-                name == null
-                    || name.size() != 1
-                    || function.isDistinct()
-                    || function.isAllColumns()
-                    || function.getOrderByElements() != null
-            ) {
-                return null;
-            }
-
-            return writtenCall(
-                name.get(0),
-                FunctionCatalogue.Form.PLAIN,
-                arguments(function.getParameters())
-            );
+        if (!(expression instanceof FuncCall function)) {
+            return null;
         }
 
-        if (expression instanceof AnalyticExpression analytic) {
-            String name = analytic.getName();
+        String name = unqualifiedName(function, scanned);
 
-            if (
-                analytic.getType() != AnalyticType.OVER
-                    || analytic.isIgnoreNulls()
-                    || analytic.isDistinct()
-                    || analytic.isAllColumns()
-                    || analytic.getFilterExpression() != null
-                    || name == null
-                    || name.indexOf('.') >= 0
-            ) {
-                return null;
-            }
-
-            return writtenCall(
-                name,
-                FunctionCatalogue.Form.WINDOW,
-                windowArguments(analytic)
-            );
+        if (name == null || function.aggDistinct() || !function.aggOrder().isEmpty()) {
+            return null;
         }
 
-        return null;
+        if (function.over() != null) {
+            return function.aggFilter() == null && !function.aggStar()
+                ? writtenCall(name, FunctionCatalogue.Form.WINDOW, function.args())
+                : null;
+        }
+
+        return function.aggFilter() == null && !function.aggStar()
+            ? writtenCall(name, FunctionCatalogue.Form.PLAIN, function.args())
+            : null;
+    }
+
+    /**
+     * The name one call writes, in lower case, and {@code null} for a call the
+     * query qualifies.
+     *
+     * <p>PostgreSQL reports a function the grammar spells with its own keywords,
+     * such as {@code trim} or {@code extract}, under the name it stores in
+     * {@code pg_catalog}, which the query never wrote. The name is therefore read
+     * from the query's own tokens, so a call the query writes unqualified states
+     * the name it wrote and a call it writes as {@code pg_catalog.lower} states
+     * none at all, as a qualified call always did.
+     */
+    private String unqualifiedName(FuncCall function, ScannedQuery scanned) {
+        List<String> written = WrittenNames.parts(scanned, function.location());
+
+        if (written.size() != 1) {
+            return null;
+        }
+
+        return written.get(0).toLowerCase(Locale.ROOT);
     }
 
     /**
@@ -1301,67 +1387,14 @@ final class ProjectionResolver {
     private CatalogueCall writtenCall(
         String name,
         FunctionCatalogue.Form form,
-        List<Expression> arguments
+        List<Node> arguments
     ) {
         boolean positional = arguments.stream()
-            .noneMatch(
-                argument -> argument instanceof AllColumns
-                    || argument instanceof OracleNamedFunctionParameter
-            );
+            .noneMatch(argument -> argument instanceof NamedArgExpr);
 
         return positional
             ? new CatalogueCall(name, form, arguments)
             : null;
-    }
-
-    /** The arguments of one plain call, in the order the query writes them. */
-    private List<Expression> arguments(ExpressionList<?> parameters) {
-        return parameters == null
-            ? List.of()
-            : new ArrayList<>(parameters);
-    }
-
-    /**
-     * The arguments of one {@code trim}, which the parser reports as the trimmed
-     * characters and, where the call writes {@code FROM} or a second argument,
-     * the trimmed string. A call that writes only a trim specification, such as
-     * {@code trim(BOTH FROM s)}, states the string alone.
-     */
-    private List<Expression> trimArguments(TrimFunction trim) {
-        List<Expression> arguments = new ArrayList<>();
-
-        if (trim.getExpression() != null) {
-            arguments.add(trim.getExpression());
-        }
-
-        if (trim.getFromExpression() != null) {
-            arguments.add(trim.getFromExpression());
-        }
-
-        return arguments;
-    }
-
-    /**
-     * The arguments of one window call, which the parser reports as the read
-     * value and, for {@code lag} and {@code lead}, the offset and the default
-     * value beside it.
-     */
-    private List<Expression> windowArguments(AnalyticExpression analytic) {
-        List<Expression> arguments = new ArrayList<>();
-
-        if (analytic.getExpression() != null) {
-            arguments.add(analytic.getExpression());
-        }
-
-        if (analytic.getOffset() != null) {
-            arguments.add(analytic.getOffset());
-        }
-
-        if (analytic.getDefaultValue() != null) {
-            arguments.add(analytic.getDefaultValue());
-        }
-
-        return arguments;
     }
 
     /**
@@ -1399,7 +1432,7 @@ final class ProjectionResolver {
      * state. Every other argument has no type and is read as nullable.
      */
     private FunctionCatalogue.Argument argumentFact(
-        Expression argument,
+        Node argument,
         Analysis analysis,
         Scope scope
     ) {
@@ -1413,33 +1446,26 @@ final class ProjectionResolver {
      * cast states the type and the operand is read for its nullness alone.
      */
     private FunctionCatalogue.Argument argumentFact(
-        Expression argument,
+        Node argument,
         Analysis analysis,
         Scope scope,
         boolean resolving
     ) {
-        net.sf.jsqlparser.schema.Column column = analyzer.sources.directColumn(argument);
+        ColumnRef column = analyzer.sources.directColumn(argument);
 
         if (column != null) {
             return columnFact(column, scope, resolving);
         }
 
-        if (argument instanceof CastExpression cast && cast.getColDataType() != null) {
-            Schema schema = analysis.schema();
-
-            ColumnTypeMapping.MappedType type = analyzer.columnTypeMapping.map(
-                cast.getColDataType(),
-                schema.enums(),
-                schema.domains(),
-                new SchemaNamespace(schema.namespace())
-            );
+        if (argument instanceof TypeCast cast) {
+            ColumnTypeMapping.MappedType type = analysis.placeholders().castType(cast);
 
             return typedFact(
                 type.type(),
                 type.enumType(),
                 type.array(),
                 type.blankPadded(),
-                operandReadsNoNull(cast.getLeftExpression(), analysis, scope)
+                operandReadsNoNull(cast.arg(), analysis, scope)
             );
         }
 
@@ -1450,7 +1476,8 @@ final class ProjectionResolver {
         }
 
         if (
-            argument instanceof Function function
+            argument instanceof FuncCall function
+                && isPlainCall(function)
                 && !leavesAggregateUntyped(function, scope, resolving)
         ) {
             org.sqlcj.schema.Column aggregate = aggregateColumn(function, null, scope, false);
@@ -1466,8 +1493,8 @@ final class ProjectionResolver {
             }
         }
 
-        if (argument instanceof JdbcParameter || argument instanceof JdbcNamedParameter) {
-            return FunctionCatalogue.Argument.placeholder(!testsNull(argument, analysis));
+        if (argument instanceof ParamRef placeholder) {
+            return FunctionCatalogue.Argument.placeholder(!testsNull(placeholder, analysis));
         }
 
         return literalFact(argument);
@@ -1487,7 +1514,7 @@ final class ProjectionResolver {
      * required to resolve, so an operand this analysis cannot read is nullable
      * rather than rejected.
      */
-    private boolean operandReadsNoNull(Expression operand, Analysis analysis, Scope scope) {
+    private boolean operandReadsNoNull(Node operand, Analysis analysis, Scope scope) {
         return argumentFact(operand, analysis, scope, false).nonNull()
             || readsNoNull(operand, scope);
     }
@@ -1505,7 +1532,7 @@ final class ProjectionResolver {
      * written.
      */
     private FunctionCatalogue.Argument columnFact(
-        net.sf.jsqlparser.schema.Column column,
+        ColumnRef column,
         Scope scope,
         boolean resolving
     ) {
@@ -1543,23 +1570,23 @@ final class ProjectionResolver {
      * rejected. A directly written aggregate still rejects them, as it does
      * when the projection writes it on its own.
      */
-    boolean leavesAggregateUntyped(Function function, Scope scope, boolean resolving) {
-        List<String> name = function.getMultipartName();
-        ExpressionList<?> arguments = function.getParameters();
+    boolean leavesAggregateUntyped(FuncCall function, Scope scope, boolean resolving) {
+        String name = unqualifiedName(function, scope.scanned());
+        List<Node> arguments = function.args();
 
-        if (name == null || name.size() != 1 || arguments == null || arguments.size() != 1) {
+        if (name == null || arguments.size() != 1) {
             return false;
         }
 
-        Expression argument = arguments.get(0);
-        boolean counted = name.get(0).equalsIgnoreCase("count");
+        Node argument = arguments.get(0);
+        boolean counted = name.equals("count");
+        String qualifier = qualifiedWildcard(argument, scope.scanned());
 
-        if (argument instanceof AllTableColumns qualified) {
-            return !resolving
-                && analyzer.sources.lookupSource(scope, qualified.getTable().getUnquotedName()).isEmpty();
+        if (qualifier != null) {
+            return !resolving && analyzer.sources.lookupSource(scope, qualifier).isEmpty();
         }
 
-        net.sf.jsqlparser.schema.Column column = analyzer.sources.directColumn(argument);
+        ColumnRef column = analyzer.sources.directColumn(argument);
 
         if (column == null) {
             return false;
@@ -1598,54 +1625,81 @@ final class ProjectionResolver {
      * signed value's own type, so {@code -1} is an {@code integer} as {@code 1}
      * is.
      */
-    private FunctionCatalogue.Argument literalFact(Expression argument) {
-        if (argument instanceof SignedExpression signed) {
+    private FunctionCatalogue.Argument literalFact(Node argument) {
+        if (argument instanceof A_Expr signed) {
             return signedFact(signed);
         }
 
-        if (argument instanceof LongValue integer) {
-            return integerFact(integer.getBigIntegerValue());
-        }
-
-        if (argument instanceof DoubleValue) {
-            return typedFact(ColumnType.DECIMAL, null, false, false, true);
-        }
-
-        if (argument instanceof BooleanValue) {
-            return typedFact(ColumnType.BOOLEAN, null, false, false, true);
-        }
-
-        if (argument instanceof StringValue) {
-            return FunctionCatalogue.Argument.literal(true);
-        }
-
-        return argument instanceof NullValue
-            ? FunctionCatalogue.Argument.literal(false)
-            : FunctionCatalogue.Argument.untyped();
-    }
-
-    /** The facts one signed literal states, and no type for any other operand. */
-    private FunctionCatalogue.Argument signedFact(SignedExpression signed) {
-        Expression value = signed.getExpression();
-        char sign = signed.getSign();
-
-        if (sign != '-' && sign != '+') {
+        if (!(argument instanceof A_Const constant)) {
             return FunctionCatalogue.Argument.untyped();
         }
 
-        if (value instanceof LongValue integer) {
-            BigInteger written = integer.getBigIntegerValue();
-
-            return integerFact(
-                sign == '-'
-                    ? written.negate()
-                    : written
-            );
+        if (constant.isnull()) {
+            return FunctionCatalogue.Argument.literal(false);
         }
 
-        return value instanceof DoubleValue
-            ? typedFact(ColumnType.DECIMAL, null, false, false, true)
+        if (constant.val() instanceof IntegerValue integer) {
+            return integerFact(BigInteger.valueOf(integer.ival()));
+        }
+
+        if (constant.val() instanceof FloatValue number) {
+            return integralFact(number.fval());
+        }
+
+        if (constant.val() instanceof BooleanValue) {
+            return typedFact(ColumnType.BOOLEAN, null, false, false, true);
+        }
+
+        return constant.val() instanceof StringValue
+            ? FunctionCatalogue.Argument.literal(true)
             : FunctionCatalogue.Argument.untyped();
+    }
+
+    /**
+     * The facts one signed literal states, and no type for any other operand.
+     *
+     * <p>PostgreSQL folds a leading {@code -} into the constant it signs, so only
+     * a leading {@code +} reaches here as an operator of its own.
+     */
+    private FunctionCatalogue.Argument signedFact(A_Expr signed) {
+        if (
+            signed.kind() != A_Expr_Kind.AEXPR_OP
+                || signed.lexpr() != null
+                || !isSign(signed)
+        ) {
+            return FunctionCatalogue.Argument.untyped();
+        }
+
+        return literalFact(signed.rexpr());
+    }
+
+    /** Reports whether one prefix operator signs the value it is written on. */
+    private boolean isSign(A_Expr signed) {
+        List<Node> name = signed.name();
+
+        if (name.size() != 1 || !(name.get(0) instanceof StringValue operator)) {
+            return false;
+        }
+
+        return "+".equals(operator.sval()) || "-".equals(operator.sval());
+    }
+
+    /**
+     * The facts one literal states that PostgreSQL reports outside the range of
+     * its own integer node: an integral spelling is the narrowest integer type
+     * that holds it, as a smaller integer literal is, and every other spelling,
+     * such as one written with a decimal point or an exponent, is
+     * {@code numeric}.
+     *
+     * <p>PostgreSQL stores an integer node as a 32-bit value, so a literal past
+     * that range reaches here as a written number rather than as an integer.
+     */
+    private FunctionCatalogue.Argument integralFact(String written) {
+        try {
+            return integerFact(new BigInteger(written));
+        } catch (NumberFormatException notIntegral) {
+            return typedFact(ColumnType.DECIMAL, null, false, false, true);
+        }
     }
 
     /**
@@ -1673,7 +1727,7 @@ final class ProjectionResolver {
      * gives a {@code null} bound at it a meaning and so leaves an argument
      * written as the placeholder nullable.
      */
-    private boolean testsNull(Expression placeholder, Analysis analysis) {
+    private boolean testsNull(ParamRef placeholder, Analysis analysis) {
         int index = analysis.placeholders().of(placeholder).index();
 
         return analysis.parsedSql().placeholders().stream()
@@ -1703,9 +1757,9 @@ final class ProjectionResolver {
      * no operand is rejected here and none is required to resolve.
      */
     org.sqlcj.schema.Column castColumn(
-        CastExpression cast,
-        Alias alias,
-        Schema schema,
+        TypeCast cast,
+        ItemAlias alias,
+        Placeholders placeholders,
         Scope scope,
         boolean namesResultColumns
     ) {
@@ -1716,15 +1770,10 @@ final class ProjectionResolver {
         }
 
         String name = alias == null
-            ? analyzer.written(cast)
-            : alias.getUnquotedName();
+            ? scope.scanned().writtenGroup(cast)
+            : alias.written();
 
-        ColumnTypeMapping.MappedType type = analyzer.columnTypeMapping.map(
-            cast.getColDataType(),
-            schema.enums(),
-            schema.domains(),
-            new SchemaNamespace(schema.namespace())
-        );
+        ColumnTypeMapping.MappedType type = placeholders.castType(cast);
 
         if (!type.mapped()) {
             throw new UnsupportedOperationException(
@@ -1736,7 +1785,7 @@ final class ProjectionResolver {
         return new org.sqlcj.schema.Column(
             name,
             type.type(),
-            !readsNoNull(cast.getLeftExpression(), scope),
+            !readsNoNull(cast.arg(), scope),
             null,
             type.enumType(),
             type.array(),
@@ -1757,18 +1806,16 @@ final class ProjectionResolver {
      * read, so a column of an unmapped type states its nullness too.
      *
      * <p>An unqualified case-insensitive {@code COUNT} of one argument reads no
-     * {@code NULL}, written plainly or with {@code FILTER (WHERE ...)}, which
-     * the parser reports as a filtered analytic expression of no offset and no
-     * default value, because {@code count} counts {@code 0} rows rather than
-     * none. {@code COUNT(...) OVER (...)}, which the parser reports as a
-     * windowed analytic expression, and a qualified name such as
+     * {@code NULL}, written plainly or with {@code FILTER (WHERE ...)}, because
+     * {@code count} counts {@code 0} rows rather than none.
+     * {@code COUNT(...) OVER (...)} and a qualified name such as
      * {@code pg_catalog.count(*)} are typed by no rule here.
      *
      * <p>A cast of such an operand reads no {@code NULL} either, so a cast
      * chain is read through to the operand it finally casts.
      */
-    private boolean readsNoNull(Expression operand, Scope scope) {
-        net.sf.jsqlparser.schema.Column column = analyzer.sources.directColumn(operand);
+    private boolean readsNoNull(Node operand, Scope scope) {
+        ColumnRef column = analyzer.sources.directColumn(operand);
 
         if (column != null) {
             return analyzer.sources.lookupColumn(column, scope)
@@ -1777,27 +1824,16 @@ final class ProjectionResolver {
                 .isPresent();
         }
 
-        if (operand instanceof Function function) {
-            List<String> name = function.getMultipartName();
-            ExpressionList<?> arguments = function.getParameters();
+        if (operand instanceof FuncCall function) {
+            String name = unqualifiedName(function, scope.scanned());
 
             return name != null
-                && name.size() == 1
-                && name.get(0).equalsIgnoreCase("count")
-                && arguments != null
-                && arguments.size() == 1;
+                && name.equals("count")
+                && function.over() == null
+                && countedArgumentCount(function) == 1;
         }
 
-        if (operand instanceof AnalyticExpression analytic) {
-            return analytic.getType() == AnalyticType.FILTER_ONLY
-                && analytic.getName() != null
-                && analytic.getName().equalsIgnoreCase("count")
-                && analytic.getOffset() == null
-                && analytic.getDefaultValue() == null;
-        }
-
-        return operand instanceof CastExpression cast
-            && readsNoNull(cast.getLeftExpression(), scope);
+        return operand instanceof TypeCast cast && readsNoNull(cast.arg(), scope);
     }
 
     /**
@@ -1814,22 +1850,25 @@ final class ProjectionResolver {
      * a null-extended source's row may be absent, so a lone wildcard of one
      * returns a result of its own holding that row as one nullable component.
      */
-    String resolveSelectRowTable(PlainSelect plainSelect, List<Source> sources) {
-        List<SelectItem<?>> selectItems = plainSelect.getSelectItems();
+    String resolveSelectRowTable(
+        SelectStmt plainSelect,
+        List<Source> sources,
+        ScannedQuery scanned
+    ) {
+        List<Node> selectItems = plainSelect.targetList();
 
         if (selectItems.size() != 1) {
             return null;
         }
 
-        Expression expression = selectItems.get(0).getExpression();
+        Node expression = ((ResTarget) selectItems.get(0)).val();
+        String qualifier = qualifiedWildcard(expression, scanned);
 
-        if (expression instanceof AllTableColumns allTableColumns) {
-            return wildcardRowTable(
-                analyzer.sources.findSource(sources, allTableColumns.getTable().getUnquotedName())
-            );
+        if (qualifier != null) {
+            return wildcardRowTable(analyzer.sources.findSource(sources, qualifier));
         }
 
-        return expression instanceof AllColumns && sources.size() == 1
+        return isBareWildcard(expression) && sources.size() == 1
             ? wildcardRowTable(sources.get(0))
             : null;
     }
@@ -1871,10 +1910,10 @@ final class ProjectionResolver {
      * type still comes from the schema column, and its nullability from the
      * schema column and its source.
      */
-    String selectedColumnName(Alias alias, org.sqlcj.schema.Column schemaColumn) {
+    String selectedColumnName(ItemAlias alias, org.sqlcj.schema.Column schemaColumn) {
         return alias == null
             ? schemaColumn.name()
-            : alias.getUnquotedName();
+            : alias.written();
     }
 
     /**
@@ -1882,7 +1921,7 @@ final class ProjectionResolver {
      * explicit alias of the projection where it declares one and the stored
      * name of the schema column otherwise.
      */
-    private String selectedColumnSqlName(Alias alias, org.sqlcj.schema.Column schemaColumn) {
+    private String selectedColumnSqlName(ItemAlias alias, org.sqlcj.schema.Column schemaColumn) {
         return aliasSqlName(alias, schemaColumn.sqlName());
     }
 
@@ -1891,9 +1930,9 @@ final class ProjectionResolver {
      * {@code storedName} for a column written without one, which only a
      * projection that names no result column may write.
      */
-    private String aliasSqlName(Alias alias, String storedName) {
+    private String aliasSqlName(ItemAlias alias, String storedName) {
         return alias == null
             ? storedName
-            : SchemaNamespace.storedName(alias.getName());
+            : alias.stored();
     }
 }

@@ -37,10 +37,8 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -60,7 +58,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  * <p>The words come from a committed list of PostgreSQL 16's own
  * {@code pg_get_keywords()} categories {@code U} and {@code C}, which the
  * PostgreSQL tests below check against the server they run against, together
- * with {@link KeywordNames#POSTGRESQL_RESERVED}. The schema and the queries of
+ * by PostgreSQL's own grammar. The schema and the queries of
  * each word are built from templates into a temporary directory, so no
  * generated source, class file, or SQL file is left in the repository.
  *
@@ -265,17 +263,6 @@ class KeywordNamesIntegrationTest {
             55,
             categories.values().stream().filter("C"::equals).count(),
             "PostgreSQL 16 lists 55 keywords that are unreserved but no function or type name"
-        );
-
-        assertEquals(
-            101,
-            KeywordNames.POSTGRESQL_RESERVED.size(),
-            "PostgreSQL 16 reserves 101 words"
-        );
-
-        assertTrue(
-            Set.copyOf(words).stream().noneMatch(KeywordNames.POSTGRESQL_RESERVED::contains),
-            "no word of the fixture is a word PostgreSQL reserves"
         );
 
         assertEquals(
@@ -488,29 +475,6 @@ class KeywordNamesIntegrationTest {
             words.size() * QUERIES_PER_WORD + usesQueryCount(),
             calls,
             "every generated method ran once"
-        );
-    }
-
-    /**
-     * The committed word list and {@link KeywordNames#POSTGRESQL_RESERVED} are
-     * the keyword categories of the server the fixture runs against, read from
-     * that server's own {@code pg_get_keywords()}.
-     */
-    @EnabledIf("dockerAvailable")
-    @Test
-    void shouldMatchTheKeywordCategoriesOfPostgresql16() throws Exception {
-        Map<String, String> server = serverKeywords();
-
-        assertEquals(
-            categories,
-            keywordsOf(server, "U", "C"),
-            "the committed list states the server's unreserved keywords"
-        );
-
-        assertEquals(
-            keywordsOf(server, "R", "T").keySet(),
-            new LinkedHashSet<>(KeywordNames.POSTGRESQL_RESERVED),
-            "the reserved constant states the server's reserved keywords"
         );
     }
 

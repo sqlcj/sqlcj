@@ -81,7 +81,7 @@ class DdlSchemaParserTest {
 
     /**
      * The second migration file, whose {@code COMMENT ON TYPE} statement
-     * JSqlParser does not parse and which is therefore ignored.
+     * sqlcj does not model and which is therefore ignored.
      */
     private static final String STAGE_MIGRATION = """
         CREATE TYPE stage_setting AS ENUM ('indoor', 'outdoor');
@@ -3491,7 +3491,7 @@ class DdlSchemaParserTest {
 
     /**
      * Migration files of the kind published sqlc examples use load in order and
-     * unchanged: the {@code COMMENT ON TYPE} statement JSqlParser cannot read is
+     * unchanged: the {@code COMMENT ON TYPE} statement sqlcj does not model is
      * ignored beside the targets it reads, the enum type and the reshaping
      * statements are applied, the enum column is modeled from the declared type,
      * and the enum-array and text-array columns are recorded as unsupported.

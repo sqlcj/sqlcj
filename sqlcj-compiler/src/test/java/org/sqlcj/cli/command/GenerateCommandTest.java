@@ -531,7 +531,7 @@ class GenerateCommandTest {
             ),
             result.error().lines().toList()
         );
-        assertFalse(result.error().contains("net.sf.jsqlparser"));
+        assertFalse(result.error().contains("org.sqlcj.pgparser"));
         assertFalse(result.error().contains("\tat "));
         assertFalse(Files.exists(workingDirectory.resolve("generated")));
     }

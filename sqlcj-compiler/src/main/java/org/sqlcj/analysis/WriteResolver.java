@@ -1,35 +1,29 @@
 package org.sqlcj.analysis;
 
-import net.sf.jsqlparser.expression.Alias;
-import net.sf.jsqlparser.expression.CastExpression;
-import net.sf.jsqlparser.expression.DateUnitExpression;
-import net.sf.jsqlparser.expression.Expression;
-import net.sf.jsqlparser.expression.operators.relational.ExpressionList;
-import net.sf.jsqlparser.expression.operators.relational.ParenthesedExpressionList;
-import net.sf.jsqlparser.schema.MultiPartName;
-import net.sf.jsqlparser.schema.Table;
-import net.sf.jsqlparser.statement.ReturningClause;
-import net.sf.jsqlparser.statement.create.table.Index;
-import net.sf.jsqlparser.statement.delete.Delete;
-import net.sf.jsqlparser.statement.insert.ConflictActionType;
-import net.sf.jsqlparser.statement.insert.Insert;
-import net.sf.jsqlparser.statement.insert.InsertConflictAction;
-import net.sf.jsqlparser.statement.insert.InsertConflictTarget;
-import net.sf.jsqlparser.statement.select.AllColumns;
-import net.sf.jsqlparser.statement.select.AllTableColumns;
-import net.sf.jsqlparser.statement.select.PlainSelect;
-import net.sf.jsqlparser.statement.select.Select;
-import net.sf.jsqlparser.statement.select.SelectItem;
-import net.sf.jsqlparser.statement.select.SetOperationList;
-import net.sf.jsqlparser.statement.select.Values;
-import net.sf.jsqlparser.statement.update.Update;
-import net.sf.jsqlparser.statement.update.UpdateSet;
 import org.sqlcj.parser.Query;
 import org.sqlcj.parser.QueryType;
+import org.sqlcj.pgparser.nodes.A_Star;
+import org.sqlcj.pgparser.nodes.ColumnRef;
+import org.sqlcj.pgparser.nodes.DeleteStmt;
+import org.sqlcj.pgparser.nodes.IndexElem;
+import org.sqlcj.pgparser.nodes.InferClause;
+import org.sqlcj.pgparser.nodes.InsertStmt;
+import org.sqlcj.pgparser.nodes.MultiAssignRef;
+import org.sqlcj.pgparser.nodes.Node;
+import org.sqlcj.pgparser.nodes.NodeList;
+import org.sqlcj.pgparser.nodes.OnConflictAction;
+import org.sqlcj.pgparser.nodes.OnConflictClause;
+import org.sqlcj.pgparser.nodes.RangeVar;
+import org.sqlcj.pgparser.nodes.ResTarget;
+import org.sqlcj.pgparser.nodes.ReturningClause;
+import org.sqlcj.pgparser.nodes.SelectStmt;
+import org.sqlcj.pgparser.nodes.SetOperation;
+import org.sqlcj.pgparser.nodes.TypeCast;
+import org.sqlcj.pgparser.nodes.UpdateStmt;
 import org.sqlcj.schema.Schema;
-import org.sqlcj.schema.parser.SchemaNamespace;
-import org.sqlcj.sql.KeywordNames;
 import org.sqlcj.sql.ParsedSql;
+import org.sqlcj.sql.ScannedQuery;
+import org.sqlcj.sql.StoredName;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -66,14 +60,6 @@ final class WriteResolver {
         RETURNING %s must not be aliased.""";
 
     /**
-     * The rejection of a modified returned wildcard, which is written as the
-     * query spells the wildcard, because a modifier changes which columns the
-     * wildcard returns.
-     */
-    private static final String RETURNING_WILDCARD_MODIFIER_REJECTION = """
-        RETURNING %s must not be modified.""";
-
-    /**
      * The rejection of a bare {@code *} on a joined write, which PostgreSQL
      * returns the columns of every source for, while the only complete row such
      * a write returns here is its target's.
@@ -89,21 +75,6 @@ final class WriteResolver {
      */
     private static final String OTHER_SOURCE_RETURNING_WILDCARD_REJECTION = """
         RETURNING %s.* is not supported; return the columns of %s by name.""";
-
-    /**
-     * The rejection of an {@code UPDATE} that names several targets, whose
-     * updated rows this subset does not model, naming the clause that adds a
-     * source instead.
-     */
-    private static final String MULTI_TABLE_UPDATE_REJECTION = """
-        UPDATE of several tables is not supported; write the other sources in UPDATE ... FROM.""";
-
-    /**
-     * The rejection of a joined {@code DELETE}, whose deleted rows this subset
-     * does not model, naming the clause that adds a source instead.
-     */
-    private static final String JOINED_DELETE_REJECTION = """
-        A joined DELETE is not supported; write the other sources in DELETE ... USING.""";
 
     /**
      * The rejection of an {@code INSERT} whose rows come from neither
@@ -144,20 +115,21 @@ final class WriteResolver {
         this.analyzer = analyzer;
     }
 
-    QueryModel analyzeInsert(Query query, ParsedSql parsedSql, Insert insert, Schema schema) {
-        ReturningClause returningClause = insert.getReturningClause();
+    QueryModel analyzeInsert(Query query, ParsedSql parsedSql, InsertStmt insert, Schema schema) {
+        ReturningClause returningClause = insert.returningClause();
 
         requireWriteQueryType(query, returningClause);
 
-        Table table = insert.getTable();
-        Source source = analyzer.sources.toSource(table, schema);
+        ScannedQuery scanned = parsedSql.scanned();
+        RangeVar table = insert.relation();
+        Source source = analyzer.sources.toSource(scanned, table, schema);
 
         Analysis analysis = new Analysis(
             parsedSql, schema, analyzer.placeholderResolver.toPlaceholders(parsedSql, schema)
         );
 
         List<Source> commonTableExpressions = analyzer.analyzeCommonTableExpressions(
-            insert.getWithItemsList(),
+            insert.withClause(),
             analysis
         );
 
@@ -170,10 +142,10 @@ final class WriteResolver {
             columns = resolveReturningColumns(
                 returningClause,
                 List.of(source),
-                schema,
+                analysis,
                 analysis.wildcards()
             );
-            rowTable = resolveReturningRowTable(returningClause, List.of(source));
+            rowTable = resolveReturningRowTable(returningClause, List.of(source), scanned);
         }
 
         resolveConflictParameters(insert, source, commonTableExpressions, analysis);
@@ -181,35 +153,32 @@ final class WriteResolver {
         return analyzer.toQueryModel(
             query,
             analysis,
-            table.getUnquotedName(),
+            WrittenNames.relation(scanned, table),
             columns,
             rowTable
         );
     }
 
-    QueryModel analyzeUpdate(Query query, ParsedSql parsedSql, Update update, Schema schema) {
-        ReturningClause returningClause = update.getReturningClause();
+    QueryModel analyzeUpdate(Query query, ParsedSql parsedSql, UpdateStmt update, Schema schema) {
+        ReturningClause returningClause = update.returningClause();
 
         requireWriteQueryType(query, returningClause);
-        requireSupportedUpdateSources(update);
 
-        Table table = update.getTable();
-        Source target = analyzer.sources.toSource(table, schema);
+        ScannedQuery scanned = parsedSql.scanned();
+        RangeVar table = update.relation();
+        Source target = analyzer.sources.toSource(scanned, table, schema);
 
         Placeholders placeholders = analyzer.placeholderResolver.toPlaceholders(parsedSql, schema);
         Analysis analysis = new Analysis(parsedSql, schema, placeholders);
 
         List<Source> commonTableExpressions = analyzer.analyzeCommonTableExpressions(
-            update.getWithItemsList(),
+            update.withClause(),
             analysis
         );
 
         List<Source> sources = analyzer.sources.resolveWriteSources(
             target,
-            update.getFromItem() == null
-                ? List.of()
-                : List.of(update.getFromItem()),
-            update.getJoins(),
+            update.fromClause(),
             analysis,
             commonTableExpressions
         );
@@ -221,51 +190,50 @@ final class WriteResolver {
             columns = resolveReturningColumns(
                 returningClause,
                 sources,
-                schema,
+                analysis,
                 analysis.wildcards()
             );
-            rowTable = resolveReturningRowTable(returningClause, sources);
+            rowTable = resolveReturningRowTable(returningClause, sources, scanned);
         }
 
-        Scope scope = Scope.of(sources, commonTableExpressions);
+        Scope scope = Scope.of(scanned, sources, commonTableExpressions);
 
-        resolveUpdateSetParameters(update.getUpdateSets(), target.table(), scope, placeholders);
+        resolveUpdateSetParameters(update.targetList(), target.table(), scope, placeholders);
 
-        if (update.getWhere() != null) {
-            analyzer.placeholderResolver.resolveParameters(update.getWhere(), scope, analysis);
+        if (update.whereClause() != null) {
+            analyzer.placeholderResolver.resolveParameters(update.whereClause(), scope, analysis);
         }
 
         return analyzer.toQueryModel(
             query,
             analysis,
-            table.getUnquotedName(),
+            WrittenNames.relation(scanned, table),
             columns,
             rowTable
         );
     }
 
-    QueryModel analyzeDelete(Query query, ParsedSql parsedSql, Delete delete, Schema schema) {
-        ReturningClause returningClause = delete.getReturningClause();
+    QueryModel analyzeDelete(Query query, ParsedSql parsedSql, DeleteStmt delete, Schema schema) {
+        ReturningClause returningClause = delete.returningClause();
 
         requireWriteQueryType(query, returningClause);
-        requireSupportedDeleteSources(delete);
 
-        Table table = delete.getTable();
-        Source target = analyzer.sources.toSource(table, schema);
+        ScannedQuery scanned = parsedSql.scanned();
+        RangeVar table = delete.relation();
+        Source target = analyzer.sources.toSource(scanned, table, schema);
 
         Analysis analysis = new Analysis(
             parsedSql, schema, analyzer.placeholderResolver.toPlaceholders(parsedSql, schema)
         );
 
         List<Source> commonTableExpressions = analyzer.analyzeCommonTableExpressions(
-            delete.getWithItemsList(),
+            delete.withClause(),
             analysis
         );
 
         List<Source> sources = analyzer.sources.resolveWriteSources(
             target,
-            delete.getUsingFromItemList(),
-            null,
+            delete.usingClause(),
             analysis,
             commonTableExpressions
         );
@@ -277,16 +245,16 @@ final class WriteResolver {
             columns = resolveReturningColumns(
                 returningClause,
                 sources,
-                schema,
+                analysis,
                 analysis.wildcards()
             );
-            rowTable = resolveReturningRowTable(returningClause, sources);
+            rowTable = resolveReturningRowTable(returningClause, sources, scanned);
         }
 
-        if (delete.getWhere() != null) {
+        if (delete.whereClause() != null) {
             analyzer.placeholderResolver.resolveParameters(
-                delete.getWhere(),
-                Scope.of(sources, commonTableExpressions),
+                delete.whereClause(),
+                Scope.of(scanned, sources, commonTableExpressions),
                 analysis
             );
         }
@@ -294,7 +262,7 @@ final class WriteResolver {
         return analyzer.toQueryModel(
             query,
             analysis,
-            table.getUnquotedName(),
+            WrittenNames.relation(scanned, table),
             columns,
             rowTable
         );
@@ -342,28 +310,27 @@ final class WriteResolver {
     private List<QueryColumn> resolveReturningColumns(
         ReturningClause returningClause,
         List<Source> sources,
-        Schema schema,
+        Analysis analysis,
         Wildcards wildcards
     ) {
-        if (
-            returningClause.getKeyword() != ReturningClause.Keyword.RETURNING
-                || returningClause.getDataItems() != null
-        ) {
+        ScannedQuery scanned = analysis.parsedSql().scanned();
+
+        if (!returningClause.options().isEmpty()) {
             throw new UnsupportedOperationException(
                 "Only a RETURNING clause without data items is supported."
             );
         }
 
-        boolean wholeRow = resolveReturningRowTable(returningClause, sources) != null;
+        boolean wholeRow = resolveReturningRowTable(returningClause, sources, scanned) != null;
 
         List<QueryColumn> columns = new ArrayList<>();
 
-        for (SelectItem<?> returningItem : returningClause) {
+        for (Node returningItem : returningClause.exprs()) {
             columns.addAll(
                 resolveReturningItem(
-                    returningItem,
+                    (ResTarget) returningItem,
                     sources,
-                    schema,
+                    analysis,
                     !wholeRow,
                     wildcards
                 )
@@ -384,24 +351,52 @@ final class WriteResolver {
      * because a joined write returns the columns of every source for it and is
      * rejected where the returned columns are resolved.
      */
-    private String resolveReturningRowTable(ReturningClause returningClause, List<Source> sources) {
-        if (returningClause.size() != 1) {
+    private String resolveReturningRowTable(
+        ReturningClause returningClause,
+        List<Source> sources,
+        ScannedQuery scanned
+    ) {
+        if (returningClause.exprs().size() != 1) {
             return null;
         }
 
-        Expression expression = returningClause.get(0).getExpression();
+        Node expression = ((ResTarget) returningClause.exprs().get(0)).val();
         Source target = sources.get(0);
+        String qualifier = wildcardQualifier(expression, scanned);
 
-        if (expression instanceof AllTableColumns qualified) {
-            return analyzer.sources.lookupSource(sources, returningQualifier(qualified))
+        if (qualifier != null) {
+            return analyzer.sources.lookupSource(sources, qualifier)
                 .filter(source -> source == target)
                 .map(source -> source.table().name())
                 .orElse(null);
         }
 
-        return expression instanceof AllColumns && sources.size() == 1
+        return isBareWildcard(expression) && sources.size() == 1
             ? target.table().name()
             : null;
+    }
+
+    /**
+     * The qualifier one {@code qualifier.*} names, as the query writes it, and
+     * {@code null} for every other item.
+     */
+    private String wildcardQualifier(Node expression, ScannedQuery scanned) {
+        if (!(expression instanceof ColumnRef reference)) {
+            return null;
+        }
+
+        List<Node> fields = reference.fields();
+
+        return fields.size() >= 2 && fields.get(fields.size() - 1) instanceof A_Star
+            ? WrittenNames.qualifier(scanned, reference)
+            : null;
+    }
+
+    /** Reports whether one item writes a bare {@code *}, which names no qualifier. */
+    private boolean isBareWildcard(Node expression) {
+        return expression instanceof ColumnRef reference
+            && reference.fields().size() == 1
+            && reference.fields().get(0) instanceof A_Star;
     }
 
     /**
@@ -421,34 +416,34 @@ final class WriteResolver {
      * required here, where the cast as the query writes it names the fix,
      * rather than by that rule, whose example names an aggregate.
      *
-     * <p>An item the parser read as a date unit is rejected naming that word, as
-     * the same item of a projection is.
      */
     private List<QueryColumn> resolveReturningItem(
-        SelectItem<?> returningItem,
+        ResTarget returningItem,
         List<Source> sources,
-        Schema schema,
+        Analysis analysis,
         boolean embedRow,
         Wildcards wildcards
     ) {
-        Expression expression = returningItem.getExpression();
-        Alias alias = returningItem.getAlias();
+        ScannedQuery scanned = analysis.parsedSql().scanned();
+        Node expression = returningItem.val();
+        ItemAlias alias = ItemAlias.of(scanned, returningItem);
 
-        if (expression instanceof AllColumns allColumns) {
+        if (isBareWildcard(expression) || wildcardQualifier(expression, scanned) != null) {
             return resolveReturningWildcard(
                 returningItem,
-                allColumns,
                 alias,
                 sources,
                 embedRow,
-                wildcards
+                wildcards,
+                scanned
             );
         }
 
-        net.sf.jsqlparser.schema.Column returnedColumn = analyzer.sources.directColumn(expression);
+        ColumnRef returnedColumn = analyzer.sources.directColumn(expression);
 
         if (returnedColumn != null) {
-            ResolvedColumn resolved = analyzer.sources.resolveColumn(returnedColumn, Scope.of(sources));
+            ResolvedColumn resolved = analyzer.sources
+                .resolveColumn(returnedColumn, Scope.of(scanned, sources));
             org.sqlcj.schema.Column schemaColumn = resolved.column();
 
             return List.of(
@@ -462,29 +457,32 @@ final class WriteResolver {
             );
         }
 
-        if (expression instanceof CastExpression cast && cast.getColDataType() != null) {
+        if (expression instanceof TypeCast cast) {
             if (alias == null) {
+                String written = scanned.writtenGroup(cast);
+
                 throw new UnsupportedOperationException(
-                    QueryAnalyzer.FUNCTION_ALIAS_REJECTION.formatted(analyzer.written(cast), analyzer.written(cast))
+                    QueryAnalyzer.FUNCTION_ALIAS_REJECTION.formatted(written, written)
                 );
             }
 
             return List.of(
-                analyzer.projectionResolver
-                    .toQueryColumn(analyzer.projectionResolver.castColumn(cast, alias, schema, Scope.of(sources), true))
-            );
-        }
-
-        if (expression instanceof DateUnitExpression dateUnit) {
-            throw new UnsupportedOperationException(
-                KeywordNames.unreadableName(analyzer.projectionResolver.writtenWord(dateUnit))
+                analyzer.projectionResolver.toQueryColumn(
+                    analyzer.projectionResolver.castColumn(
+                        cast,
+                        alias,
+                        analysis.placeholders(),
+                        Scope.of(scanned, sources),
+                        true
+                    )
+                )
             );
         }
 
         throw new UnsupportedOperationException(
             COMPUTED_RETURNING_REJECTION.formatted(
-                analyzer.written(expression),
-                analyzer.projectionResolver.castOperand(expression),
+                scanned.writtenGroup(expression),
+                analyzer.projectionResolver.castOperand(expression, scanned),
                 analyzer.projectionResolver.hintAlias(alias)
             )
         );
@@ -501,19 +499,23 @@ final class WriteResolver {
      * the target, named after the name the target exposes, and a clause that is
      * exactly the wildcard resolves to the row's own columns.
      *
-     * <p>An alias names one result component and a modifier changes which
-     * columns the wildcard returns, so neither is supported on a bare or a
-     * qualified wildcard.
+     * <p>An alias names one result component, so it is not supported on a bare
+     * or a qualified wildcard. PostgreSQL's grammar admits no modifier on a
+     * returned wildcard at all.
      */
     private List<QueryColumn> resolveReturningWildcard(
-        SelectItem<?> returningItem,
-        AllColumns allColumns,
-        Alias alias,
+        ResTarget returningItem,
+        ItemAlias alias,
         List<Source> sources,
         boolean embedRow,
-        Wildcards wildcards
+        Wildcards wildcards,
+        ScannedQuery scanned
     ) {
-        String written = writtenReturningWildcard(allColumns);
+        Node expression = returningItem.val();
+        String qualifier = wildcardQualifier(expression, scanned);
+        String written = qualifier == null
+            ? "*"
+            : qualifier + ".*";
 
         if (alias != null) {
             throw new UnsupportedOperationException(
@@ -521,15 +523,9 @@ final class WriteResolver {
             );
         }
 
-        if (allColumns.getExceptColumns() != null || allColumns.getReplaceExpressions() != null) {
-            throw new UnsupportedOperationException(
-                RETURNING_WILDCARD_MODIFIER_REJECTION.formatted(written)
-            );
-        }
-
         Source target = sources.get(0);
 
-        if (!(allColumns instanceof AllTableColumns qualified)) {
+        if (qualifier == null) {
             if (sources.size() > 1) {
                 throw new UnsupportedOperationException(
                     JOINED_RETURNING_ALL_REJECTION.formatted(target.name())
@@ -543,7 +539,7 @@ final class WriteResolver {
             return columns;
         }
 
-        Source source = analyzer.sources.findSource(sources, returningQualifier(qualified));
+        Source source = analyzer.sources.findSource(sources, qualifier);
 
         if (source != target) {
             throw new UnsupportedOperationException(
@@ -573,61 +569,13 @@ final class WriteResolver {
     }
 
     /**
-     * The exposed name a qualified returned wildcard names, which the parser
-     * reports as the wildcard's own table, and as a returning qualifier for the
-     * {@code old} and {@code new} row aliases of a write.
-     */
-    private String returningQualifier(AllTableColumns allTableColumns) {
-        Table table = allTableColumns.getTable();
-
-        return table == null
-            ? allTableColumns.getReturningQualifier()
-            : table.getUnquotedName();
-    }
-
-    /**
-     * One returned wildcard as the query writes it, which a diagnostic names,
-     * without any modifier the wildcard carries.
-     */
-    private String writtenReturningWildcard(AllColumns allColumns) {
-        return allColumns instanceof AllTableColumns qualified
-            ? returningQualifier(qualified) + ".*"
-            : "*";
-    }
-
-    /**
-     * Rejects an {@code UPDATE} that names several tables before {@code SET},
-     * whose updated rows this subset does not model, on an {@code :exec} and on
-     * a returning update alike. The parser reports both the comma-separated and
-     * the joined spelling of that form as the joins of the target, so a source
-     * written in {@code FROM}, which this subset models, is not one of them.
-     */
-    private void requireSupportedUpdateSources(Update update) {
-        if (update.getStartJoins() != null) {
-            throw new UnsupportedOperationException(MULTI_TABLE_UPDATE_REJECTION);
-        }
-    }
-
-    /**
-     * Rejects a joined {@code DELETE}, whose deleted rows this subset does not
-     * model, on an {@code :exec} and on a returning delete alike. The parser
-     * reports a {@code USING} source, which this subset models, as a source of
-     * its own clause rather than as a join.
-     */
-    private void requireSupportedDeleteSources(Delete delete) {
-        if (delete.getJoins() != null) {
-            throw new UnsupportedOperationException(JOINED_DELETE_REJECTION);
-        }
-    }
-
-    /**
      * Resolves the rows an {@code INSERT} writes against its explicit column
      * list, which pairs with the written values by position and is also their
      * textual order.
      *
-     * <p>The row source is classified inside its parentheses, at any depth, as
-     * a top-level {@code SELECT} is, so {@code VALUES} rows written inside
-     * parentheses are those rows and a parenthesized query is the query it
+     * <p>PostgreSQL states the row source as one query whether or not the
+     * insert writes it inside parentheses, so {@code VALUES} rows are that
+     * query's own value lists and a parenthesized query is the query it
      * encloses. A column list with no row source, as in {@code DEFAULT VALUES},
      * states no row of this subset at all.
      *
@@ -635,75 +583,65 @@ final class WriteResolver {
      * written column list does not take part in, so it is rejected with the
      * rewrite that reads its rows as a subquery source instead.
      *
-     * <p>Every parenthesis level of the row source may declare a {@code WITH}
-     * list of its own, which is analyzed beside the insert's own clauses so its
-     * placeholders are typed from its columns. A {@code VALUES} source reads no
-     * source, so the derived sources such a list declares are read by nothing.
+     * <p>The row source may declare a {@code WITH} list of its own, which is
+     * analyzed beside the insert's own clauses so its placeholders are typed
+     * from its columns. A {@code VALUES} source reads no source, so the derived
+     * sources such a list declares are read by nothing.
      */
     private void resolveInsertRows(
-        Insert insert,
+        InsertStmt insert,
         org.sqlcj.schema.Table table,
         List<Source> insertCommonTableExpressions,
         Analysis analysis
     ) {
-        ExpressionList<net.sf.jsqlparser.schema.Column> columns = insert.getColumns();
+        List<Node> columns = insert.cols();
 
-        if (columns == null || columns.isEmpty()) {
+        if (columns.isEmpty()) {
             throw new UnsupportedOperationException("INSERT requires an explicit column list.");
         }
 
-        Select rowSource = insert.getSelect();
-
-        if (rowSource == null) {
+        if (!(insert.selectStmt() instanceof SelectStmt rowSource)) {
             throw new UnsupportedOperationException(INSERT_ROW_SOURCE_REJECTION);
         }
 
-        List<Select> selects = analyzer.parenthesisLevels(rowSource);
+        if (rowSource.op() != SetOperation.SETOP_NONE) {
+            throw new UnsupportedOperationException(INSERT_SET_OPERATION_REJECTION);
+        }
 
-        if (selects.get(selects.size() - 1) instanceof Values values) {
-            analyzer.analyzeCommonTableExpressions(selects, analysis, insertCommonTableExpressions);
-            resolveInsertValueRows(values, columns, table, analysis.placeholders());
+        List<Source> commonTableExpressions = analyzer.analyzeCommonTableExpressions(
+            rowSource.withClause(),
+            analysis,
+            insertCommonTableExpressions
+        );
+
+        if (!rowSource.valuesLists().isEmpty()) {
+            resolveInsertValueRows(rowSource, columns, table, analysis.placeholders());
 
             return;
         }
 
-        if (selects.get(selects.size() - 1) instanceof SetOperationList) {
-            throw new UnsupportedOperationException(INSERT_SET_OPERATION_REJECTION);
-        }
-
-        PlainSelect plainSelect = analyzer.requirePlainSelect(selects);
-
         resolveInsertSelect(
-            plainSelect,
+            rowSource,
             columns,
             table,
-            analyzer.analyzeCommonTableExpressions(selects, analysis, insertCommonTableExpressions),
+            commonTableExpressions,
             analysis
         );
     }
 
     /**
      * Resolves the values of every {@code VALUES} row against the column list,
-     * which pairs with each row by position. The parser reports one row as the
-     * parenthesized list of its values and several rows as a list of such
-     * rows, so an element that is not a parenthesized row states no row.
+     * which pairs with each row by position. PostgreSQL reports each row as the
+     * list of its own values, so an element that is no such list states no row.
      */
     private void resolveInsertValueRows(
-        Values values,
-        ExpressionList<net.sf.jsqlparser.schema.Column> columns,
+        SelectStmt values,
+        List<Node> columns,
         org.sqlcj.schema.Table table,
         Placeholders placeholders
     ) {
-        ExpressionList<?> rows = values.getExpressions();
-
-        if (rows instanceof ParenthesedExpressionList<?> singleRow) {
-            resolveInsertValueRow(singleRow, columns, table, placeholders);
-
-            return;
-        }
-
-        for (Expression element : rows) {
-            if (!(element instanceof ParenthesedExpressionList<?> row)) {
+        for (Node element : values.valuesLists()) {
+            if (!(element instanceof NodeList row)) {
                 throw new UnsupportedOperationException(INSERT_ROW_SOURCE_REJECTION);
             }
 
@@ -728,22 +666,26 @@ final class WriteResolver {
      * column is not.
      */
     private void resolveInsertValueRow(
-        ParenthesedExpressionList<?> row,
-        ExpressionList<net.sf.jsqlparser.schema.Column> columns,
+        NodeList row,
+        List<Node> columns,
         org.sqlcj.schema.Table table,
         Placeholders placeholders
     ) {
-        if (row.size() != columns.size()) {
+        if (row.items().size() != columns.size()) {
             throw new UnsupportedOperationException(INSERT_COUNT_REJECTION);
         }
 
         for (int index = 0; index < columns.size(); index++) {
-            net.sf.jsqlparser.schema.Column target = columns.get(index);
-            org.sqlcj.schema.Column column = analyzer.sources.findColumn(table, target.getUnquotedColumnName());
+            ResTarget target = (ResTarget) columns.get(index);
+            org.sqlcj.schema.Column column = analyzer.sources.findColumn(table, target.name());
 
-            if (analyzer.sources.directColumn(target) != null) {
-                analyzer.placeholderResolver
-                    .resolveColumnValue(row.get(index), column, placeholders, column.nullable());
+            if (target.indirection().isEmpty()) {
+                analyzer.placeholderResolver.resolveColumnValue(
+                    row.items().get(index),
+                    column,
+                    placeholders,
+                    column.nullable()
+                );
             }
         }
     }
@@ -764,31 +706,33 @@ final class WriteResolver {
      * database as written.
      */
     private void resolveInsertSelect(
-        PlainSelect plainSelect,
-        ExpressionList<net.sf.jsqlparser.schema.Column> columns,
+        SelectStmt plainSelect,
+        List<Node> columns,
         org.sqlcj.schema.Table table,
         List<Source> commonTableExpressions,
         Analysis analysis
     ) {
-        List<Source> sources = plainSelect.getFromItem() == null
+        ScannedQuery scanned = analysis.parsedSql().scanned();
+
+        List<Source> sources = plainSelect.fromClause().isEmpty()
             ? List.of()
             : analyzer.sources.resolveSources(plainSelect, analysis, commonTableExpressions, null);
 
-        Scope scope = Scope.of(sources, commonTableExpressions);
+        Scope scope = Scope.of(scanned, sources, commonTableExpressions);
 
-        List<Expression> items = resolveInsertSelectItems(plainSelect, sources, analysis);
+        List<Node> items = resolveInsertSelectItems(plainSelect, sources, analysis);
 
         if (items.size() != columns.size()) {
             throw new UnsupportedOperationException(INSERT_COUNT_REJECTION);
         }
 
         for (int index = 0; index < columns.size(); index++) {
-            net.sf.jsqlparser.schema.Column target = columns.get(index);
+            ResTarget target = (ResTarget) columns.get(index);
 
             resolveInsertSelectItem(
                 items.get(index),
                 target,
-                analyzer.sources.findColumn(table, target.getUnquotedColumnName()),
+                analyzer.sources.findColumn(table, target.name()),
                 scope,
                 analysis.placeholders()
             );
@@ -807,21 +751,21 @@ final class WriteResolver {
      * one source, neither of which needs a mapped type, because nothing binds
      * them.
      */
-    private List<Expression> resolveInsertSelectItems(
-        PlainSelect plainSelect,
+    private List<Node> resolveInsertSelectItems(
+        SelectStmt plainSelect,
         List<Source> sources,
         Analysis analysis
     ) {
-        List<Expression> items = new ArrayList<>();
+        ScannedQuery scanned = analysis.parsedSql().scanned();
+        List<Node> items = new ArrayList<>();
 
-        for (SelectItem<?> selectItem : plainSelect.getSelectItems()) {
-            Expression expression = selectItem.getExpression();
+        for (Node item : plainSelect.targetList()) {
+            ResTarget selectItem = (ResTarget) item;
+            Node expression = selectItem.val();
+            String qualifier = wildcardQualifier(expression, scanned);
 
-            if (expression instanceof AllTableColumns allTableColumns) {
-                Source qualified = analyzer.sources.findSource(
-                    sources,
-                    allTableColumns.getTable().getUnquotedName()
-                );
+            if (qualifier != null) {
+                Source qualified = analyzer.sources.findSource(sources, qualifier);
 
                 addWildcardItems(items, qualified);
 
@@ -835,12 +779,17 @@ final class WriteResolver {
                 continue;
             }
 
-            if (expression instanceof AllColumns) {
+            if (isBareWildcard(expression)) {
                 for (WildcardSource wildcardSource : analyzer.projectionResolver.bareWildcardSources(sources)) {
                     addWildcardItems(items, wildcardSource.columns().size());
                 }
 
-                analyzer.projectionResolver.recordWildcardColumns(analysis.wildcards(), selectItem, null, sources);
+                analyzer.projectionResolver.recordWildcardColumns(
+                    analysis.wildcards(),
+                    selectItem,
+                    null,
+                    sources
+                );
 
                 continue;
             }
@@ -852,12 +801,12 @@ final class WriteResolver {
     }
 
     /** One wildcard item per column of the source the wildcard expands over. */
-    private void addWildcardItems(List<Expression> items, Source source) {
+    private void addWildcardItems(List<Node> items, Source source) {
         addWildcardItems(items, source.table().columns().size());
     }
 
     /** One wildcard item per column one wildcard expands to. */
-    private void addWildcardItems(List<Expression> items, int columns) {
+    private void addWildcardItems(List<Node> items, int columns) {
         for (int index = 0; index < columns; index++) {
             items.add(null);
         }
@@ -871,8 +820,8 @@ final class WriteResolver {
      * whose array column must still exist.
      */
     private void resolveInsertSelectItem(
-        Expression item,
-        net.sf.jsqlparser.schema.Column target,
+        Node item,
+        ResTarget target,
         org.sqlcj.schema.Column column,
         Scope scope,
         Placeholders placeholders
@@ -881,7 +830,7 @@ final class WriteResolver {
             return;
         }
 
-        net.sf.jsqlparser.schema.Column selectedColumn = analyzer.sources.directColumn(item);
+        ColumnRef selectedColumn = analyzer.sources.directColumn(item);
 
         if (selectedColumn != null) {
             analyzer.sources.resolveColumn(selectedColumn, scope);
@@ -889,7 +838,7 @@ final class WriteResolver {
             return;
         }
 
-        if (analyzer.sources.directColumn(target) != null) {
+        if (target.indirection().isEmpty()) {
             analyzer.placeholderResolver.resolveColumnValue(item, column, placeholders);
         }
     }
@@ -915,31 +864,33 @@ final class WriteResolver {
      * column is not.
      */
     private void resolveUpdateSetParameters(
-        List<UpdateSet> updateSets,
+        List<Node> updateSets,
         org.sqlcj.schema.Table table,
         Scope scope,
         Placeholders placeholders
     ) {
-        for (UpdateSet updateSet : updateSets) {
-            if (updateSet.getColumns().size() != 1 || updateSet.getValues().size() != 1) {
+        for (Node assignment : updateSets) {
+            ResTarget updateSet = (ResTarget) assignment;
+
+            if (updateSet.val() instanceof MultiAssignRef) {
                 throw new UnsupportedOperationException(
                     "UPDATE assignments must set one column at a time."
                 );
             }
 
-            net.sf.jsqlparser.schema.Column target = updateSet.getColumn(0);
-            org.sqlcj.schema.Column column = analyzer.sources.findColumn(table, target.getUnquotedColumnName());
+            org.sqlcj.schema.Column column = analyzer.sources.findColumn(table, updateSet.name());
 
-            if (analyzer.sources.directColumn(target) != null) {
+            if (updateSet.indirection().isEmpty()) {
                 analyzer.placeholderResolver.resolveColumnValue(
-                    updateSet.getValue(0),
+                    updateSet.val(),
                     column,
                     placeholders,
                     column.nullable()
                 );
             }
 
-            analyzer.placeholderResolver.resolveArithmeticParameters(updateSet.getValue(0), scope, placeholders);
+            analyzer.placeholderResolver
+                .resolveArithmeticParameters(updateSet.val(), scope, placeholders);
         }
     }
 
@@ -958,23 +909,27 @@ final class WriteResolver {
      * target, while {@code DO UPDATE} must name the rows it updates.
      */
     private void resolveConflictParameters(
-        Insert insert,
+        InsertStmt insert,
         Source source,
         List<Source> commonTableExpressions,
         Analysis analysis
     ) {
-        InsertConflictTarget target = insert.getConflictTarget();
-        InsertConflictAction action = insert.getConflictAction();
+        OnConflictClause conflict = insert.onConflictClause();
 
-        if (target == null && action == null) {
+        if (conflict == null) {
             return;
         }
 
-        boolean doUpdate = action != null
-            && action.getConflictActionType() == ConflictActionType.DO_UPDATE;
+        ScannedQuery scanned = analysis.parsedSql().scanned();
+        boolean doUpdate = conflict.action() == OnConflictAction.ONCONFLICT_UPDATE;
 
-        if (target != null) {
-            resolveConflictTarget(target, source, commonTableExpressions, analysis);
+        if (conflict.infer() != null) {
+            resolveConflictTarget(
+                conflict.infer(),
+                source,
+                commonTableExpressions,
+                analysis
+            );
         } else if (doUpdate) {
             throw new UnsupportedOperationException(
                 "ON CONFLICT DO UPDATE requires a conflict target,"
@@ -986,14 +941,15 @@ final class WriteResolver {
             return;
         }
 
-        List<UpdateSet> updateSets = action.getUpdateSets();
+        List<Node> updateSets = conflict.targetList();
 
         Scope scope = Scope.of(
+            scanned,
             List.of(
                 source,
                 new Source(
                     EXCLUDED_QUALIFIER,
-                    SchemaNamespace.storedName(EXCLUDED_QUALIFIER),
+                    StoredName.of(EXCLUDED_QUALIFIER),
                     source.table(),
                     false,
                     false
@@ -1003,10 +959,10 @@ final class WriteResolver {
         );
 
         resolveUpdateSetParameters(updateSets, source.table(), scope, analysis.placeholders());
-        resolveExcludedColumns(updateSets, source.table());
+        resolveExcludedColumns(updateSets, source.table(), scope);
 
-        if (action.getWhereExpression() != null) {
-            analyzer.placeholderResolver.resolveParameters(action.getWhereExpression(), scope, analysis);
+        if (conflict.whereClause() != null) {
+            analyzer.placeholderResolver.resolveParameters(conflict.whereClause(), scope, analysis);
         }
     }
 
@@ -1020,20 +976,22 @@ final class WriteResolver {
      * analyzed model does not describe.
      */
     private void resolveConflictTarget(
-        InsertConflictTarget target,
+        InferClause target,
         Source source,
         List<Source> commonTableExpressions,
         Analysis analysis
     ) {
-        if (target.getConstraintName() != null) {
+        if (target.conname() != null && !target.conname().isEmpty()) {
             return;
         }
 
-        boolean columnNames = target.getIndexElements().stream().noneMatch(
-            element -> element.isExpression()
-                || element.getCollation() != null
-                || element.getOperatorClass() != null
-        );
+        boolean columnNames = target.indexElems().stream()
+            .allMatch(
+                element -> element instanceof IndexElem named
+                    && named.expr() == null
+                    && named.collation().isEmpty()
+                    && named.opclass().isEmpty()
+            );
 
         if (!columnNames) {
             throw new UnsupportedOperationException(
@@ -1041,14 +999,18 @@ final class WriteResolver {
             );
         }
 
-        for (Index.ColumnParams element : target.getIndexElements()) {
-            analyzer.sources.findColumn(source.table(), MultiPartName.unquote(element.getColumnName()));
+        for (Node element : target.indexElems()) {
+            analyzer.sources.findColumn(source.table(), ((IndexElem) element).name());
         }
 
-        if (target.getWhereExpression() != null) {
+        if (target.whereClause() != null) {
             analyzer.placeholderResolver.resolveParameters(
-                target.getWhereExpression(),
-                Scope.of(List.of(source), commonTableExpressions),
+                target.whereClause(),
+                Scope.of(
+                    analysis.parsedSql().scanned(),
+                    List.of(source),
+                    commonTableExpressions
+                ),
                 analysis
             );
         }
@@ -1061,15 +1023,18 @@ final class WriteResolver {
      * reference is not analyzed, as no other computed write value is.
      */
     private void resolveExcludedColumns(
-        List<UpdateSet> updateSets,
-        org.sqlcj.schema.Table table
+        List<Node> updateSets,
+        org.sqlcj.schema.Table table,
+        Scope scope
     ) {
-        for (UpdateSet updateSet : updateSets) {
+        for (Node assignment : updateSets) {
+            ColumnRef column = analyzer.sources.directColumn(((ResTarget) assignment).val());
+
             if (
-                updateSet.getValue(0) instanceof net.sf.jsqlparser.schema.Column column
-                    && EXCLUDED_QUALIFIER.equalsIgnoreCase(analyzer.sources.qualifier(column))
+                column != null
+                    && EXCLUDED_QUALIFIER.equalsIgnoreCase(analyzer.sources.qualifier(column, scope))
             ) {
-                analyzer.sources.findColumn(table, column.getUnquotedColumnName());
+                analyzer.sources.findColumn(table, analyzer.sources.columnName(column, scope));
             }
         }
     }

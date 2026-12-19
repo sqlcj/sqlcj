@@ -67,10 +67,6 @@
             <artifactId>jackson-dataformat-yaml</artifactId>
         </dependency>
         <dependency>
-            <groupId>com.github.jsqlparser</groupId>
-            <artifactId>jsqlparser</artifactId>
-        </dependency>
-        <dependency>
             <groupId>org.sqlcj</groupId>
             <artifactId>pg-parser</artifactId>
         </dependency>
