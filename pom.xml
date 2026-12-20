@@ -23,7 +23,7 @@
     <properties>
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <spotless.plugin.version>3.10.2</spotless.plugin.version>
+        <spotless.plugin.version>3.12.0</spotless.plugin.version>
         <spotless.eclipse.version>4.40</spotless.eclipse.version>
         <spotless.java.config>${project.basedir}/config/eclipse-java-formatter.xml</spotless.java.config>
         <jspecify.version>1.0.1</jspecify.version>
