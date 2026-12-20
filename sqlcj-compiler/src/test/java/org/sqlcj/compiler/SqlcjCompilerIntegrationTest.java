@@ -3669,10 +3669,10 @@ class SqlcjCompilerIntegrationTest {
             ),
             Arguments.of(
                 ":many",
-                "SELECT name || 'x' AS n FROM users",
-                "Cannot infer the type of name || 'x' in SELECT;"
+                "SELECT name || id AS n FROM users",
+                "Cannot infer the type of name || id in SELECT;"
                     + " state it with a cast and an alias,"
-                    + " such as (name || 'x')::<type> AS n"
+                    + " such as (name || id)::<type> AS n"
             ),
             Arguments.of(
                 ":one",

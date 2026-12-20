@@ -6,6 +6,8 @@ import org.sqlcj.pgparser.nodes.A_Expr_Kind;
 import org.sqlcj.pgparser.nodes.A_Star;
 import org.sqlcj.pgparser.nodes.BoolExpr;
 import org.sqlcj.pgparser.nodes.BooleanValue;
+import org.sqlcj.pgparser.nodes.CaseExpr;
+import org.sqlcj.pgparser.nodes.CaseWhen;
 import org.sqlcj.pgparser.nodes.CoalesceExpr;
 import org.sqlcj.pgparser.nodes.ColumnRef;
 import org.sqlcj.pgparser.nodes.FloatValue;
@@ -157,6 +159,21 @@ final class ProjectionResolver {
         SubLinkType.EXISTS_SUBLINK,
         SubLinkType.ANY_SUBLINK,
         SubLinkType.ALL_SUBLINK
+    );
+
+    /**
+     * The scalar types PostgreSQL 16 concatenates with {@code ||} as
+     * {@code text}, which are the types of its text category sqlcj maps:
+     * {@code text}, {@code varchar}, whose blank-padded spelling is one of them,
+     * and {@code citext}. An operand of any other type leaves the item a
+     * computed projection, because PostgreSQL either concatenates it as another
+     * type, as it does an array, or converts it to {@code text} by a rule this
+     * subset does not state.
+     */
+    private static final Set<ColumnType> TEXT_CONCATENATION_TYPES = Set.of(
+        ColumnType.TEXT,
+        ColumnType.VARCHAR,
+        ColumnType.CITEXT
     );
 
     /**
@@ -587,8 +604,9 @@ final class ProjectionResolver {
      * column: a direct column, an aggregate this subset types, an aliased call
      * the function catalogue types, an aliased cast, an aliased
      * {@code EXISTS} of a subquery, an aliased JSON path that reads
-     * {@code text}, or an aliased literal or boolean expression. Every other
-     * item is a computed projection, which a cast states the type of.
+     * {@code text}, an aliased literal or boolean expression, or an aliased
+     * {@code ||} of text, {@code CASE}, or scalar subquery. Every other item is
+     * a computed projection, which a cast states the type of.
      *
      * <p>A {@code COUNT} written with {@code FILTER (WHERE ...)}, which the
      * parser reports as a filtered analytic expression rather than a function
@@ -606,6 +624,14 @@ final class ProjectionResolver {
      * them, so neither needs a cast, and each requires its alias exactly where
      * a catalogue call does, because PostgreSQL names such a column
      * {@code ?column?} as well.
+     *
+     * <p>A {@code ||} of two operands of PostgreSQL's text category, a
+     * {@code CASE} whose results state one type, and a scalar subquery of one
+     * column are typed from what the expressions inside them state, which is
+     * tried after every other rule has left the item untyped, so a cast keeps
+     * its own type and nullness over any of them. Each requires its alias
+     * exactly where a catalogue call does, and one whose own parts state no
+     * type stays a computed projection.
      *
      * <p>A call of the function catalogue is typed by the catalogue from the
      * facts its arguments state, so a cast is not needed; a call the catalogue
@@ -789,6 +815,18 @@ final class ProjectionResolver {
 
         if (typed != null) {
             return typed;
+        }
+
+        org.sqlcj.schema.Column inferred = inferredExpressionColumn(
+            expression,
+            alias,
+            analysis,
+            scope,
+            namesResultColumns
+        );
+
+        if (inferred != null) {
+            return inferred;
         }
 
         if (expression instanceof ParamRef placeholder) {
@@ -1678,6 +1716,373 @@ final class ProjectionResolver {
         }
 
         return argumentFact(operand, analysis, scope).nonNull();
+    }
+
+    /**
+     * Resolves one projected item this subset types from what the expressions
+     * inside it state — a {@code ||} of text, a {@code CASE}, or a scalar
+     * subquery — into its single result column, and reports {@code null} for
+     * every other expression and for one of these forms whose own parts state no
+     * type, which the computed-projection rejection then names as the query
+     * writes it.
+     *
+     * <p>The type is resolved before the alias is required, so an item this
+     * subset types no result of says why rather than that it is unnamed, and the
+     * alias itself is required exactly where a catalogue call's is, because
+     * PostgreSQL names such a column {@code ?column?}, {@code case}, or the
+     * inner column's own name, none of which the item writes.
+     */
+    private org.sqlcj.schema.Column inferredExpressionColumn(
+        Node expression,
+        ItemAlias alias,
+        Analysis analysis,
+        Scope scope,
+        boolean namesResultColumns
+    ) {
+        FunctionCatalogue.Result result = inferredExpressionResult(expression, analysis, scope);
+
+        if (result == null) {
+            return null;
+        }
+
+        String written = scope.scanned().writtenGroup(expression);
+
+        if (alias == null && namesResultColumns) {
+            throw new UnsupportedOperationException(
+                QueryAnalyzer.FUNCTION_ALIAS_REJECTION.formatted(written, written)
+            );
+        }
+
+        FunctionCatalogue.ResultType type = result.type();
+
+        return new org.sqlcj.schema.Column(
+            alias == null
+                ? written
+                : alias.written(),
+            type.type(),
+            !result.nonNull(),
+            null,
+            type.enumType(),
+            type.array(),
+            type.blankPadded(),
+            aliasSqlName(alias, written)
+        );
+    }
+
+    /**
+     * The type and the nullness one of these forms states, and {@code null} for
+     * every other expression and for one of them whose own parts state no type.
+     *
+     * <p>Each form is read from the node PostgreSQL states it as, so the query's
+     * own text decides none of them: a {@code ||} is an operator expression of
+     * that operator, a {@code CASE} is PostgreSQL's own {@code CaseExpr}, and a
+     * scalar subquery is a subquery link that reads one value.
+     * {@code ARRAY(SELECT ...)} is a link of its own kind, so it stays a
+     * computed projection.
+     */
+    private FunctionCatalogue.Result inferredExpressionResult(
+        Node expression,
+        Analysis analysis,
+        Scope scope
+    ) {
+        if (expression instanceof A_Expr operation && isConcatenation(operation)) {
+            return concatenationResult(operation, analysis, scope);
+        }
+
+        if (expression instanceof CaseExpr conditional) {
+            return caseResult(conditional, analysis, scope);
+        }
+
+        return expression instanceof SubLink subquery
+            && subquery.subLinkType() == SubLinkType.EXPR_SUBLINK
+                ? scalarSubqueryResult(subquery, analysis, scope)
+                : null;
+    }
+
+    /**
+     * Reports whether one operator expression concatenates two written
+     * operands, which is the one-part operator {@code ||} PostgreSQL stores for
+     * its own concatenation. A quoted {@code OPERATOR(...)} names its schema as
+     * a part of its own, so it is no such operator.
+     */
+    private boolean isConcatenation(A_Expr operation) {
+        return operation.kind() == A_Expr_Kind.AEXPR_OP
+            && operation.lexpr() != null
+            && operation.rexpr() != null
+            && analyzer.placeholderResolver.operatorName(operation).equals("||");
+    }
+
+    /**
+     * The result one projected {@code ||} states, which is a {@code TEXT}
+     * column, because PostgreSQL 16 concatenates two operands of its text
+     * category as {@code text}, and reads no {@code NULL} exactly where both of
+     * its operands read none.
+     *
+     * <p>Both operands must be of that category, which a scalar {@code text},
+     * {@code varchar}, or {@code citext} and an untyped literal are, so an
+     * operand of another type, such as a number or an array, and an uncast
+     * placeholder each leave the item a computed projection: PostgreSQL
+     * concatenates an array as an array and converts a number by a rule this
+     * subset does not state.
+     */
+    private FunctionCatalogue.Result concatenationResult(
+        A_Expr operation,
+        Analysis analysis,
+        Scope scope
+    ) {
+        boolean nonNull = true;
+
+        for (Node operand : List.of(operation.lexpr(), operation.rexpr())) {
+            FunctionCatalogue.Argument fact = operandFact(operand, analysis, scope);
+
+            if (!isTextOperand(fact)) {
+                return null;
+            }
+
+            nonNull &= fact.nonNull();
+        }
+
+        return new FunctionCatalogue.Result(
+            new FunctionCatalogue.ResultType(ColumnType.TEXT),
+            nonNull
+        );
+    }
+
+    /**
+     * Reports whether one operand of a {@code ||} is of PostgreSQL's text
+     * category, which a scalar column or expression of one of its mapped types
+     * and an untyped literal — a string literal or {@code NULL} — are, and an
+     * array of any of them is not.
+     */
+    private boolean isTextOperand(FunctionCatalogue.Argument fact) {
+        if (fact.kind() == FunctionCatalogue.Kind.LITERAL) {
+            return true;
+        }
+
+        if (fact.kind() != FunctionCatalogue.Kind.TYPED) {
+            return false;
+        }
+
+        FunctionCatalogue.ResultType type = fact.type();
+
+        return !type.array() && TEXT_CONCATENATION_TYPES.contains(type.type());
+    }
+
+    /**
+     * The result one projected {@code CASE} states, and {@code null} where its
+     * results state no single type.
+     *
+     * <p>PostgreSQL resolves the type of a {@code CASE} over its {@code ELSE}
+     * result first and then each {@code THEN} result as the query writes it, so
+     * the results are read in that order and resolved pairwise by the rules a
+     * set operation's column follows. An untyped literal — a string literal or
+     * {@code NULL} — takes no part in that resolution, because PostgreSQL
+     * resolves it to the type the other results state, and a {@code CASE} of
+     * such literals alone is {@code text}, which is what PostgreSQL resolves an
+     * unknown result to. A result of no type and an uncast placeholder result
+     * each leave the item a computed projection, as does a pair those rules
+     * resolve to no single type.
+     *
+     * <p>The {@code CASE} reads {@code NULL} where any result does and where it
+     * writes no {@code ELSE} at all, because an unmatched row reads such a
+     * {@code CASE} as {@code NULL}.
+     *
+     * <p>A searched {@code CASE} states each of its conditions as the same
+     * expression in a {@code WHERE} clause states it, so a placeholder written
+     * in one takes the type that condition states for it. The operand and the
+     * compared values of a simple {@code CASE} reach the database as written,
+     * as a cast projection's operand does.
+     */
+    private FunctionCatalogue.Result caseResult(
+        CaseExpr conditional,
+        Analysis analysis,
+        Scope scope
+    ) {
+        Node defaultResult = conditional.defresult();
+
+        List<Node> results = new ArrayList<>();
+
+        if (defaultResult != null) {
+            results.add(defaultResult);
+        }
+
+        for (Node when : conditional.args()) {
+            results.add(((CaseWhen) when).result());
+        }
+
+        org.sqlcj.schema.Column resolved = null;
+        boolean nonNull = defaultResult != null;
+
+        for (Node result : results) {
+            FunctionCatalogue.Argument fact = operandFact(result, analysis, scope);
+
+            if (
+                fact.kind() == FunctionCatalogue.Kind.UNTYPED
+                    || fact.kind() == FunctionCatalogue.Kind.PLACEHOLDER
+            ) {
+                return null;
+            }
+
+            nonNull &= fact.nonNull();
+
+            if (fact.kind() != FunctionCatalogue.Kind.TYPED) {
+                continue;
+            }
+
+            org.sqlcj.schema.Column stated = statedColumn(fact.type());
+
+            resolved = resolved == null
+                ? stated
+                : analyzer.setOperationResolver.resolveCommonColumnType(resolved, stated);
+
+            if (resolved == null) {
+                return null;
+            }
+        }
+
+        if (conditional.arg() == null) {
+            for (Node when : conditional.args()) {
+                analyzer.placeholderResolver.resolveParameters(
+                    ((CaseWhen) when).expr(),
+                    scope,
+                    analysis
+                );
+            }
+        }
+
+        return new FunctionCatalogue.Result(
+            resolved == null
+                ? new FunctionCatalogue.ResultType(ColumnType.TEXT)
+                : new FunctionCatalogue.ResultType(
+                    resolved.type(),
+                    resolved.enumType(),
+                    resolved.array(),
+                    resolved.blankPadded()
+                ),
+            nonNull
+        );
+    }
+
+    /**
+     * One type stated as a result column, so that the rules a set operation's
+     * column resolves by read it. Only the type facts of such a column are read
+     * there, so the name and the nullability state nothing.
+     */
+    private org.sqlcj.schema.Column statedColumn(FunctionCatalogue.ResultType type) {
+        return new org.sqlcj.schema.Column(
+            "result",
+            type.type(),
+            false,
+            null,
+            type.enumType(),
+            type.array(),
+            type.blankPadded()
+        );
+    }
+
+    /**
+     * The result one projected scalar subquery states, which is the one column
+     * its own {@code SELECT} returns, its enum type and its array and
+     * blank-padded spellings included, and always nullable, because a subquery
+     * that returns no row reads as {@code NULL}. A subquery that returns any
+     * other number of columns states no single value, so the item stays a
+     * computed projection, as PostgreSQL rejects it too.
+     *
+     * <p>The subquery is analyzed once, as the level inside the item's own,
+     * against the common table expressions in scope around it, so a correlated
+     * reference and a placeholder inside it resolve there and an item inside it
+     * that no rule types is rejected by its own diagnostic. It names no result
+     * column of the analyzed query, because PostgreSQL names the item's column
+     * after the subquery's own column rather than after an alias written inside
+     * it.
+     */
+    private FunctionCatalogue.Result scalarSubqueryResult(
+        SubLink subquery,
+        Analysis analysis,
+        Scope scope
+    ) {
+        AnalyzedSelect analyzed = analyzer.analyzeNestedSelect(
+            (SelectStmt) subquery.subselect(),
+            analysis,
+            scope.commonTableExpressions(),
+            0,
+            scope,
+            false
+        );
+
+        List<org.sqlcj.schema.Column> columns = analyzed.columns();
+
+        if (columns.size() != 1) {
+            return null;
+        }
+
+        org.sqlcj.schema.Column column = columns.get(0);
+
+        return new FunctionCatalogue.Result(
+            new FunctionCatalogue.ResultType(
+                column.type(),
+                column.enumType(),
+                column.array(),
+                column.blankPadded()
+            ),
+            false
+        );
+    }
+
+    /**
+     * The facts one operand of a {@code ||} and one result of a {@code CASE}
+     * state, which are the facts a catalogue argument states with three
+     * exceptions.
+     *
+     * <p>A nested {@code ||}, {@code CASE}, or scalar subquery states what its
+     * own rule resolves for it. A nested boolean expression is a
+     * {@code BOOLEAN}, whose placeholders resolve as the same expression's do in
+     * a {@code WHERE} clause and whose nullness is the one a projected boolean
+     * expression carries. A number or a boolean literal states the type a
+     * projected literal of that spelling carries, which reads a radix prefix and
+     * the {@code _} between digits as PostgreSQL reads them.
+     *
+     * <p>Every other operand states what a catalogue argument of it states, so a
+     * string literal and {@code NULL} are untyped literals, an uncast
+     * placeholder is one, and a column, a cast, a catalogue call, and an
+     * aggregate each carry their own type and nullness.
+     */
+    private FunctionCatalogue.Argument operandFact(
+        Node operand,
+        Analysis analysis,
+        Scope scope
+    ) {
+        FunctionCatalogue.Result nested = inferredExpressionResult(operand, analysis, scope);
+
+        if (nested != null) {
+            return FunctionCatalogue.Argument.typed(nested.type(), nested.nonNull());
+        }
+
+        if (isBooleanExpression(operand)) {
+            analyzer.placeholderResolver.resolveParameters(operand, scope, analysis);
+
+            return FunctionCatalogue.Argument.typed(
+                new FunctionCatalogue.ResultType(ColumnType.BOOLEAN),
+                booleanReadsNoNull(operand, analysis, scope)
+            );
+        }
+
+        if (
+            operand instanceof A_Const constant
+                && !constant.isnull()
+                && !(constant.val() instanceof StringValue)
+        ) {
+            ColumnType literal = literalType(constant);
+
+            if (literal != null) {
+                return FunctionCatalogue.Argument.typed(
+                    new FunctionCatalogue.ResultType(literal),
+                    true
+                );
+            }
+        }
+
+        return argumentFact(operand, analysis, scope);
     }
 
     /**

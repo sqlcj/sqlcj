@@ -240,7 +240,9 @@ class QueryAnalyzerTest {
      * A schema whose {@code items} table carries one {@code NOT NULL} and one
      * nullable column of every type a projected boolean expression is written
      * over: the numeric, text, boolean, JSONB, and array columns of its
-     * operands.
+     * operands, beside the remaining columns of PostgreSQL's text category, the
+     * temporal and enum columns a {@code CASE} resolves one type over, and the
+     * {@code bytea} column no such rule types.
      */
     private static final Schema expressionSchema = new Schema(
         List.of(
@@ -250,10 +252,19 @@ class QueryAnalyzerTest {
                     new Column("id", ColumnType.BIGINT, false),
                     new Column("label", ColumnType.TEXT, false),
                     new Column("note", ColumnType.TEXT, true),
+                    new Column("name", ColumnType.VARCHAR, false),
+                    new Column("code", ColumnType.VARCHAR, true),
+                    new Column("pad", ColumnType.VARCHAR, false, null, null, false, true),
+                    new Column("handle", ColumnType.CITEXT, false),
+                    new Column("nickname", ColumnType.CITEXT, true),
                     new Column("score", ColumnType.INTEGER, false),
                     new Column("rating", ColumnType.INTEGER, true),
                     new Column("active", ColumnType.BOOLEAN, false),
                     new Column("flagged", ColumnType.BOOLEAN, true),
+                    new Column("at_day", ColumnType.DATE, true),
+                    new Column("at_zoned", ColumnType.TIMESTAMP_WITH_TIME_ZONE, true),
+                    new Column("status", ColumnType.ENUM, true, null, "item_status"),
+                    new Column("avatar", ColumnType.BYTEA, true),
                     new Column("document", ColumnType.JSONB, false),
                     new Column("extra", ColumnType.JSONB, true),
                     new Column("tags", ColumnType.TEXT, false, null, null, true),
@@ -262,7 +273,8 @@ class QueryAnalyzerTest {
                 ),
                 List.of()
             )
-        )
+        ),
+        List.of(new EnumType("item_status", List.of("happy", "sad")))
     );
 
     /**
@@ -5347,6 +5359,396 @@ class QueryAnalyzerTest {
             "Cannot infer the type of :p in %s; state it with a cast, such as :p::<type>"
                 .formatted(written),
             expressionRejection(sql)
+        );
+    }
+
+    /**
+     * A projected {@code ||} of two operands of PostgreSQL's text category is a
+     * {@code TEXT} column, because PostgreSQL 16 concatenates a {@code text}, a
+     * {@code varchar}, a blank-padded {@code char}, a {@code citext}, and a
+     * string literal as {@code text} in any pairing, and it reads no
+     * {@code NULL} exactly where both of its operands read none.
+     *
+     * <p>An operand states the type and the nullness a catalogue argument
+     * states, so a cast, a catalogue call, and a nested {@code ||} are each
+     * concatenated by their own result, and a chain concatenates the nested
+     * {@code ||} its own left operand is.
+     *
+     * <p>An operand written at the end of the item closes with words of its own
+     * — the {@code END} of a {@code CASE} and the later words of a declared type
+     * the query writes as several — which belong to the item, so the alias
+     * written after them is the item's own alias, parenthesized or not.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT label || label AS v FROM items;false",
+            "SELECT label || note AS v FROM items;true",
+            "SELECT name || name AS v FROM items;false",
+            "SELECT name || code AS v FROM items;true",
+            "SELECT pad || pad AS v FROM items;false",
+            "SELECT handle || handle AS v FROM items;false",
+            "SELECT handle || nickname AS v FROM items;true",
+            "SELECT label || name AS v FROM items;false",
+            "SELECT pad || handle AS v FROM items;false",
+            "SELECT label || 'x' AS v FROM items;false",
+            "SELECT 'a' || 'b' AS v FROM items;false",
+            "SELECT label || NULL AS v FROM items;true",
+            "SELECT NULL || 'x' AS v FROM items;true",
+            "SELECT label || name || handle AS v FROM items;false",
+            "SELECT label || note || 'x' AS v FROM items;true",
+            "SELECT score::text || label AS v FROM items;false",
+            "SELECT rating::text || label AS v FROM items;true",
+            "SELECT lower(label) || 'x' AS v FROM items;false",
+            "SELECT lower(note) || 'x' AS v FROM items;true",
+            "SELECT label || CASE WHEN active THEN 'x' END AS v FROM items;true",
+            "SELECT label || (CASE WHEN active THEN 'x' END) AS v FROM items;true",
+            "SELECT label || name::character varying AS v FROM items;false",
+            "SELECT label || code::character varying AS v FROM items;true"
+        }
+    )
+    void shouldTypeAConcatenationProjection(String sql, boolean nullable) {
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.TEXT, nullable)),
+            expressionColumns(sql)
+        );
+    }
+
+    /**
+     * A {@code ||} whose operand is outside PostgreSQL's text category states
+     * no {@code text} result: PostgreSQL concatenates an array as an array and
+     * converts a number, an enum, or a {@code bytea} by a rule this subset does
+     * not state, and an uncast placeholder states no type at all. Each stays a
+     * computed projection that a cast states the type of.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT name || id AS v FROM items;name || id",
+            "SELECT score || label AS v FROM items;score || label",
+            "SELECT name || :p AS v FROM items;name || :p",
+            "SELECT :p || name AS v FROM items;:p || name",
+            "SELECT tags || name AS v FROM items;tags || name",
+            "SELECT tags || tags AS v FROM items;tags || tags",
+            "SELECT avatar || avatar AS v FROM items;avatar || avatar",
+            "SELECT status || 'x' AS v FROM items;status || 'x'",
+            "SELECT document || extra AS v FROM items;document || extra"
+        }
+    )
+    void shouldRejectAConcatenationOutsideTheTextCategory(String sql, String written) {
+        assertEquals(
+            ("Cannot infer the type of %s in SELECT; state it with a cast and an alias,"
+                + " such as (%s)::<type> AS v").formatted(written, written),
+            expressionRejection(sql)
+        );
+    }
+
+    /**
+     * A projected {@code CASE} carries the type PostgreSQL 16 resolves its
+     * results to, which it resolves over the {@code ELSE} result first and then
+     * each {@code THEN} result as written, pairwise by the rules a set
+     * operation's column follows: two character types resolve to the first of
+     * them, blank-padded or not, two numeric types and two date and time types
+     * to the wider, and one type to itself.
+     *
+     * <p>A string literal and {@code NULL} take no part in that resolution, and
+     * a {@code CASE} of such literals alone is {@code text}. A result of its own
+     * type is typed as that expression is projected, so a nested boolean
+     * expression, a nested {@code ||}, and a nested scalar subquery each state
+     * their own result.
+     *
+     * <p>The {@code CASE} reads {@code NULL} where any result does and where it
+     * writes no {@code ELSE} at all, because an unmatched row reads it as
+     * {@code NULL}. A simple {@code CASE} is typed by its results exactly as a
+     * searched one is.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT CASE WHEN active THEN 'a' ELSE 'b' END AS v FROM items;TEXT;false",
+            "SELECT CASE WHEN active THEN NULL ELSE NULL END AS v FROM items;TEXT;true",
+            "SELECT CASE WHEN active THEN label END AS v FROM items;TEXT;true",
+            "SELECT CASE WHEN active THEN label ELSE note END AS v FROM items;TEXT;true",
+            "SELECT CASE WHEN active THEN label ELSE NULL END AS v FROM items;TEXT;true",
+            "SELECT CASE WHEN active THEN label ELSE 'x' END AS v FROM items;TEXT;false",
+            "SELECT CASE WHEN active THEN label ELSE name END AS v FROM items;VARCHAR;false",
+            "SELECT CASE WHEN active THEN name ELSE label END AS v FROM items;TEXT;false",
+            "SELECT CASE WHEN active THEN pad ELSE name END AS v FROM items;VARCHAR;false",
+            "SELECT CASE WHEN active THEN name ELSE pad END AS v FROM items;VARCHAR;false",
+            "SELECT CASE WHEN active THEN handle ELSE handle END AS v FROM items;CITEXT;false",
+            "SELECT CASE WHEN active THEN score ELSE 2.5 END AS v FROM items;DECIMAL;false",
+            "SELECT CASE WHEN active THEN score ELSE id END AS v FROM items;BIGINT;false",
+            "SELECT CASE WHEN active THEN at_day ELSE at_zoned END AS v FROM items"
+                + ";TIMESTAMP_WITH_TIME_ZONE;true",
+            "SELECT CASE WHEN active THEN note IS NULL ELSE active END AS v FROM items"
+                + ";BOOLEAN;false",
+            "SELECT CASE WHEN active THEN note IS NULL ELSE flagged END AS v FROM items"
+                + ";BOOLEAN;true",
+            "SELECT CASE WHEN active THEN label || 'x' ELSE note END AS v FROM items;TEXT;true",
+            "SELECT CASE WHEN active THEN (SELECT i.score FROM items i) ELSE score END AS v"
+                + " FROM items;INTEGER;true",
+            "SELECT CASE score WHEN 1 THEN label ELSE note END AS v FROM items;TEXT;true",
+            "SELECT CASE score WHEN 1 THEN 'a' WHEN 2 THEN 'b' ELSE 'c' END AS v FROM items"
+                + ";TEXT;false"
+        }
+    )
+    void shouldTypeACaseProjection(String sql, ColumnType type, boolean nullable) {
+        assertEquals(
+            List.of(new QueryColumn("v", type, nullable)),
+            expressionColumns(sql)
+        );
+    }
+
+    /**
+     * A {@code CASE} of an enum column and a string literal is that enum type,
+     * because the literal takes no part in the resolution, so the result
+     * carries the declared enum type its generated Java enum is named after.
+     */
+    @Test
+    void shouldTypeACaseProjectionOfAnEnumColumnAndALiteral() {
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.ENUM, true, "item_status")),
+            expressionColumns(
+                "SELECT CASE WHEN active THEN status ELSE 'happy' END AS v FROM items"
+            )
+        );
+    }
+
+    /**
+     * A {@code CASE} whose results state no single type stays a computed
+     * projection that a cast states the type of: a pair the common type rules
+     * resolve to none, a result of no type at all, and an uncast placeholder
+     * result each leave it untyped.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT CASE WHEN active THEN score ELSE label END AS v FROM items"
+                + ";CASE WHEN active THEN score ELSE label END",
+            "SELECT CASE WHEN active THEN status ELSE label END AS v FROM items"
+                + ";CASE WHEN active THEN status ELSE label END",
+            "SELECT CASE WHEN active THEN tags ELSE label END AS v FROM items"
+                + ";CASE WHEN active THEN tags ELSE label END",
+            "SELECT CASE WHEN active THEN avatar ELSE label END AS v FROM items"
+                + ";CASE WHEN active THEN avatar ELSE label END",
+            "SELECT CASE WHEN active THEN score + 1 ELSE score END AS v FROM items"
+                + ";CASE WHEN active THEN score + 1 ELSE score END",
+            "SELECT CASE WHEN active THEN label ELSE :p END AS v FROM items"
+                + ";CASE WHEN active THEN label ELSE :p END",
+            "SELECT CASE WHEN active THEN :p ELSE label END AS v FROM items"
+                + ";CASE WHEN active THEN :p ELSE label END"
+        }
+    )
+    void shouldRejectACaseProjectionOfNoSingleType(String sql, String written) {
+        assertEquals(
+            ("Cannot infer the type of %s in SELECT; state it with a cast and an alias,"
+                + " such as (%s)::<type> AS v").formatted(written, written),
+            expressionRejection(sql)
+        );
+    }
+
+    /**
+     * A projected scalar subquery carries the type of the one column its own
+     * {@code SELECT} returns and is always nullable, because a subquery that
+     * returns no row reads as {@code NULL}. The subquery is analyzed as the
+     * level inside this one, so a correlated reference resolves there, and its
+     * own {@code ORDER BY}, {@code LIMIT}, aggregate, and set operation are
+     * analyzed as a read's are.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT (SELECT count(*) FROM items i) AS v FROM items;BIGINT",
+            "SELECT (SELECT i.label FROM items i WHERE i.id = items.id) AS v FROM items;TEXT",
+            "SELECT (SELECT i.score FROM items i ORDER BY i.id LIMIT 1) AS v FROM items;INTEGER",
+            "SELECT (SELECT max(i.at_day) FROM items i) AS v FROM items;DATE",
+            "SELECT (SELECT i.label FROM items i UNION SELECT j.note FROM items j) AS v"
+                + " FROM items;TEXT",
+            "SELECT (SELECT lower(i.name) FROM items i) AS v FROM items;TEXT",
+            "SELECT (SELECT i.pad FROM items i) AS v FROM items;VARCHAR"
+        }
+    )
+    void shouldTypeAScalarSubqueryProjection(String sql, ColumnType type) {
+        assertEquals(
+            List.of(new QueryColumn("v", type, true)),
+            expressionColumns(sql)
+        );
+    }
+
+    /**
+     * A scalar subquery keeps the enum type and the array spelling of the
+     * column it returns, so the result is the same Java type a selected column
+     * of it is.
+     */
+    @Test
+    void shouldKeepTheEnumTypeAndArraySpellingOfAScalarSubqueryColumn() {
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.ENUM, true, "item_status")),
+            expressionColumns("SELECT (SELECT i.status FROM items i) AS v FROM items")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.TEXT, true, null, true)),
+            expressionColumns("SELECT (SELECT i.tags FROM items i) AS v FROM items")
+        );
+    }
+
+    /**
+     * A subquery that returns any number of columns other than one states no
+     * single value, and {@code ARRAY(SELECT ...)} is a subquery of another kind
+     * altogether, so each stays a computed projection.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT (SELECT i.id, i.label FROM items i) AS v FROM items"
+                + ";(SELECT i.id, i.label FROM items i)",
+            "SELECT ARRAY(SELECT i.id FROM items i) AS v FROM items"
+                + ";ARRAY(SELECT i.id FROM items i)"
+        }
+    )
+    void shouldRejectAScalarSubqueryOfNoSingleColumn(String sql, String written) {
+        assertEquals(
+            ("Cannot infer the type of %s in SELECT; state it with a cast and an alias,"
+                + " such as (%s)::<type> AS v").formatted(written, written),
+            expressionRejection(sql)
+        );
+    }
+
+    /**
+     * An item inside a scalar subquery that no rule types is rejected by its
+     * own diagnostic, because the subquery is analyzed as the read it is rather
+     * than carried to the database as written.
+     */
+    @Test
+    void shouldRejectAnUntypedItemInsideAScalarSubqueryByItsOwnDiagnostic() {
+        assertEquals(
+            "Cannot infer the type of i.score + 1 in SELECT; state it with a cast and an alias,"
+                + " such as (i.score + 1)::<type> AS <alias>",
+            expressionRejection("SELECT (SELECT i.score + 1 FROM items i) AS v FROM items")
+        );
+    }
+
+    /**
+     * A placeholder written inside one of these items is typed where it stands:
+     * the condition of a searched {@code CASE} states a placeholder's type as
+     * the same expression in a {@code WHERE} clause does, and a placeholder
+     * written inside a scalar subquery is typed by that subquery's own clauses.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT CASE WHEN score = :min THEN label ELSE note END AS v FROM items"
+                + ";min INTEGER non-null",
+            "SELECT CASE WHEN label LIKE :pattern THEN label END AS v FROM items"
+                + ";pattern TEXT non-null",
+            "SELECT (SELECT i.label FROM items i WHERE i.score = :min) AS v FROM items"
+                + ";min INTEGER non-null",
+            "SELECT label || (SELECT i.note FROM items i WHERE i.id = :key) AS v FROM items"
+                + ";key BIGINT non-null"
+        }
+    )
+    void shouldTypeAPlaceholderWrittenInATypedItem(String sql, String parameters) {
+        assertEquals(parameters, expressionParameters(sql));
+    }
+
+    /**
+     * A {@code ||}, a {@code CASE}, and a scalar subquery each name no result
+     * column of their own, because PostgreSQL names them {@code ?column?},
+     * {@code case}, and the inner column's own name, so each requires a result
+     * alias wherever the projection names the result columns, a derived source
+     * included. The rejection quotes the item whole, the {@code END} of a
+     * {@code CASE} written at its end included.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT label || 'x' FROM items;label || 'x'",
+            "SELECT CASE WHEN active THEN label END FROM items;CASE WHEN active THEN label END",
+            "SELECT (SELECT i.label FROM items i) FROM items;(SELECT i.label FROM items i)",
+            "SELECT d.v FROM (SELECT label || 'x' FROM items) d;label || 'x'",
+            "SELECT label || CASE WHEN active THEN 'x' END FROM items"
+                + ";label || CASE WHEN active THEN 'x' END"
+        }
+    )
+    void shouldRejectATypedItemWithoutAResultAlias(String sql, String written) {
+        assertEquals(
+            "%s requires a result alias, such as %s AS <alias>.".formatted(written, written),
+            expressionRejection(sql)
+        );
+    }
+
+    /**
+     * A projection that names no result column needs no alias on one of these
+     * items either: a branch of a set operation other than the leftmost, and a
+     * position a column list on a {@code WITH} name renames, each take the type
+     * and the nullness the item states all the same.
+     */
+    @Test
+    void shouldTypeAnUnaliasedTypedItemWhereTheProjectionNamesNoResultColumn() {
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.TEXT, true)),
+            expressionColumns(
+                "SELECT note AS v FROM items UNION ALL SELECT label || 'x' FROM items"
+            ),
+            "a branch other than the leftmost names no result column"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.TEXT, true)),
+            expressionColumns(
+                "WITH listed (v) AS (SELECT CASE WHEN active THEN label END FROM items)"
+                    + " SELECT v FROM listed"
+            ),
+            "a column list on a WITH name renames the position"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.BIGINT, true)),
+            expressionColumns(
+                "WITH listed (v) AS (SELECT (SELECT count(*) FROM items i) FROM items)"
+                    + " SELECT v FROM listed"
+            ),
+            "a scalar subquery needs no alias in a renamed position either"
+        );
+    }
+
+    /**
+     * A cast keeps its precedence over these rules, so a cast of one of these
+     * items carries the cast's own type and the nullness a cast projection
+     * states, and a scalar subquery written as a predicate's keeps the
+     * predicate path.
+     */
+    @Test
+    void shouldKeepTheCastAndPredicateRulesOverTheTypedItems() {
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.VARCHAR, true)),
+            expressionColumns("SELECT (label || 'x')::varchar AS v FROM items"),
+            "a cast states the type of a concatenation it casts"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("id", ColumnType.BIGINT, false)),
+            expressionColumns(
+                "SELECT id FROM items WHERE (SELECT count(*) FROM items i) > 1"
+            ),
+            "a scalar subquery of a predicate stays a predicate subquery"
         );
     }
 

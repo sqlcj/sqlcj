@@ -83,7 +83,10 @@ A read may use:
   operators `?`, `?|`, `?&`, `@>`, `<@`, and `&&`, `IS [NOT] NULL`,
   `IS [NOT] DISTINCT FROM`, `[NOT] IN`, `[NOT] LIKE` and `ILIKE`, `BETWEEN`,
   `AND`, `OR`, `NOT`, `ANY` and `ALL`, and `EXISTS` and `IN (SELECT ...)`, each
-  non-null exactly where PostgreSQL returns no `NULL` for it — and of every
+  non-null exactly where PostgreSQL returns no `NULL` for it — of a `||` of two
+  text values, which is `text`, of a `CASE` whose results state one type, and of
+  a scalar subquery of one column, which is that column's type and always
+  nullable, each also under an alias and without a cast — and of every
   other expression whose type a cast and an alias state, such as
   `count(*)::bigint AS total`;
 - a `WHERE` clause combining `=`, `<>`, `>`, `>=`, `<`, `<=`, `IN` with a fixed

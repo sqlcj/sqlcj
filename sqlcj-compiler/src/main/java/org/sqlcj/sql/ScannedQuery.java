@@ -42,8 +42,9 @@ import java.util.Set;
  * trailing words of its own form — a call's argument list, a {@code FILTER} or
  * {@code OVER} clause, an {@code IS NULL}, a value function's precision, and a
  * {@code CASE} expression's {@code END} — are included. The words of a null or
- * boolean test the node writes inside itself are included too, because the tree
- * states no location for them either.
+ * boolean test, of a {@code CASE} expression, and of a cast's declared type the
+ * node writes inside itself are included too, because the tree states no
+ * location for them either.
  */
 public final class ScannedQuery implements ScannedStatement {
 
@@ -315,6 +316,7 @@ public final class ScannedQuery implements ScannedStatement {
         last = Math.max(last, dottedChain(last));
         last = Math.max(last, closedBrackets(first, last));
         last = Math.max(last, nestedTestWords(subtree, last));
+        last = Math.max(last, nestedFormWords(subtree));
         last = Math.max(last, trailingWords(node, first, last));
         last = Math.max(last, closedBrackets(first, last));
 
@@ -388,6 +390,60 @@ public final class ScannedQuery implements ScannedStatement {
         }
 
         return -1;
+    }
+
+    /**
+     * The last token of the {@code CASE} expressions and the casts one node
+     * writes inside itself, whose own trailing words PostgreSQL's tree states no
+     * location for, so that a span ending at such a form reaches the words that
+     * close it — the {@code END} of an {@code a || CASE ... END} and the second
+     * word of an {@code a || b::character varying}, where the node itself is the
+     * {@code ||} rather than the form written at its end.
+     *
+     * <p>Each form states where it begins, so its end is read from the form
+     * itself rather than from the words written after the node: a {@code CASE}
+     * or a cast written around the node closes after the node's own end and
+     * belongs to that form instead, and one written before the node's end ends
+     * before it.
+     */
+    private int nestedFormWords(List<Node> subtree) {
+        int index = -1;
+
+        for (Node part : subtree) {
+            if (part instanceof CaseExpr conditional) {
+                index = Math.max(index, nestedCaseEnd(conditional));
+            } else if (part instanceof TypeCast cast) {
+                index = Math.max(index, nestedCastEnd(cast));
+            }
+        }
+
+        return index;
+    }
+
+    /**
+     * The {@code END} of one {@code CASE} expression written inside a node,
+     * which is read from the {@code CASE} its own location stands at, and
+     * {@code -1} where the source writes no token there.
+     */
+    private int nestedCaseEnd(CaseExpr conditional) {
+        int token = tokenIndexAt(conditional.location());
+
+        return token < 0
+            ? -1
+            : caseEnd(token, -1);
+    }
+
+    /**
+     * The last token of the declared type of one cast written inside a node,
+     * which is the whole type spelling and the array bounds written after it,
+     * and {@code -1} where the source writes no token for that type.
+     */
+    private int nestedCastEnd(TypeCast cast) {
+        int[] type = SqlTokens.typeSpellingSpan(this, cast.typeName());
+
+        return type == null
+            ? -1
+            : arrayBounds(type[1]);
     }
 
     /**
