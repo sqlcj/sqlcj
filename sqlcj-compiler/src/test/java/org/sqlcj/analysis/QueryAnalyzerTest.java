@@ -201,6 +201,11 @@ class QueryAnalyzerTest {
      * arguments take, each as a non-null and as a nullable column where both
      * are read, the enum and array columns a common type keeps, and the
      * {@code tags} column the parser recorded without a mapped type.
+     *
+     * <p>It also carries the {@code bytea} column {@code length} and {@code md5}
+     * measure, the {@code time} column {@code extract} reads a field of, the
+     * {@code cidr} column {@code nullif} compares none of, and the {@code NOT
+     * NULL} array column {@code cardinality} counts the elements of.
      */
     private static final Schema catalogueSchema = new Schema(
         List.of(
@@ -222,12 +227,16 @@ class QueryAnalyzerTest {
                     new Column("at_day", ColumnType.DATE, true),
                     new Column("at_local", ColumnType.TIMESTAMP, true),
                     new Column("at_zoned", ColumnType.TIMESTAMP_WITH_TIME_ZONE, false),
+                    new Column("at_time", ColumnType.TIME, true),
                     new Column("span", ColumnType.INTERVAL, true),
                     new Column("active", ColumnType.BOOLEAN, true),
+                    new Column("avatar", ColumnType.BYTEA, true),
+                    new Column("network", ColumnType.CIDR, true),
                     new Column("payload", ColumnType.JSON, true),
                     new Column("document", ColumnType.JSONB, true),
                     new Column("state", ColumnType.ENUM, true, null, "event_state"),
                     new Column("labels", ColumnType.VARCHAR, true, null, null, true),
+                    new Column("topics", ColumnType.TEXT, false, null, null, true),
                     new Column("tags", null, true, "JSONB[]")
                 ),
                 List.of()
@@ -4005,10 +4014,10 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Cannot infer the type of nullif(score, 0) in SELECT;"
+            "Cannot infer the type of nullif(visits + score, 0) in SELECT;"
                 + " state it with a cast and an alias,"
-                + " such as nullif(score, 0)::<type> AS s",
-            aggregateRejection("SELECT nullif(score, 0) AS s FROM users")
+                + " such as nullif(visits + score, 0)::<type> AS s",
+            aggregateRejection("SELECT nullif(visits + score, 0) AS s FROM users")
         );
 
         assertEquals(
@@ -4019,10 +4028,10 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Cannot infer the type of current_date in SELECT;"
+            "Cannot infer the type of current_time in SELECT;"
                 + " state it with a cast and an alias,"
-                + " such as (current_date)::<type> AS <alias>",
-            aggregateRejection("SELECT current_date FROM users")
+                + " such as (current_time)::<type> AS <alias>",
+            aggregateRejection("SELECT current_time FROM users")
         );
 
         assertEquals(
@@ -4956,6 +4965,539 @@ class QueryAnalyzerTest {
             )
                 .getMessage(),
             "the aggregate projection itself keeps its own rejection"
+        );
+    }
+
+    /**
+     * {@code length} and {@code md5} measure one value of PostgreSQL's text
+     * category — {@code text}, {@code varchar}, {@code char(n)}, and
+     * {@code citext} — or one {@code bytea}, and each is strict, so it reads no
+     * {@code NULL} where its argument does. An untyped literal and an argument
+     * of no type are accepted, because the result does not depend on them.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "SELECT length(label) AS n FROM events|INTEGER|false",
+            "SELECT LENGTH(label) AS n FROM events|INTEGER|false",
+            "SELECT length(note) AS n FROM events|INTEGER|true",
+            "SELECT length(nickname) AS n FROM events|INTEGER|true",
+            "SELECT length(code) AS n FROM events|INTEGER|true",
+            "SELECT length(handle) AS n FROM events|INTEGER|true",
+            "SELECT length(avatar) AS n FROM events|INTEGER|true",
+            "SELECT length('x') AS n|INTEGER|false",
+            "SELECT length(tags) AS n FROM events|INTEGER|true",
+            "SELECT md5(label) AS n FROM events|TEXT|false",
+            "SELECT MD5(label) AS n FROM events|TEXT|false",
+            "SELECT md5(note) AS n FROM events|TEXT|true",
+            "SELECT md5(nickname) AS n FROM events|TEXT|true",
+            "SELECT md5(code) AS n FROM events|TEXT|true",
+            "SELECT md5(handle) AS n FROM events|TEXT|true",
+            "SELECT md5(avatar) AS n FROM events|TEXT|true",
+            "SELECT md5('x') AS n|TEXT|false",
+            "SELECT md5(tags) AS n FROM events|TEXT|true"
+        }
+    )
+    void shouldTypeAMeasuredCatalogueCallFromItsArgument(
+        String sql,
+        ColumnType type,
+        boolean nullable
+    ) {
+        assertEquals(
+            List.of(new QueryColumn("n", type, nullable)),
+            catalogueColumns(sql)
+        );
+    }
+
+    /**
+     * {@code abs} is its argument's own numeric type and {@code round} is the
+     * type PostgreSQL 16 resolves for it: a {@code numeric} of a
+     * {@code numeric}, which the scale form takes alone, and the
+     * {@code double precision} it prefers for every other numeric type. Each
+     * value has to state its type, and each call is strict.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "SELECT abs(score) AS n FROM events|SMALLINT|true",
+            "SELECT abs(visits) AS n FROM events|INTEGER|false",
+            "SELECT ABS(visits) AS n FROM events|INTEGER|false",
+            "SELECT abs(total) AS n FROM events|BIGINT|true",
+            "SELECT abs(amount) AS n FROM events|DECIMAL|true",
+            "SELECT abs(ratio) AS n FROM events|REAL|true",
+            "SELECT abs(weight) AS n FROM events|DOUBLE_PRECISION|true",
+            "SELECT round(amount) AS n FROM events|DECIMAL|true",
+            "SELECT ROUND(amount) AS n FROM events|DECIMAL|true",
+            "SELECT round(score) AS n FROM events|DOUBLE_PRECISION|true",
+            "SELECT round(visits) AS n FROM events|DOUBLE_PRECISION|false",
+            "SELECT round(total) AS n FROM events|DOUBLE_PRECISION|true",
+            "SELECT round(ratio) AS n FROM events|DOUBLE_PRECISION|true",
+            "SELECT round(weight) AS n FROM events|DOUBLE_PRECISION|true",
+            "SELECT round(amount, 2) AS n FROM events|DECIMAL|true",
+            "SELECT round(amount, score) AS n FROM events|DECIMAL|true",
+            "SELECT round(amount, visits) AS n FROM events|DECIMAL|true",
+            "SELECT round(amount, tags) AS n FROM events|DECIMAL|true"
+        }
+    )
+    void shouldTypeANumericCatalogueCallFromItsValue(
+        String sql,
+        ColumnType type,
+        boolean nullable
+    ) {
+        assertEquals(
+            List.of(new QueryColumn("n", type, nullable)),
+            catalogueColumns(sql)
+        );
+    }
+
+    /**
+     * {@code concat} and {@code jsonb_build_object} take arguments of any kind
+     * and never return {@code NULL}, because PostgreSQL 16 skips a {@code NULL}
+     * argument rather than returning one, and {@code jsonb_build_object} takes
+     * an even number of them, the empty object included. {@code split_part},
+     * {@code regexp_replace}, and {@code to_char} are a {@code text} of the
+     * arguments PostgreSQL 16 defines each for and are strict.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "SELECT concat(label) AS n FROM events|TEXT|false",
+            "SELECT CONCAT(note) AS n FROM events|TEXT|false",
+            "SELECT concat(note, visits, NULL, 'x') AS n FROM events|TEXT|false",
+            "SELECT concat(payload, labels, tags) AS n FROM events|TEXT|false",
+            "SELECT jsonb_build_object() AS n|JSONB|false",
+            "SELECT jsonb_build_object('k', note) AS n FROM events|JSONB|false",
+            "SELECT jsonb_build_object('k', tags, 'j', NULL) AS n FROM events|JSONB|false",
+            "SELECT split_part(label, ',', 1) AS n FROM events|TEXT|false",
+            "SELECT split_part(note, ',', visits) AS n FROM events|TEXT|true",
+            "SELECT split_part(code, nickname, score) AS n FROM events|TEXT|true",
+            "SELECT split_part(handle, ',', tags) AS n FROM events|TEXT|true",
+            "SELECT regexp_replace(label, 'a', 'b') AS n FROM events|TEXT|false",
+            "SELECT regexp_replace(label, 'a', 'b', 'g') AS n FROM events|TEXT|false",
+            "SELECT regexp_replace(note, 'a', 'b') AS n FROM events|TEXT|true",
+            "SELECT regexp_replace(label, nickname, code) AS n FROM events|TEXT|true",
+            "SELECT regexp_replace(label, 'a', 'b', tags) AS n FROM events|TEXT|true",
+            "SELECT to_char(amount, '9') AS n FROM events|TEXT|true",
+            "SELECT TO_CHAR(visits, '9') AS n FROM events|TEXT|false",
+            "SELECT to_char(score, '9') AS n FROM events|TEXT|true",
+            "SELECT to_char(total, '9') AS n FROM events|TEXT|true",
+            "SELECT to_char(ratio, '9') AS n FROM events|TEXT|true",
+            "SELECT to_char(weight, '9') AS n FROM events|TEXT|true",
+            "SELECT to_char(at_day, 'YYYY') AS n FROM events|TEXT|true",
+            "SELECT to_char(at_local, 'YYYY') AS n FROM events|TEXT|true",
+            "SELECT to_char(at_zoned, 'YYYY') AS n FROM events|TEXT|false",
+            "SELECT to_char(span, 'HH') AS n FROM events|TEXT|true",
+            "SELECT to_char(at_zoned, note) AS n FROM events|TEXT|true",
+            "SELECT to_char(tags, '9') AS n FROM events|TEXT|true"
+        }
+    )
+    void shouldTypeATextCatalogueCallOfTheAddedFunctions(
+        String sql,
+        ColumnType type,
+        boolean nullable
+    ) {
+        assertEquals(
+            List.of(new QueryColumn("n", type, nullable)),
+            catalogueColumns(sql)
+        );
+    }
+
+    /**
+     * {@code extract} is the {@code numeric} PostgreSQL 16 returns for every
+     * field of every source it reads one from — a {@code date}, a {@code time},
+     * a {@code timestamp}, a {@code timestamptz}, and an {@code interval} — and
+     * is strict. The field is the string constant PostgreSQL's grammar writes,
+     * whether the query spells it as a word or as a string.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "SELECT extract(YEAR FROM at_day) AS n FROM events|DECIMAL|true",
+            "SELECT EXTRACT(year FROM at_day) AS n FROM events|DECIMAL|true",
+            "SELECT extract('year' FROM at_day) AS n FROM events|DECIMAL|true",
+            "SELECT extract(HOUR FROM at_time) AS n FROM events|DECIMAL|true",
+            "SELECT extract(HOUR FROM at_local) AS n FROM events|DECIMAL|true",
+            "SELECT extract(EPOCH FROM at_zoned) AS n FROM events|DECIMAL|false",
+            "SELECT extract(HOUR FROM span) AS n FROM events|DECIMAL|true",
+            "SELECT extract(YEAR FROM tags) AS n FROM events|DECIMAL|true"
+        }
+    )
+    void shouldTypeExtractFromItsSource(String sql, ColumnType type, boolean nullable) {
+        assertEquals(
+            List.of(new QueryColumn("n", type, nullable)),
+            catalogueColumns(sql)
+        );
+    }
+
+    /**
+     * {@code current_date} is the {@code date} PostgreSQL 16 returns and is
+     * never {@code NULL}. {@code to_jsonb} and {@code jsonb_agg} convert one
+     * value of any type into a {@code jsonb}: {@code to_jsonb} is strict, while
+     * {@code jsonb_agg} is nullable however its value reads, because the
+     * aggregate returns {@code NULL} over no row. {@code array_length} and
+     * {@code cardinality} read one array and a {@code smallint} or an
+     * {@code integer} dimension; {@code array_length} is nullable however its
+     * arguments read, because an array holds no such dimension, and
+     * {@code cardinality} is strict.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "SELECT current_date AS n|DATE|false",
+            "SELECT CURRENT_DATE AS n FROM events|DATE|false",
+            "SELECT to_jsonb(label) AS n FROM events|JSONB|false",
+            "SELECT TO_JSONB(note) AS n FROM events|JSONB|true",
+            "SELECT to_jsonb(state) AS n FROM events|JSONB|true",
+            "SELECT to_jsonb(labels) AS n FROM events|JSONB|true",
+            "SELECT to_jsonb(payload) AS n FROM events|JSONB|true",
+            "SELECT to_jsonb(tags) AS n FROM events|JSONB|true",
+            "SELECT jsonb_agg(label) AS n FROM events|JSONB|true",
+            "SELECT JSONB_AGG(document) AS n FROM events|JSONB|true",
+            "SELECT jsonb_agg(tags) AS n FROM events|JSONB|true",
+            "SELECT array_length(labels, 1) AS n FROM events|INTEGER|true",
+            "SELECT ARRAY_LENGTH(topics, visits) AS n FROM events|INTEGER|true",
+            "SELECT array_length(topics, score) AS n FROM events|INTEGER|true",
+            "SELECT array_length(tags, 1) AS n FROM events|INTEGER|true",
+            "SELECT cardinality(labels) AS n FROM events|INTEGER|true",
+            "SELECT CARDINALITY(topics) AS n FROM events|INTEGER|false",
+            "SELECT cardinality(tags) AS n FROM events|INTEGER|true"
+        }
+    )
+    void shouldTypeAValueCatalogueCallOfTheAddedFunctions(
+        String sql,
+        ColumnType type,
+        boolean nullable
+    ) {
+        assertEquals(
+            List.of(new QueryColumn("n", type, nullable)),
+            catalogueColumns(sql)
+        );
+    }
+
+    /**
+     * {@code nullif} is the type PostgreSQL 16 returns its first operand as its
+     * {@code =} reads it — a scalar {@code varchar} as the {@code text} the
+     * comparison resolves to and every other type as itself — and is nullable,
+     * because the equal case returns {@code NULL}. The second argument is an
+     * untyped literal, a value of that same compared type, or, beside a numeric
+     * first argument, a numeric one of the same family or no wider.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "SELECT nullif(label, 'x') AS n FROM events|TEXT",
+            "SELECT NULLIF(label, NULL) AS n FROM events|TEXT",
+            "SELECT nullif(label, note) AS n FROM events|TEXT",
+            "SELECT nullif(nickname, '') AS n FROM events|TEXT",
+            "SELECT nullif(nickname, label) AS n FROM events|TEXT",
+            "SELECT nullif(label, nickname) AS n FROM events|TEXT",
+            "SELECT nullif(code, 'AA') AS n FROM events|VARCHAR",
+            "SELECT nullif(code, code) AS n FROM events|VARCHAR",
+            "SELECT nullif(handle, handle) AS n FROM events|CITEXT",
+            "SELECT nullif(visits, 0) AS n FROM events|INTEGER",
+            "SELECT nullif(score, 0) AS n FROM events|SMALLINT",
+            "SELECT nullif(total, score) AS n FROM events|BIGINT",
+            "SELECT nullif(amount, score) AS n FROM events|DECIMAL",
+            "SELECT nullif(amount, 2.5) AS n FROM events|DECIMAL",
+            "SELECT nullif(ratio, weight) AS n FROM events|REAL",
+            "SELECT nullif(weight, ratio) AS n FROM events|DOUBLE_PRECISION",
+            "SELECT nullif(active, TRUE) AS n FROM events|BOOLEAN",
+            "SELECT nullif(at_day, at_day) AS n FROM events|DATE",
+            "SELECT nullif(at_zoned, at_zoned) AS n FROM events|TIMESTAMP_WITH_TIME_ZONE",
+            "SELECT nullif(span, span) AS n FROM events|INTERVAL",
+            "SELECT nullif(avatar, avatar) AS n FROM events|BYTEA",
+            "SELECT nullif(document, document) AS n FROM events|JSONB"
+        }
+    )
+    void shouldTypeNullifFromItsFirstArgument(String sql, ColumnType type) {
+        assertEquals(
+            List.of(new QueryColumn("n", type, true)),
+            catalogueColumns(sql)
+        );
+    }
+
+    /**
+     * {@code nullif} keeps the enum type and the array spelling its first
+     * argument states, because PostgreSQL returns that operand as written.
+     */
+    @Test
+    void shouldKeepTheEnumTypeAndArraySpellingOfNullif() {
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.ENUM, true, "event_state")),
+            catalogueColumns("SELECT nullif(state, state) AS n FROM events")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.VARCHAR, true, null, true)),
+            catalogueColumns("SELECT nullif(labels, labels) AS n FROM events")
+        );
+    }
+
+    /**
+     * An added catalogue function keeps the computed-projection rejection
+     * wherever PostgreSQL 16 defines no such call or states a type this
+     * catalogue does not read: a typed argument the position does not accept,
+     * another arity, a literal or a placeholder where the result type is read
+     * from the argument itself, a {@code VARIADIC} spelling, which passes one
+     * array as the arguments themselves, a qualified name, and a quoted
+     * {@code "nullif"}, which is a call of the function PostgreSQL stores under
+     * that name rather than the operation its grammar writes.
+     *
+     * <p>A {@code nullif} whose second argument PostgreSQL 16 converts before
+     * comparing it, such as {@code nullif(visits, 2.5)}, which it types
+     * {@code numeric}, is rejected too, as is one of a type it compares none of.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT length(visits) AS n FROM events",
+            "SELECT length(document) AS n FROM events",
+            "SELECT length(labels) AS n FROM events",
+            "SELECT length(label, label) AS n FROM events",
+            "SELECT md5(at_day) AS n FROM events",
+            "SELECT abs(label) AS n FROM events",
+            "SELECT abs('1') AS n",
+            "SELECT abs(NULL) AS n",
+            "SELECT abs(:p) AS n",
+            "SELECT round(label) AS n FROM events",
+            "SELECT round(weight, 2) AS n FROM events",
+            "SELECT round(amount, label) AS n FROM events",
+            "SELECT round(amount, 2, 2) AS n FROM events",
+            "SELECT concat() AS n",
+            "SELECT concat(VARIADIC labels) AS n FROM events",
+            "SELECT jsonb_build_object('k') AS n",
+            "SELECT split_part(label, ',') AS n FROM events",
+            "SELECT split_part(visits, ',', 1) AS n FROM events",
+            "SELECT split_part(label, ',', amount) AS n FROM events",
+            "SELECT regexp_replace(label, 'a') AS n FROM events",
+            "SELECT regexp_replace(label, 'a', 'b', 'g', 'x') AS n FROM events",
+            "SELECT regexp_replace(visits, 'a', 'b') AS n FROM events",
+            "SELECT to_char(amount) AS n FROM events",
+            "SELECT to_char(active, '9') AS n FROM events",
+            "SELECT to_char(labels, '9') AS n FROM events",
+            "SELECT to_char('1', '9') AS n",
+            "SELECT to_char(:p, '9') AS n",
+            "SELECT to_char(amount, visits) AS n FROM events",
+            "SELECT extract(YEAR FROM label) AS n FROM events",
+            "SELECT extract(YEAR FROM 'x') AS n",
+            "SELECT pg_catalog.extract('year', at_day) AS n FROM events",
+            "SELECT to_jsonb(label, label) AS n FROM events",
+            "SELECT to_jsonb('x') AS n",
+            "SELECT jsonb_agg('x') AS n",
+            "SELECT jsonb_agg(DISTINCT label) AS n FROM events",
+            "SELECT array_length(label, 1) AS n FROM events",
+            "SELECT array_length(labels) AS n FROM events",
+            "SELECT array_length(labels, label) AS n FROM events",
+            "SELECT cardinality(label) AS n FROM events",
+            "SELECT cardinality(tags, 1) AS n FROM events",
+            "SELECT pg_catalog.length(label) AS n FROM events",
+            "SELECT \"nullif\"(score, 0) AS n FROM events",
+            "SELECT nullif(visits, 2.5) AS n FROM events",
+            "SELECT nullif(score, amount) AS n FROM events",
+            "SELECT nullif(label, visits) AS n FROM events",
+            "SELECT nullif(code, label) AS n FROM events",
+            "SELECT nullif(at_zoned, at_local) AS n FROM events",
+            "SELECT nullif('x', 'y') AS n",
+            "SELECT nullif(:p, 'y') AS n",
+            "SELECT nullif(label, :p) AS n FROM events",
+            "SELECT nullif(tags, tags) AS n FROM events",
+            "SELECT nullif(payload, payload) AS n FROM events",
+            "SELECT nullif(network, network) AS n FROM events"
+        }
+    )
+    void shouldKeepTheComputedProjectionRejectionForAnUntypedAddedCall(String sql) {
+        String written = sql.substring("SELECT ".length(), sql.indexOf(" AS n"));
+
+        assertEquals(
+            "Cannot infer the type of %s in SELECT;".formatted(written)
+                + " state it with a cast and an alias,"
+                + " such as %s::<type> AS n".formatted(written),
+            catalogueRejection(sql)
+        );
+    }
+
+    /**
+     * An added catalogue function requires a result alias exactly where every
+     * other catalogue call does, because PostgreSQL names its column after the
+     * function rather than after anything the item writes, and a projection that
+     * names no result column — a branch of a set operation other than the
+     * leftmost and a position a column list renames — needs none.
+     */
+    @Test
+    void shouldRequireAResultAliasForAnAddedCatalogueCall() {
+        assertEquals(
+            "md5(label) requires a result alias, such as md5(label) AS <alias>.",
+            catalogueRejection("SELECT md5(label) FROM events")
+        );
+
+        assertEquals(
+            "nullif(label, 'x') requires a result alias,"
+                + " such as nullif(label, 'x') AS <alias>.",
+            catalogueRejection("SELECT nullif(label, 'x') FROM events")
+        );
+
+        assertEquals(
+            "current_date requires a result alias, such as current_date AS <alias>.",
+            catalogueRejection("SELECT current_date")
+        );
+
+        assertEquals(
+            "extract(YEAR FROM at_day) requires a result alias,"
+                + " such as extract(YEAR FROM at_day) AS <alias>.",
+            catalogueRejection("SELECT extract(YEAR FROM at_day) FROM events")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.TEXT, false)),
+            catalogueColumns(
+                "SELECT md5(label) AS n FROM events UNION ALL SELECT md5(label) FROM events"
+            ),
+            "a branch other than the leftmost names no result column"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.DATE, false)),
+            catalogueColumns(
+                "WITH days (n) AS (SELECT current_date) SELECT n FROM days"
+            ),
+            "a position a column list renames names no result column"
+        );
+    }
+
+    /**
+     * A call of the functions the catalogue held before these ones is read with
+     * the added functions unread beneath it, at every depth and under a cast, so
+     * every query that compiled without them keeps exactly the type and the
+     * nullness it had: {@code lower(md5(label))} and
+     * {@code lower(length(label)::text)} are nullable, because neither argument
+     * stated a type before. An added function is read only where that reading
+     * states nothing at all.
+     */
+    @Test
+    void shouldReadTheAddedFunctionsOnlyWhereTheEarlierOnesStateNoResult() {
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.TEXT, true)),
+            catalogueColumns("SELECT lower(md5(label)) AS n FROM events")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.TEXT, true)),
+            catalogueColumns("SELECT lower(length(label)::text) AS n FROM events")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.TEXT, false)),
+            catalogueColumns("SELECT coalesce(md5(label), 'x') AS n FROM events"),
+            "an argument of no type leaves coalesce untyped, so the added reading types it"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.TEXT, false)),
+            catalogueColumns("SELECT coalesce(nullif(nickname, ''), 'none') AS n FROM events")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.TIMESTAMP_WITH_TIME_ZONE, false)),
+            catalogueColumns("SELECT date_trunc('day', current_date) AS n")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.INTEGER, true)),
+            catalogueColumns("SELECT length(lower(note)) AS n FROM events"),
+            "an earlier function states its own result inside an added one"
+        );
+    }
+
+    /**
+     * A one-part reference no level in scope exposes as a column is the whole
+     * row of the source it names at an argument of {@code concat},
+     * {@code jsonb_build_object}, {@code to_jsonb}, and {@code jsonb_agg},
+     * which PostgreSQL defines over a composite value, so the call states no
+     * type for it and is read as nullable. A reference no source has at all is
+     * still rejected, and so is a row reference at every other position.
+     */
+    @Test
+    void shouldReadAWholeRowArgumentOfAJsonCatalogueCall() {
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.JSONB, true)),
+            catalogueColumns("SELECT jsonb_agg(e) AS n FROM events e")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.JSONB, true)),
+            catalogueColumns("SELECT to_jsonb(e) AS n FROM events e")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.JSONB, true)),
+            catalogueColumns("SELECT to_jsonb(events) AS n FROM events")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.TEXT, false)),
+            catalogueColumns("SELECT concat(e, '!') AS n FROM events e")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.JSONB, false)),
+            catalogueColumns("SELECT jsonb_build_object('row', e) AS n FROM events e")
+        );
+
+        assertEquals(
+            "Column not found in sources e: missing",
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> catalogueColumns("SELECT to_jsonb(missing) AS n FROM events e")
+            )
+                .getMessage()
+        );
+
+        assertEquals(
+            "Column not found in sources e: e",
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> catalogueColumns("SELECT md5(e) AS n FROM events e")
+            )
+                .getMessage(),
+            "every other position resolves a reference as a catalogue argument does"
+        );
+    }
+
+    /**
+     * An uncast placeholder at an argument of an added function keeps the
+     * rejection it has, because no added position states a type for one, so a
+     * query that writes one still states it with a cast.
+     */
+    @Test
+    void shouldKeepThePlaceholderRejectionAtAnAddedCataloguePosition() {
+        assertEquals(
+            "Cannot infer the type of :p in md5(:p); state it with a cast,"
+                + " such as :p::<type>",
+            catalogueRejection("SELECT md5(:p) AS n")
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.TEXT, false)),
+            catalogueColumns("SELECT md5(:p::text) AS n"),
+            "the cast of the argument itself types it"
+        );
+
+        assertEquals(
+            "Cannot infer the type of :p in concat(:p, label);"
+                + " state it with a cast, such as :p::<type>",
+            catalogueRejection("SELECT concat(:p, label) AS n FROM events")
         );
     }
 

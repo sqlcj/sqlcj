@@ -9,6 +9,7 @@ import org.sqlcj.pgparser.nodes.BooleanValue;
 import org.sqlcj.pgparser.nodes.CaseExpr;
 import org.sqlcj.pgparser.nodes.CaseWhen;
 import org.sqlcj.pgparser.nodes.CoalesceExpr;
+import org.sqlcj.pgparser.nodes.CoercionForm;
 import org.sqlcj.pgparser.nodes.ColumnRef;
 import org.sqlcj.pgparser.nodes.FloatValue;
 import org.sqlcj.pgparser.nodes.FuncCall;
@@ -21,6 +22,8 @@ import org.sqlcj.pgparser.nodes.NodeList;
 import org.sqlcj.pgparser.nodes.NullTest;
 import org.sqlcj.pgparser.nodes.ParamRef;
 import org.sqlcj.pgparser.nodes.ResTarget;
+import org.sqlcj.pgparser.nodes.SQLValueFunction;
+import org.sqlcj.pgparser.nodes.SQLValueFunctionOp;
 import org.sqlcj.pgparser.nodes.SelectStmt;
 import org.sqlcj.pgparser.nodes.StringValue;
 import org.sqlcj.pgparser.nodes.SubLink;
@@ -2286,6 +2289,16 @@ final class ProjectionResolver {
     /**
      * The result the catalogue states for one expression, resolving its
      * arguments' references as {@code resolving} requires.
+     *
+     * <p>The call is read in the catalogue's earlier reading first, with the
+     * added functions unread at every depth beneath it, a cast operand included,
+     * and in the complete reading only where that states no result at all. So a
+     * call the earlier functions type keeps exactly the result and the nullness
+     * it had before the added ones, and an added function is read only where
+     * nothing was read before, such as the {@code nullif} inside
+     * {@code coalesce(nullif(nickname, ''), 'none')}. Neither reading records
+     * anything in the analysis, so reading a call twice states what reading it
+     * once states.
      */
     private FunctionCatalogue.Result catalogueResult(
         Node expression,
@@ -2293,24 +2306,75 @@ final class ProjectionResolver {
         Scope scope,
         boolean resolving
     ) {
+        FunctionCatalogue.Result earlier = catalogueResult(
+            expression,
+            analysis,
+            scope,
+            resolving,
+            FunctionCatalogue.Reading.EARLIER
+        );
+
+        return earlier == null
+            ? catalogueResult(
+                expression,
+                analysis,
+                scope,
+                resolving,
+                FunctionCatalogue.Reading.ALL
+            )
+            : earlier;
+    }
+
+    /**
+     * The result the catalogue states for one expression in one reading of its
+     * functions, which every argument of the call is read in as well.
+     */
+    private FunctionCatalogue.Result catalogueResult(
+        Node expression,
+        Analysis analysis,
+        Scope scope,
+        boolean resolving,
+        FunctionCatalogue.Reading reading
+    ) {
         CatalogueCall call = catalogueCall(expression, scope.scanned());
 
-        if (call == null || !analyzer.functionCatalogue.holds(call.name(), call.form())) {
+        if (
+            call == null
+                || !analyzer.functionCatalogue.holds(call.name(), call.form(), reading)
+        ) {
             return null;
         }
 
+        boolean rows = analyzer.functionCatalogue.readsRows(call.name(), call.form());
         List<FunctionCatalogue.Argument> arguments = new ArrayList<>();
 
         for (Node argument : call.arguments()) {
-            arguments.add(argumentFact(argument, analysis, scope, resolving));
+            arguments.add(argumentFact(argument, analysis, scope, resolving, reading, rows));
         }
 
-        return analyzer.functionCatalogue.result(call.name(), call.form(), arguments);
+        return analyzer.functionCatalogue.result(
+            call.name(),
+            call.form(),
+            reading,
+            arguments
+        );
     }
 
     /**
      * The call one expression writes for the catalogue to read, and
      * {@code null} for every expression that writes none.
+     *
+     * <p>Three calls PostgreSQL's grammar writes as syntax of their own are read
+     * from the node each is, before any name is read from the query's tokens, so
+     * no call the query spells with one of their names reaches them: a
+     * {@code NULLIF} operation, whose operands are its arguments, the
+     * {@code CURRENT_DATE} value function, which writes no argument, and the
+     * {@code EXTRACT} PostgreSQL stores as {@code pg_catalog.extract} in its own
+     * SQL-syntax form, whose arguments are the field's string constant and the
+     * source.
+     *
+     * <p>A plain call the query writes with {@code VARIADIC} passes one array as
+     * the arguments themselves, so it is read as the form it is.
      */
     CatalogueCall catalogueCall(Node expression, ScannedQuery scanned) {
         if (expression instanceof CoalesceExpr coalesce) {
@@ -2327,8 +2391,28 @@ final class ProjectionResolver {
             );
         }
 
+        if (expression instanceof A_Expr operation && operation.kind() == A_Expr_Kind.AEXPR_NULLIF) {
+            return operation.lexpr() == null || operation.rexpr() == null
+                ? null
+                : writtenCall(
+                    "nullif",
+                    FunctionCatalogue.Form.SYNTAX,
+                    List.of(operation.lexpr(), operation.rexpr())
+                );
+        }
+
+        if (expression instanceof SQLValueFunction value) {
+            return value.op() == SQLValueFunctionOp.SVFOP_CURRENT_DATE
+                ? writtenCall("current_date", FunctionCatalogue.Form.SYNTAX, List.of())
+                : null;
+        }
+
         if (!(expression instanceof FuncCall function)) {
             return null;
+        }
+
+        if (isExtract(function)) {
+            return writtenCall("extract", FunctionCatalogue.Form.SYNTAX, function.args());
         }
 
         String name = unqualifiedName(function, scanned);
@@ -2344,8 +2428,36 @@ final class ProjectionResolver {
         }
 
         return function.aggFilter() == null && !function.aggStar()
-            ? writtenCall(name, FunctionCatalogue.Form.PLAIN, function.args())
+            ? writtenCall(name, plainForm(function), function.args())
             : null;
+    }
+
+    /**
+     * The form one plain call is written in, which is the variadic form where
+     * the query writes {@code VARIADIC} before its last argument.
+     */
+    private FunctionCatalogue.Form plainForm(FuncCall function) {
+        return function.funcVariadic()
+            ? FunctionCatalogue.Form.VARIADIC
+            : FunctionCatalogue.Form.PLAIN;
+    }
+
+    /**
+     * Reports whether one call is the {@code EXTRACT} PostgreSQL's grammar
+     * writes, which the tree reports in its own SQL-syntax form under the
+     * {@code pg_catalog.extract} name it stores the function under. A call the
+     * query writes as {@code pg_catalog.extract(...)} itself is an explicit call
+     * of a qualified name, so it is read as the qualified call it is.
+     */
+    private boolean isExtract(FuncCall function) {
+        List<Node> name = function.funcname();
+
+        return function.funcformat() == CoercionForm.COERCE_SQL_SYNTAX
+            && name.size() == 2
+            && name.get(0) instanceof StringValue schema
+            && schema.sval().equals("pg_catalog")
+            && name.get(1) instanceof StringValue called
+            && called.sval().equals("extract");
     }
 
     /**
@@ -2441,10 +2553,46 @@ final class ProjectionResolver {
         Scope scope,
         boolean resolving
     ) {
+        return argumentFact(
+            argument,
+            analysis,
+            scope,
+            resolving,
+            FunctionCatalogue.Reading.ALL,
+            false
+        );
+    }
+
+    /**
+     * The facts one argument states in one reading of the catalogue's functions,
+     * where {@code rows} states that the position takes the whole row of a
+     * source as well.
+     *
+     * <p>A nested call is read in the reading this argument is read in: the
+     * earlier reading reads it in that reading alone, so the added functions
+     * stay unread beneath a call the earlier ones type, while the complete
+     * reading reads it as a call of its own, the earlier reading first.
+     *
+     * <p>At a position that takes a whole row, a one-part reference no level in
+     * scope exposes as a column but that names a source in scope is that
+     * source's row, which states no type here, because PostgreSQL rather than
+     * sqlcj states what the call returns for it. Every other reference resolves
+     * as a catalogue argument's does, so an unknown one is still rejected.
+     */
+    private FunctionCatalogue.Argument argumentFact(
+        Node argument,
+        Analysis analysis,
+        Scope scope,
+        boolean resolving,
+        FunctionCatalogue.Reading reading,
+        boolean rows
+    ) {
         ColumnRef column = analyzer.sources.directColumn(argument);
 
         if (column != null) {
-            return columnFact(column, scope, resolving);
+            return rows && readsRow(column, scope)
+                ? FunctionCatalogue.Argument.untyped()
+                : columnFact(column, scope, resolving);
         }
 
         if (argument instanceof TypeCast cast) {
@@ -2455,11 +2603,17 @@ final class ProjectionResolver {
                 type.enumType(),
                 type.array(),
                 type.blankPadded(),
-                operandReadsNoNull(cast.arg(), analysis, scope)
+                operandReadsNoNull(cast.arg(), analysis, scope, reading)
             );
         }
 
-        FunctionCatalogue.Result nested = catalogueResult(argument, analysis, scope, resolving);
+        FunctionCatalogue.Result nested = nestedResult(
+            argument,
+            analysis,
+            scope,
+            resolving,
+            reading
+        );
 
         if (nested != null) {
             return FunctionCatalogue.Argument.typed(nested.type(), nested.nonNull());
@@ -2491,6 +2645,44 @@ final class ProjectionResolver {
     }
 
     /**
+     * The result the catalogue states for one nested call, read in the reading
+     * the argument around it is read in: the earlier reading reads it in that
+     * reading alone, and the complete reading reads it as a call of its own, so
+     * a nested call there is read in the earlier reading first too.
+     */
+    private FunctionCatalogue.Result nestedResult(
+        Node argument,
+        Analysis analysis,
+        Scope scope,
+        boolean resolving,
+        FunctionCatalogue.Reading reading
+    ) {
+        return reading == FunctionCatalogue.Reading.EARLIER
+            ? catalogueResult(argument, analysis, scope, resolving, reading)
+            : catalogueResult(argument, analysis, scope, resolving);
+    }
+
+    /**
+     * Reports whether one reference reads the whole row of a source rather than
+     * a column of one: a one-part reference no level in scope exposes as a
+     * column that names a source in scope, which PostgreSQL reads as that
+     * source's composite row. A reference a source exposes as a column is that
+     * column, as PostgreSQL reads it.
+     */
+    private boolean readsRow(ColumnRef column, Scope scope) {
+        if (analyzer.sources.qualifier(column, scope) != null) {
+            return false;
+        }
+
+        return analyzer.sources.lookupColumn(column, scope).isEmpty()
+            && analyzer.sources.lookupSource(
+                scope,
+                analyzer.sources.columnName(column, scope)
+            )
+                .isPresent();
+    }
+
+    /**
      * Reports whether the operand of one cast argument reads no {@code NULL},
      * which is the only fact that operand states, because the cast states the
      * type.
@@ -2503,9 +2695,18 @@ final class ProjectionResolver {
      * {@code COUNT} however its own argument is written. Nothing here is
      * required to resolve, so an operand this analysis cannot read is nullable
      * rather than rejected.
+     *
+     * <p>The operand is read in the reading the cast around it is read in, so a
+     * call the earlier functions type beneath a cast keeps the nullness it
+     * stated before the added ones.
      */
-    private boolean operandReadsNoNull(Node operand, Analysis analysis, Scope scope) {
-        return argumentFact(operand, analysis, scope, false).nonNull()
+    private boolean operandReadsNoNull(
+        Node operand,
+        Analysis analysis,
+        Scope scope,
+        FunctionCatalogue.Reading reading
+    ) {
+        return argumentFact(operand, analysis, scope, false, reading, false).nonNull()
             || readsNoNull(operand, scope);
     }
 
