@@ -76,8 +76,16 @@ A read may use:
   scope, or a subquery, each optionally aliased and optionally `LATERAL`, and
   `INNER`, `LEFT`, `RIGHT`, `FULL`, and `CROSS` joins of them; a `SELECT` may
   also omit `FROM`;
-- a projection of direct columns, of `*` or `qualifier.*`, and of expressions
-  whose type a cast and an alias state, such as `count(*)::bigint AS total`;
+- a projection of direct columns, of `*` or `qualifier.*`, of a literal and of a
+  boolean expression under an alias, which need no cast — a number, a string,
+  `true`, and `false`, and `=`, `<>`, `<`, `>`, `<=`, `>=`, the
+  regular-expression matches `~`, `~*`, `!~`, and `!~*`, the JSONB and array
+  operators `?`, `?|`, `?&`, `@>`, `<@`, and `&&`, `IS [NOT] NULL`,
+  `IS [NOT] DISTINCT FROM`, `[NOT] IN`, `[NOT] LIKE` and `ILIKE`, `BETWEEN`,
+  `AND`, `OR`, `NOT`, `ANY` and `ALL`, and `EXISTS` and `IN (SELECT ...)`, each
+  non-null exactly where PostgreSQL returns no `NULL` for it — and of every
+  other expression whose type a cast and an alias state, such as
+  `count(*)::bigint AS total`;
 - a `WHERE` clause combining `=`, `<>`, `>`, `>=`, `<`, `<=`, `IN` with a fixed
   list, `LIKE` and `ILIKE`, the regular-expression matches `~`, `~*`, `!~`, and
   `!~*`, `BETWEEN`, `IS NULL`, `IS DISTINCT FROM`, and `= ANY` with one list

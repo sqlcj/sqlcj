@@ -1,0 +1,848 @@
+package org.sqlcj.compiler;
+
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.api.io.TempDir;
+import org.postgresql.ds.PGSimpleDataSource;
+import org.sqlcj.config.Config;
+import org.sqlcj.config.JavaConfig;
+import org.sqlcj.config.SqlConfig;
+import org.sqlcj.parser.Query;
+import org.sqlcj.parser.QueryParser;
+import org.sqlcj.runtime.JdbcQueryExecutor;
+import org.testcontainers.DockerClientFactory;
+import org.testcontainers.containers.Container;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
+import org.testcontainers.utility.MountableFile;
+
+import javax.sql.DataSource;
+import javax.tools.JavaCompiler;
+import javax.tools.ToolProvider;
+import java.lang.reflect.AnnotatedType;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.RecordComponent;
+import java.lang.reflect.Type;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+/**
+ * Proves that every select-list literal and boolean expression this subset
+ * types compiles without a cast and carries the type and the nullness
+ * PostgreSQL 16 returns: the fixture's queries generate a repository that
+ * compiles, each result's Java type and nullness is asserted, the driver reports
+ * for each result column the type sqlcj analyzed, every query runs against a
+ * migrated PostgreSQL 16 database, and each nullable form reads {@code null} for
+ * the one row whose columns are {@code NULL}.
+ *
+ * <p>The whole class is skipped when Docker is unavailable, so that
+ * {@code mvn test} stays runnable without Docker. Setting
+ * {@code -Dsqlcj.test.requireDocker=true}, as continuous integration does,
+ * turns an unavailable Docker into a failure instead of a skip.
+ */
+@EnabledIf("dockerAvailable")
+class SelectExpressionsIntegrationTest {
+
+    /**
+     * System property that forbids skipping these tests. Continuous
+     * integration sets it so that a broken Docker environment fails the build
+     * instead of silently reducing coverage.
+     */
+    private static final String REQUIRE_DOCKER_PROPERTY = "sqlcj.test.requireDocker";
+
+    /** The configured query-group name, which generates its repository. */
+    private static final String GROUP = "SelectExpressions";
+
+    /** The schema file inside the database container. */
+    private static final String CONTAINER_SCHEMA = "/tmp/select-expressions-schema.sql";
+
+    /**
+     * The result of each query of the fixture: its component name in Java, the
+     * generated Java type, whether it is nullable, the alias the statement
+     * selects it under, and the type name the driver reports for it.
+     */
+    private static final Map<String, List<ExpectedColumn>> EXPECTED_RESULTS = expectedResults();
+
+    /**
+     * The parameters each query of the fixture binds, in logical order, with
+     * the value every test binds at each of them.
+     */
+    private static final Map<String, List<ExpectedParameter>> EXPECTED_PARAMETERS = expectedParameters();
+
+    private static PostgreSQLContainer<?> postgres;
+
+    private static DataSource dataSource;
+
+    @TempDir
+    static Path tempDir;
+
+    /** The compiled output of the fixture, generated once for every test. */
+    private static Path classesDirectory;
+
+    static boolean dockerAvailable() {
+        boolean available = DockerClientFactory.instance().isDockerAvailable();
+
+        if (!available && Boolean.getBoolean(REQUIRE_DOCKER_PROPERTY)) {
+            throw new IllegalStateException(
+                "Docker is unavailable, but " + REQUIRE_DOCKER_PROPERTY + " requires these tests to run."
+            );
+        }
+
+        return available;
+    }
+
+    /**
+     * Applies the fixture's schema to a real PostgreSQL 16 server, writes the
+     * three rows the queries read — one of full values, one whose every
+     * nullable column is {@code NULL}, and one of full values again — and
+     * generates and compiles the repository of the fixture's queries.
+     */
+    @BeforeAll
+    static void migrateAndGenerate() throws Exception {
+        postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
+
+        postgres.start();
+
+        PGSimpleDataSource expressionDataSource = new PGSimpleDataSource();
+
+        expressionDataSource.setUrl(postgres.getJdbcUrl());
+        expressionDataSource.setUser(postgres.getUsername());
+        expressionDataSource.setPassword(postgres.getPassword());
+
+        dataSource = expressionDataSource;
+
+        postgres.copyFileToContainer(MountableFile.forHostPath(schema()), CONTAINER_SCHEMA);
+
+        Container.ExecResult applied = postgres.execInContainer(
+            "psql",
+            "-X",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            postgres.getUsername(),
+            "-d",
+            postgres.getDatabaseName(),
+            "-f",
+            CONTAINER_SCHEMA
+        );
+
+        assertEquals(0, applied.getExitCode(), applied.getStderr());
+
+        try (
+            Connection connection = dataSource.getConnection();
+            PreparedStatement insert = connection.prepareStatement(
+                """
+                    INSERT INTO items
+                        (id, label, note, score, rating, active, flagged, document, extra,
+                         tags, topics, labels)
+                    VALUES (1, 'Alpha', 'Alpha note', 1, 1, true, true,
+                            '{"kind": "a"}', '{"kind": "a"}',
+                            ARRAY['kind'], ARRAY['kind', 'other'], ARRAY['kind']),
+                           (2, 'Beta', NULL, 2, NULL, false, NULL,
+                            '{"kind": "a"}', NULL,
+                            ARRAY['kind'], ARRAY['kind'], NULL),
+                           (3, 'Gamma', 'Gamma note', 3, 3, true, false,
+                            '{"kind": "a"}', '{"other": "b"}',
+                            ARRAY['kind'], ARRAY['kind'], ARRAY['other'])"""
+            )
+        ) {
+            assertEquals(3, insert.executeUpdate());
+        }
+
+        Path generatedDirectory = tempDir.resolve("generated");
+
+        generate(generatedDirectory);
+
+        classesDirectory = compile(generatedDirectory, tempDir.resolve("classes"));
+    }
+
+    @AfterAll
+    static void stopPostgres() {
+        if (postgres != null) {
+            postgres.stop();
+        }
+    }
+
+    /**
+     * Every result column of the fixture's queries carries the Java type and
+     * the nullness this subset states for its form, and a single non-null
+     * column is returned as its own value rather than as a record.
+     */
+    @Test
+    void shouldGenerateTheAnalyzedJavaTypeAndNullnessOfEachResult() throws Exception {
+        try (URLClassLoader classLoader = classLoader()) {
+            Object repository = newRepository(classLoader);
+
+            for (Map.Entry<String, List<ExpectedColumn>> expected : EXPECTED_RESULTS.entrySet()) {
+                String queryName = expected.getKey();
+                Method method = method(repository, methodName(queryName));
+                Class<?> result = resultType(method);
+                List<ExpectedColumn> columns = expected.getValue();
+
+                if (!result.isRecord()) {
+                    assertEquals(1, columns.size(), queryName);
+
+                    assertEquals(
+                        columns.get(0).javaType(),
+                        result.getSimpleName(),
+                        queryName + " returns its single non-null column itself"
+                    );
+
+                    assertFalse(columns.get(0).nullable(), queryName);
+
+                    continue;
+                }
+
+                assertEquals(
+                    columns.stream()
+                        .map(column -> column.name() + " " + column.javaType() + nullness(column))
+                        .toList(),
+                    components(result),
+                    queryName + " result components"
+                );
+            }
+        }
+    }
+
+    /**
+     * PostgreSQL 16 reports for each result column of each query the type sqlcj
+     * analyzed, so no typed form states a type the database does not return.
+     */
+    @Test
+    void shouldReadTheAnalyzedTypeFromPostgresForEachResultColumn() throws Exception {
+        Map<String, String> statements = queryStatements();
+
+        assertEquals(
+            EXPECTED_RESULTS.keySet(),
+            statements.keySet(),
+            "the fixture holds exactly the expected queries"
+        );
+
+        try (Connection connection = dataSource.getConnection()) {
+            for (Map.Entry<String, String> statement : statements.entrySet()) {
+                String queryName = statement.getKey();
+                List<ExpectedColumn> columns = EXPECTED_RESULTS.get(queryName);
+
+                assertEquals(
+                    columns.stream()
+                        .map(column -> column.alias() + " " + column.postgresType())
+                        .toList(),
+                    postgresColumns(
+                        connection,
+                        statement.getValue(),
+                        EXPECTED_PARAMETERS.getOrDefault(queryName, List.of())
+                    ),
+                    queryName + " result columns as PostgreSQL returns them"
+                );
+            }
+        }
+    }
+
+    /**
+     * Every query of the fixture runs through the generated repository: each
+     * literal reads its own value, each non-null form reads a value for every
+     * row, and each nullable form reads {@code null} for the one row whose
+     * columns are {@code NULL}.
+     */
+    @Test
+    void shouldExecuteEachQuery() throws Exception {
+        try (URLClassLoader classLoader = classLoader()) {
+            Object repository = newRepository(classLoader);
+
+            Object literals = invoke(repository, "selectLiterals");
+
+            assertEquals(
+                "1 3000000000 100000000000000000000 1.5 1000 2147483648 5000000000"
+                    + " -1 -2147483648 x true false",
+                values(
+                    literals,
+                    "small",
+                    "big",
+                    "huge",
+                    "fraction",
+                    "exponent",
+                    "hexadecimal",
+                    "separated",
+                    "negative",
+                    "leastInteger",
+                    "textValue",
+                    "yes",
+                    "no"
+                ),
+                "each literal reads the value PostgreSQL reads it as"
+            );
+
+            assertEquals(
+                List.of(
+                    "true true true true true true true false true false true false true"
+                        + " true true true true true",
+                    "true true false false false true false true false true false true false"
+                        + " true true true true true",
+                    "true true false false false true true false true false true false true"
+                        + " true true true true true"
+                ),
+                rows(
+                    repository,
+                    "checkItems",
+                    "positive",
+                    "numbered",
+                    "matched",
+                    "prefixed",
+                    "looselyPrefixed",
+                    "ranged",
+                    "listed",
+                    "unnoted",
+                    "noted",
+                    "differs",
+                    "same",
+                    "inactive",
+                    "activeAndPositive",
+                    "keyed",
+                    "anyKeyed",
+                    "covers",
+                    "contained",
+                    "overlaps"
+                ),
+                "a form over NOT NULL operands reads a value for every row"
+            );
+
+            assertEquals(
+                List.of(
+                    "true true true true true false true true true",
+                    "null null null null null null null null null",
+                    "true false false true true true false false false"
+                ),
+                rows(
+                    repository,
+                    "checkNullableItems",
+                    "positive",
+                    "prefixed",
+                    "matched",
+                    "listed",
+                    "either",
+                    "unflagged",
+                    "keyed",
+                    "covers",
+                    "overlaps"
+                ),
+                "a form over a nullable operand reads null for the row of NULLs"
+            );
+
+            assertEquals(
+                List.of(
+                    "true true false true false",
+                    "false null null null null",
+                    "true true false true false"
+                ),
+                rows(
+                    repository,
+                    "checkQuantified",
+                    "anyScore",
+                    "anyRating",
+                    "allRating",
+                    "listedRating",
+                    "highestRating"
+                ),
+                "a quantified form reads null where its own value is NULL"
+            );
+
+            assertEquals(
+                List.of("true true", "true true", "true true"),
+                rows(
+                    repository,
+                    "checkExistence",
+                    List.of("Nothing"),
+                    "present",
+                    "absent"
+                ),
+                "an EXISTS reads true or false for every row"
+            );
+
+            assertEquals(
+                List.of("1 false", "2 true", "3 true"),
+                rows(repository, "checkAbove", List.of(1), "id", "above"),
+                "a placeholder compared with a column binds that column's type"
+            );
+
+            assertEquals(
+                List.of(true, true, true, false, false, false),
+                ((List<?>) invoke(repository, "listFlags")).stream()
+                    .sorted((left, right) -> Boolean.compare((Boolean) right, (Boolean) left))
+                    .toList(),
+                "a set operation reads one literal per branch"
+            );
+
+            assertEquals(
+                List.of(true, true, true),
+                invoke(repository, "listScored"),
+                "a WITH body a column list names needs no alias of its own"
+            );
+
+            assertEquals(
+                List.of("true", "null", "true"),
+                rows(repository, "listDerived", "rated"),
+                "a derived source exposes the column its own item named"
+            );
+        }
+    }
+
+    /**
+     * Every parameter of the fixture carries the Java type the column it is
+     * compared with states, which an uncast placeholder written inside a
+     * boolean select item takes from that comparison alone.
+     */
+    @Test
+    void shouldGenerateTheAnalyzedJavaTypeOfEachParameter() throws Exception {
+        try (URLClassLoader classLoader = classLoader()) {
+            Object repository = newRepository(classLoader);
+
+            for (String queryName : EXPECTED_RESULTS.keySet()) {
+                Method method = method(repository, methodName(queryName));
+
+                assertEquals(
+                    EXPECTED_PARAMETERS.getOrDefault(queryName, List.of()).stream()
+                        .map(ExpectedParameter::javaType)
+                        .toList(),
+                    Arrays.stream(method.getParameterTypes())
+                        .map(Class::getSimpleName)
+                        .toList(),
+                    queryName + " method parameters"
+                );
+            }
+        }
+    }
+
+    /**
+     * The result each query of the fixture returns, in the order the fixture
+     * writes its queries and its columns.
+     */
+    private static Map<String, List<ExpectedColumn>> expectedResults() {
+        Map<String, List<ExpectedColumn>> results = new LinkedHashMap<>();
+
+        results.put(
+            "SelectLiterals",
+            List.of(
+                new ExpectedColumn("small", "Integer", false, "small", "int4"),
+                new ExpectedColumn("big", "Long", false, "big", "int8"),
+                new ExpectedColumn("huge", "BigDecimal", false, "huge", "numeric"),
+                new ExpectedColumn("fraction", "BigDecimal", false, "fraction", "numeric"),
+                new ExpectedColumn("exponent", "BigDecimal", false, "exponent", "numeric"),
+                new ExpectedColumn("hexadecimal", "Long", false, "hexadecimal", "int8"),
+                new ExpectedColumn("separated", "Long", false, "separated", "int8"),
+                new ExpectedColumn("negative", "Integer", false, "negative", "int4"),
+                new ExpectedColumn("leastInteger", "Integer", false, "least_integer", "int4"),
+                new ExpectedColumn("textValue", "String", false, "text_value", "text"),
+                new ExpectedColumn("yes", "Boolean", false, "yes", "bool"),
+                new ExpectedColumn("no", "Boolean", false, "no", "bool")
+            )
+        );
+
+        results.put(
+            "CheckItems",
+            List.of(
+                booleanColumn("positive", false),
+                booleanColumn("numbered", false),
+                booleanColumn("matched", false),
+                booleanColumn("prefixed", false),
+                new ExpectedColumn("looselyPrefixed", "Boolean", false, "loosely_prefixed", "bool"),
+                booleanColumn("ranged", false),
+                booleanColumn("listed", false),
+                booleanColumn("unnoted", false),
+                booleanColumn("noted", false),
+                booleanColumn("differs", false),
+                booleanColumn("same", false),
+                booleanColumn("inactive", false),
+                new ExpectedColumn(
+                    "activeAndPositive",
+                    "Boolean",
+                    false,
+                    "active_and_positive",
+                    "bool"
+                ),
+                booleanColumn("keyed", false),
+                new ExpectedColumn("anyKeyed", "Boolean", false, "any_keyed", "bool"),
+                booleanColumn("covers", false),
+                booleanColumn("contained", false),
+                booleanColumn("overlaps", false)
+            )
+        );
+
+        results.put(
+            "CheckNullableItems",
+            List.of(
+                booleanColumn("positive", true),
+                booleanColumn("prefixed", true),
+                booleanColumn("matched", true),
+                booleanColumn("listed", true),
+                booleanColumn("either", true),
+                booleanColumn("unflagged", true),
+                booleanColumn("keyed", true),
+                booleanColumn("covers", true),
+                booleanColumn("overlaps", true)
+            )
+        );
+
+        results.put(
+            "CheckQuantified",
+            List.of(
+                new ExpectedColumn("anyScore", "Boolean", true, "any_score", "bool"),
+                new ExpectedColumn("anyRating", "Boolean", true, "any_rating", "bool"),
+                new ExpectedColumn("allRating", "Boolean", true, "all_rating", "bool"),
+                new ExpectedColumn("listedRating", "Boolean", true, "listed_rating", "bool"),
+                new ExpectedColumn("highestRating", "Boolean", true, "highest_rating", "bool")
+            )
+        );
+
+        results.put(
+            "CheckExistence",
+            List.of(booleanColumn("present", false), booleanColumn("absent", false))
+        );
+
+        results.put(
+            "CheckAbove",
+            List.of(
+                new ExpectedColumn("id", "Long", false, "id", "int8"),
+                booleanColumn("above", false)
+            )
+        );
+
+        results.put("ListFlags", List.of(booleanColumn("flag", false)));
+
+        results.put("ListScored", List.of(booleanColumn("positive", false)));
+
+        results.put("ListDerived", List.of(booleanColumn("rated", true)));
+
+        return results;
+    }
+
+    /** One expected {@code boolean} result column whose alias is its own name. */
+    private static ExpectedColumn booleanColumn(String name, boolean nullable) {
+        return new ExpectedColumn(name, "Boolean", nullable, name, "bool");
+    }
+
+    /**
+     * The parameters of each query of the fixture that binds one, in logical
+     * order: the Java type the generated method declares and the value every
+     * test binds there, which is a value the position accepts.
+     */
+    private static Map<String, List<ExpectedParameter>> expectedParameters() {
+        Map<String, List<ExpectedParameter>> parameters = new LinkedHashMap<>();
+
+        parameters.put("CheckExistence", List.of(new ExpectedParameter("String", "Nothing")));
+        parameters.put("CheckAbove", List.of(new ExpectedParameter("Integer", 1)));
+
+        return parameters;
+    }
+
+    /**
+     * The statement of each query of the fixture, in query order, written with
+     * the {@code ?} the executed statement binds in place of each placeholder.
+     */
+    private Map<String, String> queryStatements() throws Exception {
+        Map<String, String> statements = new LinkedHashMap<>();
+
+        for (Query query : new QueryParser().parse(Files.readString(queries())).queries()) {
+            statements.put(query.name(), query.sql().replace("$1", "?"));
+        }
+
+        return statements;
+    }
+
+    /**
+     * The result columns PostgreSQL returns for one statement, each as its
+     * label and the type name the driver reports, read by executing the
+     * statement with the analyzed value of each of its parameters bound as the
+     * runtime binds it.
+     *
+     * <p>A statement that binds no parameter runs as a plain statement, because
+     * the JSONB key operators {@code ?}, {@code ?|}, and {@code ?&} are no
+     * parameter marker; the generated repository escapes them for JDBC itself.
+     */
+    private List<String> postgresColumns(
+        Connection connection,
+        String sql,
+        List<ExpectedParameter> parameters
+    ) throws Exception {
+        if (parameters.isEmpty()) {
+            try (
+                Statement statement = connection.createStatement();
+                ResultSet rows = statement.executeQuery(sql)
+            ) {
+                return columnTypes(rows.getMetaData());
+            }
+        }
+
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            assertEquals(parameters.size(), placeholders(sql), sql);
+
+            for (int parameter = 1; parameter <= parameters.size(); parameter++) {
+                statement.setObject(parameter, parameters.get(parameter - 1).value());
+            }
+
+            try (ResultSet rows = statement.executeQuery()) {
+                return columnTypes(rows.getMetaData());
+            }
+        }
+    }
+
+    /** Each result column of one statement, as its label and the driver's type. */
+    private List<String> columnTypes(ResultSetMetaData metaData) throws Exception {
+        List<String> columns = new ArrayList<>();
+
+        for (int column = 1; column <= metaData.getColumnCount(); column++) {
+            columns.add(metaData.getColumnLabel(column) + " " + metaData.getColumnTypeName(column));
+        }
+
+        return columns;
+    }
+
+    private int placeholders(String sql) {
+        return (int) sql.chars()
+            .filter(character -> character == '?')
+            .count();
+    }
+
+    /** The components of one generated result record, each with its nullness. */
+    private List<String> components(Class<?> recordClass) {
+        return Arrays.stream(recordClass.getRecordComponents())
+            .map(
+                component -> component.getName()
+                    + " "
+                    + component.getType().getSimpleName()
+                    + (nullable(component) ? " nullable" : " non-null")
+            )
+            .toList();
+    }
+
+    private boolean nullable(RecordComponent component) {
+        AnnotatedType type = component.getAnnotatedType();
+
+        return type.getAnnotation(Nullable.class) != null;
+    }
+
+    private String nullness(ExpectedColumn column) {
+        return column.nullable()
+            ? " nullable"
+            : " non-null";
+    }
+
+    /**
+     * The result type one generated method returns, which is the type argument
+     * of a {@code List} or an {@code Optional} and the returned type itself
+     * otherwise.
+     */
+    private Class<?> resultType(Method method) {
+        Type returned = method.getGenericReturnType();
+
+        return returned instanceof ParameterizedType parameterized
+            ? (Class<?>) parameterized.getActualTypeArguments()[0]
+            : method.getReturnType();
+    }
+
+    /** The generated method name of one query, which lowercases its first letter. */
+    private String methodName(String queryName) {
+        return Character.toLowerCase(queryName.charAt(0)) + queryName.substring(1);
+    }
+
+    /**
+     * The named components of every row one generated read returns, each row
+     * written as its component values separated by a space, so that a
+     * {@code null} is read as such.
+     */
+    private List<String> rows(
+        Object repository,
+        String methodName,
+        String... componentNames
+    ) throws Exception {
+        return rows(repository, methodName, List.of(), componentNames);
+    }
+
+    /** The named components of every row one generated read of arguments returns. */
+    private List<String> rows(
+        Object repository,
+        String methodName,
+        List<Object> arguments,
+        String... componentNames
+    ) throws Exception {
+        List<String> rows = new ArrayList<>();
+
+        for (Object row : (List<?>) invoke(repository, methodName, arguments.toArray())) {
+            rows.add(values(row, componentNames));
+        }
+
+        return rows;
+    }
+
+    /**
+     * The named components of one generated row, separated by a space, so that
+     * a {@code null} is read as such.
+     */
+    private String values(Object row, String... componentNames) throws Exception {
+        List<String> values = new ArrayList<>();
+
+        for (String componentName : componentNames) {
+            values.add(String.valueOf(component(row, componentName)));
+        }
+
+        return String.join(" ", values);
+    }
+
+    /** Generates the one repository of the fixture's query group. */
+    private static void generate(Path generatedDirectory) throws Exception {
+        Config config = new Config(
+            List.of(
+                new SqlConfig(
+                    GROUP,
+                    List.of(schema().toString()),
+                    queries().toString()
+                )
+            ),
+            new JavaConfig(generatedDirectory.toString(), "generated")
+        );
+
+        new SqlcjCompiler().compile(config, queries().resolveSibling("sqlcj.yaml"));
+
+        assertTrue(
+            Files.exists(
+                generatedDirectory.resolve("generated/repositories/" + GROUP + "Repository.java")
+            )
+        );
+    }
+
+    /** Compiles every generated source of the output directory together. */
+    private static Path compile(Path generatedDirectory, Path classesDirectory) throws Exception {
+        Files.createDirectories(classesDirectory);
+
+        JavaCompiler compilerApi = ToolProvider.getSystemJavaCompiler();
+
+        assertNotNull(compilerApi);
+
+        List<String> arguments = new ArrayList<>(
+            List.of(
+                "-classpath",
+                System.getProperty("java.class.path"),
+                "-d",
+                classesDirectory.toString()
+            )
+        );
+
+        try (Stream<Path> generatedFiles = Files.walk(generatedDirectory)) {
+            generatedFiles
+                .map(Path::toString)
+                .filter(path -> path.endsWith(".java"))
+                .sorted()
+                .forEach(arguments::add);
+        }
+
+        assertEquals(0, compilerApi.run(null, null, null, arguments.toArray(new String[0])));
+
+        return classesDirectory;
+    }
+
+    private static Path schema() throws Exception {
+        return resource("schema.sql");
+    }
+
+    private static Path queries() throws Exception {
+        return resource("queries.sql");
+    }
+
+    /** One fixture of the select-list expressions, from the test classpath. */
+    private static Path resource(String name) throws Exception {
+        URL url = SelectExpressionsIntegrationTest.class.getResource(
+            "/select-expressions/" + name
+        );
+
+        assertNotNull(url, "missing select expression fixture: " + name);
+
+        return Paths.get(url.toURI());
+    }
+
+    private URLClassLoader classLoader() throws Exception {
+        return new URLClassLoader(
+            new URL[] { classesDirectory.toUri().toURL() },
+            getClass().getClassLoader()
+        );
+    }
+
+    private Object newRepository(URLClassLoader classLoader) throws Exception {
+        Class<?> generatedClass = Class.forName(
+            "generated.repositories." + GROUP + "Repository",
+            true,
+            classLoader
+        );
+
+        Constructor<?> constructor = generatedClass.getConstructors()[0];
+
+        return constructor.newInstance(new JdbcQueryExecutor(dataSource));
+    }
+
+    /** One generated repository method, which has one name of its own. */
+    private Method method(Object repository, String methodName) {
+        for (Method method : repository.getClass().getMethods()) {
+            if (method.getName().equals(methodName)) {
+                return method;
+            }
+        }
+
+        return fail("missing generated method: " + methodName);
+    }
+
+    private Object invoke(Object repository, String methodName, Object... arguments)
+        throws Exception {
+        return method(repository, methodName).invoke(repository, arguments);
+    }
+
+    private @Nullable Object component(Object record, String componentName) throws Exception {
+        return record
+            .getClass()
+            .getMethod(componentName)
+            .invoke(record);
+    }
+
+    /**
+     * One expected result column: the generated component name, the generated
+     * Java type, whether it is nullable, the alias the statement selects it
+     * under, and the type name the driver reports for it.
+     */
+    private record ExpectedColumn(
+        String name,
+        String javaType,
+        boolean nullable,
+        String alias,
+        String postgresType
+    ) {
+    }
+
+    /**
+     * One expected parameter: the Java type the generated method declares for
+     * it, and the value every test of this fixture binds at it.
+     */
+    private record ExpectedParameter(String javaType, Object value) {
+    }
+}

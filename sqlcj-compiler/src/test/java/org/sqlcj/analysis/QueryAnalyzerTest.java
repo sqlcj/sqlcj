@@ -237,6 +237,35 @@ class QueryAnalyzerTest {
     );
 
     /**
+     * A schema whose {@code items} table carries one {@code NOT NULL} and one
+     * nullable column of every type a projected boolean expression is written
+     * over: the numeric, text, boolean, JSONB, and array columns of its
+     * operands.
+     */
+    private static final Schema expressionSchema = new Schema(
+        List.of(
+            new Table(
+                "items",
+                List.of(
+                    new Column("id", ColumnType.BIGINT, false),
+                    new Column("label", ColumnType.TEXT, false),
+                    new Column("note", ColumnType.TEXT, true),
+                    new Column("score", ColumnType.INTEGER, false),
+                    new Column("rating", ColumnType.INTEGER, true),
+                    new Column("active", ColumnType.BOOLEAN, false),
+                    new Column("flagged", ColumnType.BOOLEAN, true),
+                    new Column("document", ColumnType.JSONB, false),
+                    new Column("extra", ColumnType.JSONB, true),
+                    new Column("tags", ColumnType.TEXT, false, null, null, true),
+                    new Column("topics", ColumnType.TEXT, false, null, null, true),
+                    new Column("labels", ColumnType.TEXT, true, null, null, true)
+                ),
+                List.of()
+            )
+        )
+    );
+
+    /**
      * A schema whose {@code tags} column the parser recorded without a mapped
      * type, beside the supported columns of the same table.
      */
@@ -4970,6 +4999,399 @@ class QueryAnalyzerTest {
             new Query("ReadEvents", type, sql),
             PARSER.parse(sql),
             catalogueSchema
+        );
+    }
+
+    /**
+     * A projected literal carries the type PostgreSQL 16 reads it as and is
+     * non-null: an integer literal is the narrowest integer type that holds it,
+     * a literal written with a decimal point or an exponent is {@code numeric},
+     * a string literal is {@code text}, and {@code TRUE} and {@code FALSE} are
+     * {@code boolean}. A number written with a leading {@code -} is the signed
+     * constant PostgreSQL's grammar folds it into, so it is typed by the value
+     * that constant holds.
+     *
+     * <p>An integer written with a {@code 0x}, {@code 0o}, or {@code 0b} radix
+     * prefix or with {@code _} between its digits states the same value as its
+     * decimal spelling, so it carries the same type, whether PostgreSQL reports
+     * it within its own integer node or as the text the query wrote.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT 1 AS v FROM items;INTEGER",
+            "SELECT 2147483647 AS v FROM items;INTEGER",
+            "SELECT 3000000000 AS v FROM items;BIGINT",
+            "SELECT 100000000000000000000 AS v FROM items;DECIMAL",
+            "SELECT 1.5 AS v FROM items;DECIMAL",
+            "SELECT 1e3 AS v FROM items;DECIMAL",
+            "SELECT -1 AS v FROM items;INTEGER",
+            "SELECT -2147483648 AS v FROM items;INTEGER",
+            "SELECT -3000000000 AS v FROM items;BIGINT",
+            "SELECT -1.5 AS v FROM items;DECIMAL",
+            "SELECT 'x' AS v FROM items;TEXT",
+            "SELECT true AS v FROM items;BOOLEAN",
+            "SELECT FALSE AS v FROM items;BOOLEAN",
+            "SELECT 1 AS v;INTEGER",
+            "SELECT 0x7fffffff AS v FROM items;INTEGER",
+            "SELECT 0o17 AS v FROM items;INTEGER",
+            "SELECT 0b101 AS v FROM items;INTEGER",
+            "SELECT 1_000 AS v FROM items;INTEGER",
+            "SELECT 0x80000000 AS v FROM items;BIGINT",
+            "SELECT 0X80000000 AS v FROM items;BIGINT",
+            "SELECT 5_000_000_000 AS v FROM items;BIGINT",
+            "SELECT -0x80000000 AS v FROM items;INTEGER",
+            "SELECT -5_000_000_000 AS v FROM items;BIGINT",
+            "SELECT 0x8000000000000000 AS v FROM items;DECIMAL",
+            "SELECT 1_000.5 AS v FROM items;DECIMAL",
+            "SELECT 1_0e3 AS v FROM items;DECIMAL"
+        }
+    )
+    void shouldTypeALiteralProjection(String sql, ColumnType type) {
+        assertEquals(
+            List.of(new QueryColumn("v", type, false)),
+            expressionColumns(sql)
+        );
+    }
+
+    /**
+     * A bare {@code NULL} states no type of its own, so it stays a computed
+     * projection that a cast states the type of, and so does a bit-string
+     * literal, which sqlcj maps no type of.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT NULL AS v FROM items;NULL",
+            "SELECT B'101' AS v FROM items;B'101'"
+        }
+    )
+    void shouldRejectALiteralProjectionOfNoType(String sql, String written) {
+        assertEquals(
+            ("Cannot infer the type of %s in SELECT; state it with a cast and an alias,"
+                + " such as (%s)::<type> AS v").formatted(written, written),
+            expressionRejection(sql)
+        );
+    }
+
+    /**
+     * A projected boolean expression is a {@code BOOLEAN} column, because
+     * PostgreSQL returns {@code boolean} for each of these forms whichever
+     * operands they are written on: a comparison, a regular-expression match,
+     * a JSONB key test, a containment or overlap test,
+     * {@code IS [NOT] NULL}, {@code IS [NOT] DISTINCT FROM}, {@code [NOT] IN},
+     * {@code [NOT] LIKE} and {@code ILIKE}, {@code BETWEEN}, {@code AND},
+     * {@code OR}, {@code NOT}, an {@code ANY} or {@code ALL} comparison, and an
+     * {@code EXISTS}, {@code IN (SELECT ...)}, or quantified subquery.
+     *
+     * <p>A null test, an {@code IS [NOT] DISTINCT FROM}, and an {@code EXISTS}
+     * read no {@code NULL} however their operands read. An {@code ANY} or
+     * {@code ALL} form and a quantified subquery are nullable however they
+     * read, because an element or a row of theirs may be {@code NULL}. Every
+     * other form reads no {@code NULL} exactly where each of its operands does,
+     * which a {@code NOT NULL} column of a source no join null-extends, a
+     * literal, a cast of one, a non-null catalogue call, an aggregate that
+     * counts, and a nested boolean form that reads none all do.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT score = 1 AS v FROM items;false",
+            "SELECT score <> 1 AS v FROM items;false",
+            "SELECT score != 1 AS v FROM items;false",
+            "SELECT score < 1 AS v FROM items;false",
+            "SELECT score > 1 AS v FROM items;false",
+            "SELECT score <= 1 AS v FROM items;false",
+            "SELECT score >= 1 AS v FROM items;false",
+            "SELECT score = id AS v FROM items;false",
+            "SELECT score = rating AS v FROM items;true",
+            "SELECT rating > 1 AS v FROM items;true",
+            "SELECT label ~ 'a' AS v FROM items;false",
+            "SELECT label ~* 'a' AS v FROM items;false",
+            "SELECT label !~ 'a' AS v FROM items;false",
+            "SELECT label !~* 'a' AS v FROM items;false",
+            "SELECT note ~ 'a' AS v FROM items;true",
+            "SELECT document ? 'k' AS v FROM items;false",
+            "SELECT document ?| tags AS v FROM items;false",
+            "SELECT document ?& tags AS v FROM items;false",
+            "SELECT extra ? 'k' AS v FROM items;true",
+            "SELECT document @> extra AS v FROM items;true",
+            "SELECT tags @> topics AS v FROM items;false",
+            "SELECT tags <@ topics AS v FROM items;false",
+            "SELECT tags && topics AS v FROM items;false",
+            "SELECT tags && labels AS v FROM items;true",
+            "SELECT note IS NULL AS v FROM items;false",
+            "SELECT note IS NOT NULL AS v FROM items;false",
+            "SELECT (rating > 1) IS NULL AS v FROM items;false",
+            "SELECT rating IS DISTINCT FROM score AS v FROM items;false",
+            "SELECT rating IS NOT DISTINCT FROM score AS v FROM items;false",
+            "SELECT score IN (1, 2) AS v FROM items;false",
+            "SELECT score NOT IN (1, 2) AS v FROM items;false",
+            "SELECT rating IN (1, 2) AS v FROM items;true",
+            "SELECT score IN (1, rating) AS v FROM items;true",
+            "SELECT label LIKE 'a%' AS v FROM items;false",
+            "SELECT label NOT LIKE 'a%' AS v FROM items;false",
+            "SELECT note LIKE 'a%' AS v FROM items;true",
+            "SELECT label ILIKE 'a%' AS v FROM items;false",
+            "SELECT label NOT ILIKE 'a%' AS v FROM items;false",
+            "SELECT note ILIKE 'a%' AS v FROM items;true",
+            "SELECT score BETWEEN 1 AND 2 AS v FROM items;false",
+            "SELECT score NOT BETWEEN 1 AND 2 AS v FROM items;false",
+            "SELECT score BETWEEN SYMMETRIC 1 AND 2 AS v FROM items;false",
+            "SELECT score NOT BETWEEN SYMMETRIC 1 AND 2 AS v FROM items;false",
+            "SELECT score BETWEEN 1 AND rating AS v FROM items;true",
+            "SELECT active AND true AS v FROM items;false",
+            "SELECT active OR flagged AS v FROM items;true",
+            "SELECT NOT active AS v FROM items;false",
+            "SELECT NOT flagged AS v FROM items;true",
+            "SELECT active AND score > 1 AS v FROM items;false",
+            "SELECT active AND rating > 1 AS v FROM items;true",
+            "SELECT active AND note IS NULL AS v FROM items;false",
+            "SELECT score::bigint > 1 AS v FROM items;false",
+            "SELECT rating::bigint > 1 AS v FROM items;true",
+            "SELECT lower(label) = 'a' AS v FROM items;false",
+            "SELECT lower(note) = 'a' AS v FROM items;true",
+            "SELECT count(*) > 1 AS v FROM items;false",
+            "SELECT score = ANY(ARRAY[1, 2]) AS v FROM items;true",
+            "SELECT score <> ALL(ARRAY[1, 2]) AS v FROM items;true",
+            "SELECT EXISTS (SELECT 1 FROM items i WHERE i.id = items.id) AS v FROM items;false",
+            "SELECT NOT EXISTS (SELECT 1 FROM items i) AS v FROM items;false",
+            "SELECT id IN (SELECT id FROM items i) AS v FROM items;true",
+            "SELECT id = ANY (SELECT id FROM items i) AS v FROM items;true",
+            "SELECT score > ALL (SELECT score FROM items i) AS v FROM items;true"
+        }
+    )
+    void shouldTypeABooleanProjection(String sql, boolean nullable) {
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.BOOLEAN, nullable)),
+            expressionColumns(sql)
+        );
+    }
+
+    /**
+     * {@code SIMILAR TO} and {@code IS [NOT] TRUE} return a {@code boolean}
+     * too, but are not of the forms this subset types, so each stays a computed
+     * projection that a cast states the type of.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT label SIMILAR TO 'a%' AS v FROM items;label SIMILAR TO 'a%'",
+            "SELECT active IS TRUE AS v FROM items;active IS TRUE",
+            "SELECT active IS NOT FALSE AS v FROM items;active IS NOT FALSE"
+        }
+    )
+    void shouldRejectABooleanFormOutsideTheTypedForms(String sql, String written) {
+        assertEquals(
+            ("Cannot infer the type of %s in SELECT; state it with a cast and an alias,"
+                + " such as (%s)::<type> AS v").formatted(written, written),
+            expressionRejection(sql)
+        );
+    }
+
+    /**
+     * A typed literal and a typed boolean expression name no result column of
+     * their own, because PostgreSQL names each {@code ?column?}, so each
+     * requires a result alias wherever the projection names the result columns,
+     * a derived source included. The rejection names the item as the query
+     * writes it, a signed constant whole and the parentheses the query writes
+     * around the whole item included.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT 1 FROM items;1",
+            "SELECT -1 FROM items;-1",
+            "SELECT 'x' FROM items;'x'",
+            "SELECT true FROM items;true",
+            "SELECT score > 1 FROM items;score > 1",
+            "SELECT (score > 1) FROM items;(score > 1)",
+            "SELECT note IS NULL FROM items;note IS NULL",
+            "SELECT NOT EXISTS (SELECT 1 FROM items i) FROM items;NOT EXISTS (SELECT 1 FROM items i)",
+            "SELECT d.v FROM (SELECT 1 FROM items) d;1"
+        }
+    )
+    void shouldRejectATypedProjectionWithoutAResultAlias(String sql, String written) {
+        assertEquals(
+            "%s requires a result alias, such as %s AS <alias>.".formatted(written, written),
+            expressionRejection(sql)
+        );
+    }
+
+    /**
+     * A projection that names no result column needs no alias on such an item,
+     * as it needs none on a catalogue call: a branch of a set operation other
+     * than the leftmost, and a position a column list on a {@code WITH} name
+     * renames, each take the type and the nullness the item states all the
+     * same.
+     */
+    @Test
+    void shouldTypeAnUnaliasedTypedProjectionWhereTheProjectionNamesNoResultColumn() {
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.BOOLEAN, false)),
+            expressionColumns(
+                "SELECT score > 1 AS v FROM items UNION ALL SELECT active FROM items"
+            ),
+            "a branch other than the leftmost names no result column"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.INTEGER, false)),
+            expressionColumns("WITH listed (v) AS (SELECT 1 FROM items) SELECT v FROM listed"),
+            "a column list on a WITH name renames the position"
+        );
+    }
+
+    /**
+     * The operands of a projected boolean expression are analyzed exactly as
+     * the same expression's are in a {@code WHERE} clause, so a placeholder
+     * compared with a column takes that column's type and a placeholder written
+     * inside a subquery of the item is typed there.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT score > :min AS v FROM items;min INTEGER non-null",
+            "SELECT :min < score AS v FROM items;min INTEGER non-null",
+            "SELECT label LIKE :pattern AS v FROM items;pattern TEXT non-null",
+            "SELECT score IN (:a, :b) AS v FROM items;a INTEGER non-null, b INTEGER non-null",
+            "SELECT score BETWEEN :lo AND :hi AS v FROM items;lo INTEGER non-null, hi INTEGER non-null",
+            "SELECT document ? :key AS v FROM items;key TEXT non-null",
+            "SELECT NOT EXISTS (SELECT 1 FROM items i WHERE i.label = :label) AS v FROM items"
+                + ";label TEXT non-null",
+            "SELECT id IN (SELECT i.id FROM items i WHERE i.score = :score) AS v FROM items"
+                + ";score INTEGER non-null"
+        }
+    )
+    void shouldTypeAPlaceholderWrittenInABooleanProjection(String sql, String parameters) {
+        assertEquals(parameters, expressionParameters(sql));
+    }
+
+    /**
+     * PostgreSQL's grammar folds a leading {@code -} into the numeric constant
+     * it signs and reports the location of that sign for it, so every
+     * diagnostic quotes such a constant through its own number.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT score * -1 AS v FROM items;score * -1",
+            "SELECT score + -1.5 AS v FROM items;score + -1.5",
+            "SELECT score * -1 * 2 AS v FROM items;score * -1 * 2"
+        }
+    )
+    void shouldQuoteASignedConstantWholeInAComputedProjection(String sql, String written) {
+        assertEquals(
+            ("Cannot infer the type of %s in SELECT; state it with a cast and an alias,"
+                + " such as (%s)::<type> AS v").formatted(written, written),
+            expressionRejection(sql)
+        );
+    }
+
+    /**
+     * A placeholder diagnostic quotes the expression the placeholder stands in
+     * as the query writes it, a signed constant whole.
+     */
+    @Test
+    void shouldQuoteASignedConstantWholeInAPlaceholderRejection() {
+        assertEquals(
+            "Cannot infer the type of :p in :p > -1; state it with a cast, such as :p::<type>",
+            expressionRejection("SELECT id FROM items WHERE :p > -1")
+        );
+    }
+
+    /**
+     * PostgreSQL's tree states no location for the words that close a null or a
+     * boolean test, so a span over an expression that writes one inside itself
+     * reaches that test's own last word and no further: an expression written
+     * around such a test keeps its own end, and the words of a test written
+     * around that expression belong to the test rather than to it.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT id FROM items WHERE :p AND note IS NULL;:p AND note IS NULL",
+            "SELECT id FROM items WHERE :p AND note IS NOT NULL;:p AND note IS NOT NULL",
+            "SELECT id FROM items WHERE :p AND note ISNULL;:p AND note ISNULL",
+            "SELECT id FROM items WHERE :p AND note NOTNULL;:p AND note NOTNULL",
+            "SELECT id FROM items WHERE :p AND flagged IS NOT TRUE;:p AND flagged IS NOT TRUE",
+            "SELECT id FROM items WHERE :p AND flagged IS UNKNOWN;:p AND flagged IS UNKNOWN",
+            "SELECT id FROM items WHERE note IS NULL = :p IS NOT DISTINCT FROM true"
+                + ";note IS NULL = :p",
+            "SELECT id FROM items WHERE ROW(note IS NULL, :p) IS NOT DISTINCT FROM ROW(true, true)"
+                + ";ROW(note IS NULL, :p)",
+            "SELECT id FROM items WHERE upper(note IS NULL, :p) NOT IN (true)"
+                + ";upper(note IS NULL, :p)",
+            "SELECT (note IS NULL) = :p IS NOT DISTINCT FROM active AS v FROM items"
+                + ";(note IS NULL) = :p"
+        }
+    )
+    void shouldQuoteAnExpressionWrittenAroundANestedTestAsWritten(String sql, String written) {
+        assertEquals(
+            "Cannot infer the type of :p in %s; state it with a cast, such as :p::<type>"
+                .formatted(written),
+            expressionRejection(sql)
+        );
+    }
+
+    /** The result columns one read of the expression schema analyzes. */
+    private List<QueryColumn> expressionColumns(String sql) {
+        return expressionModel(sql).columns();
+    }
+
+    /**
+     * The parameters one query of the expression schema analyzes, in logical
+     * order, each written as its name, its type, and its nullness.
+     */
+    private String expressionParameters(String sql) {
+        List<String> parameters = new ArrayList<>();
+
+        for (QueryParameter parameter : expressionModel(sql).parameters()) {
+            parameters.add(
+                "%s %s %s".formatted(
+                    parameter.name(),
+                    parameter.type(),
+                    parameter.nullable()
+                        ? "nullable"
+                        : "non-null"
+                )
+            );
+        }
+
+        return String.join(", ", parameters);
+    }
+
+    /** The rejection one query of the expression schema reports. */
+    private String expressionRejection(String sql) {
+        return assertThrows(
+            UnsupportedOperationException.class,
+            () -> expressionModel(sql)
+        )
+            .getMessage();
+    }
+
+    /** The model one read of the expression schema analyzes. */
+    private QueryModel expressionModel(String sql) {
+        return analyzer.analyze(
+            new Query("ReadItems", QueryType.MANY, sql),
+            PARSER.parse(sql),
+            expressionSchema
         );
     }
 

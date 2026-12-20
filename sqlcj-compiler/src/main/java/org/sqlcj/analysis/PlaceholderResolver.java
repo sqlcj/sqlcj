@@ -608,8 +608,13 @@ final class PlaceholderResolver {
         }
     }
 
-    /** The operator one expression names, and the empty text for none. */
-    private String operatorName(A_Expr expression) {
+    /**
+     * The operator one expression names, as PostgreSQL stores it, and the empty
+     * text for an expression that names none, which the projection rules read
+     * too, so that one expression's operator is read the same way wherever it
+     * stands.
+     */
+    String operatorName(A_Expr expression) {
         List<Node> name = expression.name();
 
         return name.size() == 1 && name.get(0) instanceof StringValue operator
