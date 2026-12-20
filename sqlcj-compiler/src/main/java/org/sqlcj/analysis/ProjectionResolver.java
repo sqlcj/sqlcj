@@ -162,6 +162,14 @@ final class ProjectionResolver {
     );
 
     /**
+     * The operators that read one element of a {@code jsonb} value, as
+     * PostgreSQL names them: {@code ->} reads one key or one array index and
+     * {@code #>} reads one path. Both return {@code jsonb}, while {@code ->>}
+     * and {@code #>>} return {@code text} and are the projected JSON text path.
+     */
+    private static final Set<String> JSON_ELEMENT_OPERATORS = Set.of("->", "#>");
+
+    /**
      * The scalar types PostgreSQL 16 concatenates with {@code ||} as
      * {@code text}, which are the types of its text category sqlcj maps:
      * {@code text}, {@code varchar}, whose blank-padded spelling is one of them,
@@ -604,9 +612,10 @@ final class ProjectionResolver {
      * column: a direct column, an aggregate this subset types, an aliased call
      * the function catalogue types, an aliased cast, an aliased
      * {@code EXISTS} of a subquery, an aliased JSON path that reads
-     * {@code text}, an aliased literal or boolean expression, or an aliased
-     * {@code ||} of text, {@code CASE}, or scalar subquery. Every other item is
-     * a computed projection, which a cast states the type of.
+     * {@code text}, an aliased {@code unnest} of an array column, an aliased
+     * literal or boolean expression, or an aliased {@code ||} of text,
+     * {@code jsonb} element access, {@code CASE}, or scalar subquery. Every
+     * other item is a computed projection, which a cast states the type of.
      *
      * <p>A {@code COUNT} written with {@code FILTER (WHERE ...)}, which the
      * parser reports as a filtered analytic expression rather than a function
@@ -626,12 +635,18 @@ final class ProjectionResolver {
      * {@code ?column?} as well.
      *
      * <p>A {@code ||} of two operands of PostgreSQL's text category, a
-     * {@code CASE} whose results state one type, and a scalar subquery of one
-     * column are typed from what the expressions inside them state, which is
-     * tried after every other rule has left the item untyped, so a cast keeps
-     * its own type and nullness over any of them. Each requires its alias
-     * exactly where a catalogue call does, and one whose own parts state no
-     * type stays a computed projection.
+     * {@code ->} or {@code #>} on a {@code jsonb} value, a {@code CASE} whose
+     * results state one type, and a scalar subquery of one column are typed
+     * from what the expressions inside them state, which is tried after every
+     * other rule has left the item untyped, so a cast keeps its own type and
+     * nullness over any of them. Each requires its alias exactly where a
+     * catalogue call does, and one whose own parts state no type stays a
+     * computed projection.
+     *
+     * <p>An {@code unnest} of an array column is that column's element type and
+     * always nullable, because an element may be {@code NULL}, and requires its
+     * alias exactly where a catalogue call does, because PostgreSQL names such a
+     * column {@code unnest}.
      *
      * <p>A call of the function catalogue is typed by the catalogue from the
      * facts its arguments state, so a cast is not needed; a call the catalogue
@@ -756,6 +771,19 @@ final class ProjectionResolver {
 
         if (catalogued != null) {
             return catalogued;
+        }
+
+        if (expression instanceof FuncCall unnest) {
+            org.sqlcj.schema.Column unnested = unnestColumn(
+                unnest,
+                alias,
+                scope,
+                namesResultColumns
+            );
+
+            if (unnested != null) {
+                return unnested;
+            }
         }
 
         if (expression instanceof TypeCast cast) {
@@ -1132,6 +1160,93 @@ final class ProjectionResolver {
             column.blankPadded(),
             aliasSqlName(alias, implicitName)
         );
+    }
+
+    /**
+     * Resolves one projected {@code unnest} of an array column into its single
+     * result column, which is that column's element type, its enum type and its
+     * blank-padded spelling included, and always nullable, because an element of
+     * the array may be {@code NULL}. Every other call reports {@code null} and
+     * stays a computed projection.
+     *
+     * <p>The call is PostgreSQL's own one-part {@code unnest} of exactly one
+     * positional argument, so a qualified call, a second argument, and the
+     * {@code DISTINCT}, {@code ORDER BY}, {@code FILTER}, {@code OVER},
+     * {@code *}, and {@code VARIADIC} forms each leave the item a computed
+     * projection. The argument is a direct column that resolves against the
+     * levels in scope as a selected column does, so an unknown or an ambiguous
+     * reference is rejected there, while a cast, a placeholder, and every other
+     * argument state no array column at all.
+     *
+     * <p>An element type the schema maps no Java type for is rejected as a
+     * selected column of it is, and a non-array column leaves the item a
+     * computed projection, because {@code unnest} expands no element of one.
+     *
+     * <p>PostgreSQL names such a column {@code unnest}, which the item itself
+     * does not write, so the alias is required exactly where a catalogue call's
+     * is and is rejected with the same diagnostic.
+     */
+    private org.sqlcj.schema.Column unnestColumn(
+        FuncCall function,
+        ItemAlias alias,
+        Scope scope,
+        boolean namesResultColumns
+    ) {
+        if (!isPlainUnnest(function)) {
+            return null;
+        }
+
+        ColumnRef argument = analyzer.sources.directColumn(function.args().get(0));
+
+        if (argument == null) {
+            return null;
+        }
+
+        org.sqlcj.schema.Column column = analyzer.sources.resolveColumn(argument, scope).column();
+        ColumnType type = analyzer.sources.requireSupportedType(column);
+
+        if (!column.array()) {
+            return null;
+        }
+
+        String written = scope.scanned().writtenGroup(function);
+
+        if (alias == null && namesResultColumns) {
+            throw new UnsupportedOperationException(
+                QueryAnalyzer.FUNCTION_ALIAS_REJECTION.formatted(written, written)
+            );
+        }
+
+        return new org.sqlcj.schema.Column(
+            alias == null
+                ? written
+                : alias.written(),
+            type,
+            true,
+            null,
+            column.enumType(),
+            false,
+            column.blankPadded(),
+            aliasSqlName(alias, written)
+        );
+    }
+
+    /**
+     * Reports whether one call is PostgreSQL's own {@code unnest} of one value,
+     * which is the one-part name it stores the function under, written with
+     * exactly one argument and with none of the forms that change what the call
+     * expands: {@code DISTINCT}, {@code ORDER BY}, {@code FILTER}, {@code OVER},
+     * {@code *}, and {@code VARIADIC}.
+     */
+    private boolean isPlainUnnest(FuncCall function) {
+        return analyzer.builtinFunction(function).equals("unnest")
+            && function.args().size() == 1
+            && !function.aggDistinct()
+            && function.aggOrder().isEmpty()
+            && function.aggFilter() == null
+            && function.over() == null
+            && !function.aggStar()
+            && !function.funcVariadic();
     }
 
     /**
@@ -1720,11 +1835,11 @@ final class ProjectionResolver {
 
     /**
      * Resolves one projected item this subset types from what the expressions
-     * inside it state — a {@code ||} of text, a {@code CASE}, or a scalar
-     * subquery — into its single result column, and reports {@code null} for
-     * every other expression and for one of these forms whose own parts state no
-     * type, which the computed-projection rejection then names as the query
-     * writes it.
+     * inside it state — a {@code ||} of text, a {@code jsonb} element access, a
+     * {@code CASE}, or a scalar subquery — into its single result column, and
+     * reports {@code null} for every other expression and for one of these forms
+     * whose own parts state no type, which the computed-projection rejection
+     * then names as the query writes it.
      *
      * <p>The type is resolved before the alias is required, so an item this
      * subset types no result of says why rather than that it is unnamed, and the
@@ -1774,11 +1889,11 @@ final class ProjectionResolver {
      * every other expression and for one of them whose own parts state no type.
      *
      * <p>Each form is read from the node PostgreSQL states it as, so the query's
-     * own text decides none of them: a {@code ||} is an operator expression of
-     * that operator, a {@code CASE} is PostgreSQL's own {@code CaseExpr}, and a
-     * scalar subquery is a subquery link that reads one value.
-     * {@code ARRAY(SELECT ...)} is a link of its own kind, so it stays a
-     * computed projection.
+     * own text decides none of them: a {@code ||} and a {@code jsonb} element
+     * access are operator expressions of their own operator, a {@code CASE} is
+     * PostgreSQL's own {@code CaseExpr}, and a scalar subquery is a subquery
+     * link that reads one value. {@code ARRAY(SELECT ...)} is a link of its own
+     * kind, so it stays a computed projection.
      */
     private FunctionCatalogue.Result inferredExpressionResult(
         Node expression,
@@ -1787,6 +1902,10 @@ final class ProjectionResolver {
     ) {
         if (expression instanceof A_Expr operation && isConcatenation(operation)) {
             return concatenationResult(operation, analysis, scope);
+        }
+
+        if (expression instanceof A_Expr element && isJsonElementAccess(element)) {
+            return jsonElementResult(element, analysis, scope);
         }
 
         if (expression instanceof CaseExpr conditional) {
@@ -1866,6 +1985,68 @@ final class ProjectionResolver {
         FunctionCatalogue.ResultType type = fact.type();
 
         return !type.array() && TEXT_CONCATENATION_TYPES.contains(type.type());
+    }
+
+    /**
+     * Reports whether one operator expression reads one element of a
+     * {@code jsonb} value, which is the one-part operator {@code ->} or
+     * {@code #>} PostgreSQL stores for its own key, index, and path access,
+     * written on two operands. A quoted {@code OPERATOR(...)} names its schema
+     * as a part of its own, so it is no such operator.
+     */
+    private boolean isJsonElementAccess(A_Expr operation) {
+        return operation.kind() == A_Expr_Kind.AEXPR_OP
+            && operation.lexpr() != null
+            && operation.rexpr() != null
+            && JSON_ELEMENT_OPERATORS.contains(
+                analyzer.placeholderResolver.operatorName(operation)
+            );
+    }
+
+    /**
+     * The result one projected {@code ->} or {@code #>} states, which is a
+     * nullable {@code JSONB} column, because PostgreSQL 16 returns
+     * {@code jsonb} for either operator on a {@code jsonb} value and reads
+     * {@code NULL} for a key, an index, or a path the document does not hold.
+     *
+     * <p>The left operand must state a scalar {@code jsonb}, by the facts a
+     * {@code ||} operand states, which a {@code jsonb} column, a cast to
+     * {@code jsonb}, and a nested {@code ->} or {@code #>} each do. A
+     * {@code json} operand, which PostgreSQL types {@code json}, a text operand
+     * such as a {@code ->>} path, an operand of no type, a literal, and an
+     * uncast placeholder each leave the item a computed projection.
+     *
+     * <p>The key, the index, and the path reach the database as written, as a
+     * {@code ->>} key does, so nothing at all is read from the right operand and
+     * an uncast placeholder written there keeps needing a cast.
+     */
+    private FunctionCatalogue.Result jsonElementResult(
+        A_Expr operation,
+        Analysis analysis,
+        Scope scope
+    ) {
+        return isJsonbOperand(operandFact(operation.lexpr(), analysis, scope))
+            ? new FunctionCatalogue.Result(
+                new FunctionCatalogue.ResultType(ColumnType.JSONB),
+                false
+            )
+            : null;
+    }
+
+    /**
+     * Reports whether one operand of a {@code ->} or a {@code #>} is the scalar
+     * {@code jsonb} value either operator reads an element of. An untyped
+     * literal, an uncast placeholder, an operand of no type, and an array of
+     * {@code jsonb} state no such value.
+     */
+    private boolean isJsonbOperand(FunctionCatalogue.Argument fact) {
+        if (fact.kind() != FunctionCatalogue.Kind.TYPED) {
+            return false;
+        }
+
+        FunctionCatalogue.ResultType type = fact.type();
+
+        return !type.array() && type.type() == ColumnType.JSONB;
     }
 
     /**

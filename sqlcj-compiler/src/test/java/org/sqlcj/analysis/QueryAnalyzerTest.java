@@ -243,6 +243,12 @@ class QueryAnalyzerTest {
      * operands, beside the remaining columns of PostgreSQL's text category, the
      * temporal and enum columns a {@code CASE} resolves one type over, and the
      * {@code bytea} column no such rule types.
+     *
+     * <p>It also carries the {@code json} column a {@code jsonb} element access
+     * reads none of, the integer, enum, and blank-padded array columns an
+     * {@code unnest} and an array-compared placeholder take their element type
+     * from, and the {@code docs} column the parser recorded without a mapped
+     * type.
      */
     private static final Schema expressionSchema = new Schema(
         List.of(
@@ -267,9 +273,14 @@ class QueryAnalyzerTest {
                     new Column("avatar", ColumnType.BYTEA, true),
                     new Column("document", ColumnType.JSONB, false),
                     new Column("extra", ColumnType.JSONB, true),
+                    new Column("payload", ColumnType.JSON, true),
                     new Column("tags", ColumnType.TEXT, false, null, null, true),
                     new Column("topics", ColumnType.TEXT, false, null, null, true),
-                    new Column("labels", ColumnType.TEXT, true, null, null, true)
+                    new Column("labels", ColumnType.TEXT, true, null, null, true),
+                    new Column("ranks", ColumnType.INTEGER, true, null, null, true),
+                    new Column("states", ColumnType.ENUM, true, null, "item_status", true),
+                    new Column("pads", ColumnType.VARCHAR, true, null, null, true, true),
+                    new Column("docs", null, true, "JSONB[]")
                 ),
                 List.of()
             )
@@ -3617,23 +3628,16 @@ class QueryAnalyzerTest {
     }
 
     /**
-     * Only a path whose last step reads {@code text} is this projection: one
-     * that ends in {@code ->} or {@code #>} returns {@code jsonb}, and a
-     * parenthesized path is another expression, so each stays a computed
-     * projection a cast states the type of.
+     * Only a path whose last step reads {@code text} is this projection, and a
+     * path that ends in {@code ->} or {@code #>} is the {@code jsonb} element
+     * access instead, so a path that reads {@code text} and then an element of
+     * it states no {@code jsonb} value and stays a computed projection a cast
+     * states the type of.
      */
     @ParameterizedTest
     @CsvSource(
         delimiter = '|',
         value = {
-            "SELECT metadata -> 'k' AS k FROM users"
-                + "|Cannot infer the type of metadata -> 'k' in SELECT;"
-                + " state it with a cast and an alias,"
-                + " such as (metadata -> 'k')::<type> AS k",
-            "SELECT metadata #> '{a,b}' AS k FROM users"
-                + "|Cannot infer the type of metadata #> '{a,b}' in SELECT;"
-                + " state it with a cast and an alias,"
-                + " such as (metadata #> '{a,b}')::<type> AS k",
             "SELECT metadata ->> 'a' -> 'b' AS k FROM users"
                 + "|Cannot infer the type of metadata ->> 'a' -> 'b' in SELECT;"
                 + " state it with a cast and an alias,"
@@ -5752,6 +5756,397 @@ class QueryAnalyzerTest {
         );
     }
 
+    /**
+     * A projected {@code ->} or {@code #>} on a {@code jsonb} value is a
+     * nullable {@code JSONB} column, because PostgreSQL 16 returns {@code jsonb}
+     * for either operator and reads {@code NULL} for a key, an index, or a path
+     * the document does not hold. Any operand that states a scalar {@code jsonb}
+     * is such a value: a column, a cast to {@code jsonb}, and a nested
+     * {@code ->} or {@code #>}, which also types the form as a {@code CASE}
+     * result.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT document -> 'kind' AS v FROM items",
+            "SELECT document -> 0 AS v FROM items",
+            "SELECT document #> '{kind}' AS v FROM items",
+            "SELECT document -> 'kind' -> 'x' AS v FROM items",
+            "SELECT document #> '{kind}' -> 'x' AS v FROM items",
+            "SELECT extra -> 'kind' AS v FROM items",
+            "SELECT label::jsonb -> 'kind' AS v FROM items",
+            "SELECT CASE WHEN active THEN document -> 'a' ELSE extra -> 'b' END AS v FROM items"
+        }
+    )
+    void shouldTypeAJsonElementProjection(String sql) {
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.JSONB, true)),
+            expressionColumns(sql)
+        );
+    }
+
+    /**
+     * Only a scalar {@code jsonb} value states this item: a {@code json}
+     * operand, which PostgreSQL types {@code json}, a column the schema recorded
+     * without a mapped type, a text operand such as a {@code ->>} path or a
+     * {@code text} column, a literal, and an uncast placeholder each leave the
+     * item a computed projection that a cast states the type of. A {@code ||}
+     * over such an item stays rejected too, because {@code jsonb} is outside
+     * PostgreSQL's text category.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT payload -> 'k' AS v FROM items;payload -> 'k'",
+            "SELECT docs -> 'k' AS v FROM items;docs -> 'k'",
+            "SELECT document ->> 'a' -> 'b' AS v FROM items;document ->> 'a' -> 'b'",
+            "SELECT label -> 'k' AS v FROM items;label -> 'k'",
+            "SELECT 'x' -> 'k' AS v FROM items;'x' -> 'k'",
+            "SELECT :p -> 'k' AS v FROM items;:p -> 'k'",
+            "SELECT (document -> 'a') || label AS v FROM items;(document -> 'a') || label"
+        }
+    )
+    void shouldRejectAJsonElementProjectionOfNoJsonbValue(String sql, String written) {
+        assertEquals(
+            ("Cannot infer the type of %s in SELECT; state it with a cast and an alias,"
+                + " such as (%s)::<type> AS v").formatted(written, written),
+            expressionRejection(sql)
+        );
+    }
+
+    /**
+     * The {@code jsonb} value of such an item resolves against the levels in
+     * scope as a selected column does, so a reference no source exposes is
+     * rejected there rather than left to the database.
+     */
+    @Test
+    void shouldRejectAJsonElementProjectionOfAnUnknownValue() {
+        assertEquals(
+            "Column not found in sources items: missing",
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> expressionColumns("SELECT missing -> 'k' AS v FROM items")
+            )
+                .getMessage()
+        );
+    }
+
+    /**
+     * A projected {@code unnest} of an array column is that column's element
+     * type, its enum type and its blank-padded spelling included, and always
+     * nullable, because an element of the array may be {@code NULL}.
+     */
+    @Test
+    void shouldTypeAnUnnestProjection() {
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.TEXT, true)),
+            expressionColumns("SELECT unnest(tags) AS v FROM items"),
+            "a text array expands a text element"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.INTEGER, true)),
+            expressionColumns("SELECT unnest(ranks) AS v FROM items"),
+            "an integer array expands an integer element"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.ENUM, true, "item_status")),
+            expressionColumns("SELECT unnest(states) AS v FROM items"),
+            "an enum array keeps its declared enum type"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.VARCHAR, true)),
+            expressionColumns("SELECT unnest(pads) AS v FROM items"),
+            "a blank-padded array expands a character element"
+        );
+
+        assertEquals(
+            "Set operation column v has types bpchar and bytea;"
+                + " cast it to one type in every branch, such as v::bpchar",
+            expressionRejection(
+                "SELECT unnest(pads) AS v FROM items UNION SELECT avatar FROM items"
+            ),
+            "the element keeps the blank-padded spelling of its own array"
+        );
+    }
+
+    /**
+     * Only PostgreSQL's own {@code unnest} of one array column is this item: a
+     * non-array column, a cast argument, a placeholder argument, a qualified
+     * call, a second argument, and the forms that change what the call expands
+     * each leave the item a computed projection.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT unnest(label) AS v FROM items;unnest(label);unnest(label)",
+            "SELECT unnest(tags::text[]) AS v FROM items"
+                + ";unnest(tags::text[]);unnest(tags::text[])",
+            "SELECT unnest(:p) AS v FROM items;unnest(:p);unnest(:p)",
+            "SELECT pg_catalog.unnest(tags) AS v FROM items"
+                + ";pg_catalog.unnest(tags);pg_catalog.unnest(tags)",
+            "SELECT unnest(tags, topics) AS v FROM items"
+                + ";unnest(tags, topics);unnest(tags, topics)",
+            "SELECT unnest(DISTINCT tags) AS v FROM items"
+                + ";unnest(DISTINCT tags);unnest(DISTINCT tags)",
+            "SELECT unnest(VARIADIC tags) AS v FROM items"
+                + ";unnest(VARIADIC tags);unnest(VARIADIC tags)",
+            "SELECT unnest(tags) FILTER (WHERE active) AS v FROM items"
+                + ";unnest(tags) FILTER (WHERE active);(unnest(tags) FILTER (WHERE active))",
+            "SELECT unnest(tags) OVER () AS v FROM items"
+                + ";unnest(tags) OVER ();(unnest(tags) OVER ())"
+        }
+    )
+    void shouldRejectAnUnnestProjectionOutsideTheSubset(
+        String sql,
+        String written,
+        String operand
+    ) {
+        assertEquals(
+            ("Cannot infer the type of %s in SELECT; state it with a cast and an alias,"
+                + " such as %s::<type> AS v").formatted(written, operand),
+            expressionRejection(sql)
+        );
+    }
+
+    /**
+     * An element type the schema maps no Java type for is rejected as a selected
+     * column of that type is, naming the column and its declared type.
+     */
+    @Test
+    void shouldRejectAnUnnestProjectionOfAnUnmappedElementType() {
+        assertEquals(
+            "Column 'docs' has unsupported type JSONB[]",
+            expressionRejection("SELECT unnest(docs) AS v FROM items")
+        );
+    }
+
+    /**
+     * PostgreSQL names a {@code ->} or {@code #>} column {@code ?column?} and an
+     * {@code unnest} column {@code unnest}, neither of which the item writes, so
+     * each requires a result alias wherever the projection names its result
+     * columns.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT document -> 'k' FROM items;document -> 'k'",
+            "SELECT document #> '{k}' FROM items;document #> '{k}'",
+            "SELECT unnest(tags) FROM items;unnest(tags)",
+            "SELECT d.v FROM (SELECT unnest(tags) FROM items) d;unnest(tags)"
+        }
+    )
+    void shouldRejectAJsonElementOrUnnestItemWithoutAResultAlias(String sql, String written) {
+        assertEquals(
+            "%s requires a result alias, such as %s AS <alias>.".formatted(written, written),
+            expressionRejection(sql)
+        );
+    }
+
+    /**
+     * A projection that names no result column needs no alias on either item: a
+     * branch of a set operation other than the leftmost and a position a column
+     * list renames take the type and the nullness the item states all the same.
+     */
+    @Test
+    void shouldTypeAnUnaliasedJsonElementOrUnnestWhereTheProjectionNamesNoResultColumn() {
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.JSONB, true)),
+            expressionColumns(
+                "SELECT extra AS v FROM items UNION ALL SELECT document -> 'k' FROM items"
+            ),
+            "a branch other than the leftmost names no result column"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("v", ColumnType.TEXT, true)),
+            expressionColumns(
+                "WITH listed (v) AS (SELECT unnest(tags) FROM items) SELECT v FROM listed"
+            ),
+            "a column list on a WITH name renames the position"
+        );
+    }
+
+    /**
+     * An uncast placeholder written as {@code = ANY} or {@code <> ALL} of an
+     * array column takes that column's element type and is non-null as a
+     * compared value is, in every clause the read predicates' rules analyze: a
+     * {@code WHERE} clause, a join condition, a write's {@code WHERE}, and a
+     * boolean select item alike. A named placeholder keeps its own name.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT id FROM items WHERE :tag = ANY(tags);tag TEXT non-null",
+            "SELECT id FROM items WHERE :tag <> ALL(tags);tag TEXT non-null",
+            "SELECT id FROM items WHERE :tag != ALL(tags);tag TEXT non-null",
+            "SELECT id FROM items WHERE :tag = ANY(items.tags);tag TEXT non-null",
+            "SELECT id FROM items WHERE NOT (:tag = ANY(tags));tag TEXT non-null",
+            "SELECT id FROM items WHERE :rank = ANY(ranks);rank INTEGER non-null",
+            "SELECT id FROM items WHERE :state = ANY(states);state ENUM non-null",
+            "SELECT id FROM items WHERE :pad <> ALL(pads);pad VARCHAR non-null",
+            "SELECT i.id FROM items i JOIN items j ON :tag = ANY(j.tags);tag TEXT non-null",
+            "SELECT :tag = ANY(tags) AS v FROM items;tag TEXT non-null",
+            "SELECT :rank <> ALL(ranks) AS v FROM items;rank INTEGER non-null"
+        }
+    )
+    void shouldTypeAnArrayComparedPlaceholder(String sql, String parameters) {
+        assertEquals(parameters, expressionParameters(sql));
+    }
+
+    /**
+     * Such a placeholder carries the enum type and the blank-padded spelling of
+     * its array column's element, is named after that column where it states no
+     * name of its own, and executes as a bare {@code ?}, because PostgreSQL
+     * types the bound value from the array itself.
+     */
+    @Test
+    void shouldNameAnArrayComparedPlaceholderAfterItsColumn() {
+        QueryModel model = expressionModel("SELECT id FROM items WHERE $1 = ANY(topics)");
+
+        assertEquals(
+            List.of(new QueryParameter(1, "topics", ColumnType.TEXT)),
+            model.parameters()
+        );
+
+        assertEquals("SELECT id FROM items WHERE ? = ANY(topics)", model.executableSql());
+
+        assertEquals(
+            List.of(new QueryParameter(1, "states", ColumnType.ENUM, "item_status")),
+            expressionModel("SELECT id FROM items WHERE $1 = ANY(states)").parameters(),
+            "an enum element names its declared enum type"
+        );
+
+        assertEquals(
+            List.of(new QueryParameter(1, "pads", ColumnType.VARCHAR, null, false, true)),
+            expressionModel("SELECT id FROM items WHERE $1 <> ALL(pads)").parameters(),
+            "a blank-padded element keeps that spelling"
+        );
+    }
+
+    /** A write's {@code WHERE} clause types such a placeholder as a read's does. */
+    @Test
+    void shouldTypeAnArrayComparedPlaceholderInAWrite() {
+        assertEquals(
+            List.of(new QueryParameter(1, "tag", ColumnType.TEXT)),
+            expressionWrite("UPDATE items SET score = 0 WHERE :tag = ANY(tags)").parameters()
+        );
+
+        assertEquals(
+            List.of(new QueryParameter(1, "tag", ColumnType.TEXT)),
+            expressionWrite("DELETE FROM items WHERE :tag <> ALL(tags)").parameters()
+        );
+    }
+
+    /**
+     * Only {@code = ANY} and {@code <> ALL} of an array column state such a
+     * type: every other quantified operator, a non-array column, a column the
+     * schema recorded without a mapped type, and a reference no source resolves
+     * each leave the placeholder needing a cast.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT id FROM items WHERE :p < ANY(tags);:p < ANY(tags)",
+            "SELECT id FROM items WHERE :p = ALL(tags);:p = ALL(tags)",
+            "SELECT id FROM items WHERE :p <> ANY(tags);:p <> ANY(tags)",
+            "SELECT id FROM items WHERE :p = ANY(label);:p = ANY(label)",
+            "SELECT id FROM items WHERE :p = ANY(docs);:p = ANY(docs)",
+            "SELECT id FROM items WHERE :p = ANY(missing);:p = ANY(missing)",
+            "SELECT id FROM items WHERE :p = ANY(tags || topics);:p = ANY(tags || topics)"
+        }
+    )
+    void shouldRejectAPlaceholderComparedWithNoArrayColumn(String sql, String written) {
+        assertEquals(
+            "Cannot infer the type of :p in %s; state it with a cast, such as :p::<type>"
+                .formatted(written),
+            expressionRejection(sql)
+        );
+    }
+
+    /**
+     * Such a comparison types a parameter only where no clause, no cast, no
+     * catalogue argument position, and no {@code HAVING} comparison typed any
+     * occurrence of it, so a query that compiles without this rule keeps the
+     * parameter and the written cast it has.
+     */
+    @Test
+    void shouldDeferAnArrayComparedPlaceholderToEveryOtherRule() {
+        QueryModel compared = expressionModel(
+            "SELECT id FROM items WHERE name = :tag OR :tag = ANY(topics)"
+        );
+
+        assertEquals(
+            List.of(new QueryParameter(1, "tag", ColumnType.VARCHAR)),
+            compared.parameters()
+        );
+
+        assertEquals(
+            "SELECT id FROM items WHERE name = ? OR ?::varchar = ANY(topics)",
+            compared.executableSql(),
+            "the clause-typed occurrence states the type sqlcj writes"
+        );
+
+        QueryModel quantifiedFirst = expressionModel(
+            "SELECT id FROM items WHERE :tag <> ALL(tags) AND :tag = name"
+        );
+
+        assertEquals(
+            List.of(new QueryParameter(1, "tag", ColumnType.VARCHAR)),
+            quantifiedFirst.parameters()
+        );
+
+        assertEquals(
+            "SELECT id FROM items WHERE ?::varchar <> ALL(tags) AND ? = name",
+            quantifiedFirst.executableSql(),
+            "the clause types the parameter wherever the quantified form stands"
+        );
+
+        QueryModel having = expressionModel(
+            "SELECT id FROM items WHERE :n = ANY(ranks) GROUP BY id HAVING count(*) > :n"
+        );
+
+        assertEquals(
+            List.of(new QueryParameter(1, "n", ColumnType.BIGINT)),
+            having.parameters()
+        );
+
+        assertEquals(
+            "SELECT id FROM items WHERE ?::int8 = ANY(ranks) GROUP BY id HAVING count(*) > ?",
+            having.executableSql(),
+            "a HAVING comparison is read before this rule"
+        );
+    }
+
+    /**
+     * Two such comparisons of one parameter that state different element types
+     * are rejected as conflicting, as two catalogue argument positions are.
+     */
+    @Test
+    void shouldRejectConflictingArrayComparedElementTypes() {
+        assertEquals(
+            "Placeholder :p has conflicting types: String and Integer",
+            expressionRejection("SELECT id FROM items WHERE :p = ANY(tags) AND :p = ANY(ranks)")
+        );
+
+        assertEquals(
+            "Placeholder :p has conflicting types: String and Integer",
+            expressionRejection("SELECT id FROM items WHERE :p = ANY(tags) AND :p <> ALL(ranks)")
+        );
+    }
+
     /** The result columns one read of the expression schema analyzes. */
     private List<QueryColumn> expressionColumns(String sql) {
         return expressionModel(sql).columns();
@@ -5792,6 +6187,15 @@ class QueryAnalyzerTest {
     private QueryModel expressionModel(String sql) {
         return analyzer.analyze(
             new Query("ReadItems", QueryType.MANY, sql),
+            PARSER.parse(sql),
+            expressionSchema
+        );
+    }
+
+    /** The model one write of the expression schema analyzes. */
+    private QueryModel expressionWrite(String sql) {
+        return analyzer.analyze(
+            new Query("ChangeItems", QueryType.EXEC, sql),
             PARSER.parse(sql),
             expressionSchema
         );
