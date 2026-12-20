@@ -5,6 +5,10 @@
 -- analyzed, with the forms whose nullness depends on their operands written
 -- once over NOT NULL operands and once over nullable ones, and the positions
 -- that name no result column written without an alias.
+--
+-- A catalogue call and a whole-item EXISTS are written without an alias too,
+-- so PostgreSQL 16 states the column label sqlcj named each of them by, at the
+-- top level and through a wildcard of a derived source.
 
 -- name: SelectLiterals :one
 SELECT 1                     AS small,
@@ -151,6 +155,32 @@ FROM items;
 -- name: UnnestRanks :many
 SELECT unnest(ranks) AS ranked
 FROM items;
+
+-- name: NameCatalogueCalls :many
+SELECT lower(label),
+       trim(label),
+       trim(LEADING 'A' FROM label),
+       trim(TRAILING 'a' FROM label),
+       md5(label),
+       coalesce(note, label),
+       greatest(score, rating),
+       least(score, rating),
+       nullif(label, 'Beta'),
+       extract(YEAR FROM current_date),
+       current_date,
+       row_number() OVER (ORDER BY id),
+       EXISTS (SELECT 1 FROM items i WHERE i.id = items.id)
+FROM items
+ORDER BY id;
+
+-- name: ListNamedDerived :many
+SELECT *
+FROM (
+    SELECT lower(label),
+           EXISTS (SELECT 1 FROM items i WHERE i.label = 'Alpha')
+    FROM items
+) d
+ORDER BY d.lower;
 
 -- name: ListTagged :many
 SELECT id

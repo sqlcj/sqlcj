@@ -64,6 +64,11 @@ import static org.junit.jupiter.api.Assertions.fail;
  * migrated PostgreSQL 16 database, and each nullable form reads {@code null} for
  * the one row whose columns are {@code NULL}.
  *
+ * <p>It proves as well that a catalogue call and a whole-item {@code EXISTS}
+ * written without an alias take the column label PostgreSQL 16 reports for
+ * them, at the top level and read through a wildcard of a derived source alike,
+ * and that each generated Java name follows that label.
+ *
  * <p>The whole class is skipped when Docker is unavailable, so that
  * {@code mvn test} stays runnable without Docker. Setting
  * {@code -Dsqlcj.test.requireDocker=true}, as continuous integration does,
@@ -521,6 +526,35 @@ class SelectExpressionsIntegrationTest {
             );
 
             assertEquals(
+                List.of(
+                    "alpha Alpha lpha Alph Alpha note 1 1 Alpha 1 true",
+                    "beta Beta Beta Bet Beta 2 2 null 2 true",
+                    "gamma Gamma Gamma Gamm Gamma note 3 3 Gamma 3 true"
+                ),
+                rows(
+                    repository,
+                    "nameCatalogueCalls",
+                    "lower",
+                    "btrim",
+                    "ltrim",
+                    "rtrim",
+                    "coalesce",
+                    "greatest",
+                    "least",
+                    "nullif",
+                    "rowNumber",
+                    "exists"
+                ),
+                "a catalogue call and an EXISTS read their own value under PostgreSQL's name"
+            );
+
+            assertEquals(
+                List.of("alpha true", "beta true", "gamma true"),
+                rows(repository, "listNamedDerived", "lower", "exists"),
+                "a wildcard of a derived source reads each item under PostgreSQL's name"
+            );
+
+            assertEquals(
                 List.of(1L, 2L, 3L),
                 invoke(repository, "listTagged", "kind"),
                 "a placeholder typed by = ANY binds the array's element type"
@@ -721,6 +755,30 @@ class SelectExpressionsIntegrationTest {
         results.put(
             "UnnestRanks",
             List.of(new ExpectedColumn("ranked", "Integer", true, "ranked", "int4"))
+        );
+
+        results.put(
+            "NameCatalogueCalls",
+            List.of(
+                textColumn("lower", false),
+                textColumn("btrim", false),
+                textColumn("ltrim", false),
+                textColumn("rtrim", false),
+                textColumn("md5", false),
+                textColumn("coalesce", false),
+                new ExpectedColumn("greatest", "Integer", false, "greatest", "int4"),
+                new ExpectedColumn("least", "Integer", false, "least", "int4"),
+                textColumn("nullif", true),
+                new ExpectedColumn("extract", "BigDecimal", false, "extract", "numeric"),
+                new ExpectedColumn("currentDate", "LocalDate", false, "current_date", "date"),
+                new ExpectedColumn("rowNumber", "Long", false, "row_number", "int8"),
+                booleanColumn("exists", false)
+            )
+        );
+
+        results.put(
+            "ListNamedDerived",
+            List.of(textColumn("lower", false), booleanColumn("exists", false))
         );
 
         results.put(

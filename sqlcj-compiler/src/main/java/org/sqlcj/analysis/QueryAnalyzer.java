@@ -51,10 +51,15 @@ public final class QueryAnalyzer {
         Only SELECT, INSERT, UPDATE, and DELETE statements are supported.""";
 
     /**
-     * The rejection of a catalogue function projection without a result alias,
-     * which names one result component as an aggregate's does. Both the rejected
-     * item and the example are the call as the query writes it, so the named fix
-     * is the query's own call followed by an alias the user writes.
+     * The rejection of a projected item that names one result component with an
+     * alias and writes none: an {@code unnest}, a JSON path that reads
+     * {@code text}, a literal, a boolean expression, and every other expression
+     * this analysis types from its own parts. A catalogue call reports it where
+     * another result column of the same projection already takes the name
+     * PostgreSQL gives its column, as an aggregate reports its own there. Both
+     * the rejected item and the example are the item as the query writes it, so
+     * the named fix is the query's own item followed by an alias the user
+     * writes.
      */
     static final String FUNCTION_ALIAS_REJECTION = """
         %s requires a result alias, such as %s AS <alias>.""";

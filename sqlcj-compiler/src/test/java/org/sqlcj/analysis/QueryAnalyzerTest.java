@@ -4744,36 +4744,188 @@ class QueryAnalyzerTest {
     }
 
     /**
-     * A typed catalogue call requires a result alias wherever an aggregate's is
-     * required, because it names one result component, and is rejected without
-     * one naming the call as the query writes it. The type is resolved first, so
-     * a call the catalogue types no result of says why rather than that it is
-     * unnamed.
+     * A catalogue call written without an alias needs none, because it names
+     * its own result column after the name PostgreSQL 16 gives it, and keeps
+     * the type and the nullability its aliased form has.
+     *
+     * <p>The name is the one PostgreSQL stores the called function under, which
+     * a plain and a window call alike take their own function's name from, and
+     * which {@code trim} spells {@code btrim} written as {@code trim(x)} and
+     * with {@code BOTH}, {@code ltrim} with {@code LEADING}, and {@code rtrim}
+     * with {@code TRAILING}. A call the grammar writes as a node of its own is
+     * named after the function it is: {@code coalesce}, {@code greatest},
+     * {@code least}, {@code nullif}, {@code current_date}, and {@code extract}.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "SELECT now()|now|TIMESTAMP_WITH_TIME_ZONE|false",
+            "SELECT NOW()|now|TIMESTAMP_WITH_TIME_ZONE|false",
+            "SELECT lower(label) FROM events|lower|TEXT|false",
+            "SELECT LOWER(note) FROM events|lower|TEXT|true",
+            "SELECT row_number() OVER (ORDER BY id) FROM events|row_number|BIGINT|false",
+            "SELECT lag(score) OVER (ORDER BY id) FROM events|lag|SMALLINT|true",
+            "SELECT md5(label) FROM events|md5|TEXT|false",
+            "SELECT nullif(label, 'x') FROM events|nullif|TEXT|true",
+            "SELECT current_date|current_date|DATE|false",
+            "SELECT CURRENT_DATE|current_date|DATE|false",
+            "SELECT extract(YEAR FROM at_day) FROM events|extract|DECIMAL|true",
+            "SELECT trim(label) FROM events|btrim|TEXT|false",
+            "SELECT trim(BOTH ' ' FROM label) FROM events|btrim|TEXT|false",
+            "SELECT trim(LEADING ' ' FROM label) FROM events|ltrim|TEXT|false",
+            "SELECT trim(TRAILING ' ' FROM label) FROM events|rtrim|TEXT|false",
+            "SELECT coalesce(note, label) FROM events|coalesce|TEXT|false",
+            "SELECT greatest(score, visits) FROM events|greatest|INTEGER|false",
+            "SELECT least(note, label) FROM events|least|TEXT|false"
+        }
+    )
+    void shouldNameAnUnaliasedCatalogueCallAfterTheNamePostgresGivesIt(
+        String sql,
+        String name,
+        ColumnType type,
+        boolean nullable
+    ) {
+        assertEquals(
+            List.of(new QueryColumn(name, type, nullable)),
+            catalogueColumns(sql)
+        );
+    }
+
+    /**
+     * A call this catalogue types no result of stays a computed projection
+     * whether or not the query writes an alias on it, because the type is
+     * resolved before the item is named at all, so it says why rather than
+     * naming a column it has no type for.
      */
     @Test
-    void shouldRequireAResultAliasForATypedCatalogueCall() {
-        assertEquals(
-            "now() requires a result alias, such as now() AS <alias>.",
-            catalogueRejection("SELECT now()")
-        );
-
-        assertEquals(
-            "lower(label) requires a result alias, such as lower(label) AS <alias>.",
-            catalogueRejection("SELECT lower(label) FROM events")
-        );
-
-        assertEquals(
-            "row_number() OVER (ORDER BY id) requires a result alias,"
-                + " such as row_number() OVER (ORDER BY id) AS <alias>.",
-            catalogueRejection("SELECT row_number() OVER (ORDER BY id) FROM events")
-        );
-
+    void shouldKeepTheComputedProjectionRejectionForAnUnaliasedUntypedCall() {
         assertEquals(
             "Cannot infer the type of lower(visits) in SELECT;"
                 + " state it with a cast and an alias,"
                 + " such as lower(visits)::<type> AS <alias>",
-            catalogueRejection("SELECT lower(visits) FROM events"),
-            "the type is checked before the alias"
+            catalogueRejection("SELECT lower(visits) FROM events")
+        );
+    }
+
+    /**
+     * The name PostgreSQL gives an unaliased catalogue call is the name it
+     * stores for the column, so every position that reads the projection reads
+     * it under that name: a derived source exposes it as a column of its own
+     * and expands it through a wildcard as a delimited identifier, a
+     * {@code WITH} body exposes it to the query that reads the name, and the
+     * leftmost branch of a set operation names the paired column.
+     */
+    @Test
+    void shouldExposeAnUnaliasedCatalogueCallUnderItsStoredName() {
+        String derived = "SELECT s.btrim FROM (SELECT trim(label) FROM events) s";
+
+        assertEquals(
+            List.of(new QueryColumn("btrim", ColumnType.TEXT, false)),
+            catalogueColumns(derived)
+        );
+
+        assertEquals(derived, catalogueModel(derived).executableSql());
+
+        QueryModel expanded = catalogueModel(
+            "SELECT * FROM (SELECT trim(label) FROM events) s"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("btrim", ColumnType.TEXT, false)),
+            expanded.columns()
+        );
+
+        assertTrue(
+            expanded.executableSql().contains("SELECT \"s\".\"btrim\""),
+            expanded.executableSql()
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("lower", ColumnType.TEXT, false)),
+            catalogueColumns(
+                "WITH recent AS (SELECT lower(label) FROM events) SELECT lower FROM recent"
+            )
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("md5", ColumnType.TEXT, false)),
+            catalogueColumns(
+                "SELECT md5(label) FROM events UNION ALL SELECT md5(label) FROM events"
+            )
+        );
+    }
+
+    /**
+     * An unaliased catalogue call takes the name PostgreSQL gives its column,
+     * so a projection another of whose result columns already takes that name,
+     * compared ignoring case and through the columns a wildcard expands, is
+     * rejected naming the first such call it writes, which an alias fixes.
+     */
+    @Test
+    void shouldRejectAnUnaliasedCatalogueCallWhoseNameAnotherColumnTakes() {
+        assertEquals(
+            "lower(label) requires a result alias, such as lower(label) AS <alias>.",
+            catalogueRejection("SELECT lower(label), lower(note) FROM events")
+        );
+
+        assertEquals(
+            "lower(label) requires a result alias, such as lower(label) AS <alias>.",
+            catalogueRejection("SELECT id AS lower, lower(label) FROM events")
+        );
+
+        assertEquals(
+            "lower(label) requires a result alias, such as lower(label) AS <alias>.",
+            catalogueRejection("SELECT lower(label), id AS lower FROM events")
+        );
+
+        assertEquals(
+            "lower(label) requires a result alias, such as lower(label) AS <alias>.",
+            catalogueRejection("SELECT id AS \"Lower\", lower(label) FROM events")
+        );
+
+        assertEquals(
+            "lower(s.label) requires a result alias, such as lower(s.label) AS <alias>.",
+            catalogueRejection(
+                "SELECT s.lower, lower(s.label) FROM (SELECT lower(label), label FROM events) s"
+            )
+        );
+
+        assertEquals(
+            "lower(s.label) requires a result alias, such as lower(s.label) AS <alias>.",
+            catalogueRejection(
+                "SELECT s.*, lower(s.label) FROM (SELECT lower(label), label FROM events) s"
+            )
+        );
+
+        assertEquals(
+            "lower(s.label) requires a result alias, such as lower(s.label) AS <alias>.",
+            catalogueRejection(
+                "SELECT lower(s.label), s.* FROM (SELECT lower(label), label FROM events) s"
+            )
+        );
+    }
+
+    /**
+     * Every item that took the name PostgreSQL gives its column is checked once
+     * the whole projection has resolved, so where an aggregate's name is taken
+     * beside a catalogue call's, the first such item in projection order is the
+     * one rejected, with its own diagnostic.
+     */
+    @Test
+    void shouldRejectTheFirstItemInProjectionOrderWhoseNameIsTaken() {
+        assertEquals(
+            "lower(label) requires a result alias, such as lower(label) AS <alias>.",
+            catalogueRejection(
+                "SELECT lower(label), lower(note), count(*), count(id) FROM events"
+            )
+        );
+
+        assertEquals(
+            "count(*) requires a result alias, such as count(*) AS total.",
+            catalogueRejection(
+                "SELECT count(*), count(id), lower(label), lower(note) FROM events"
+            )
         );
     }
 
@@ -5329,36 +5481,14 @@ class QueryAnalyzerTest {
     }
 
     /**
-     * An added catalogue function requires a result alias exactly where every
-     * other catalogue call does, because PostgreSQL names its column after the
-     * function rather than after anything the item writes, and a projection that
-     * names no result column — a branch of a set operation other than the
-     * leftmost and a position a column list renames — needs none.
+     * A projection that names no result column keeps the call as the query
+     * writes it as the column's own name, as it does an aggregate, so a branch
+     * of a set operation other than the leftmost and a position a column list
+     * renames each take the name their own position states instead of the one
+     * PostgreSQL gives the call.
      */
     @Test
-    void shouldRequireAResultAliasForAnAddedCatalogueCall() {
-        assertEquals(
-            "md5(label) requires a result alias, such as md5(label) AS <alias>.",
-            catalogueRejection("SELECT md5(label) FROM events")
-        );
-
-        assertEquals(
-            "nullif(label, 'x') requires a result alias,"
-                + " such as nullif(label, 'x') AS <alias>.",
-            catalogueRejection("SELECT nullif(label, 'x') FROM events")
-        );
-
-        assertEquals(
-            "current_date requires a result alias, such as current_date AS <alias>.",
-            catalogueRejection("SELECT current_date")
-        );
-
-        assertEquals(
-            "extract(YEAR FROM at_day) requires a result alias,"
-                + " such as extract(YEAR FROM at_day) AS <alias>.",
-            catalogueRejection("SELECT extract(YEAR FROM at_day) FROM events")
-        );
-
+    void shouldKeepTheWrittenCallWhereAProjectionNamesNoResultColumn() {
         assertEquals(
             List.of(new QueryColumn("n", ColumnType.TEXT, false)),
             catalogueColumns(
@@ -7361,27 +7491,152 @@ class QueryAnalyzerTest {
     }
 
     /**
-     * An {@code EXISTS} projection names no column of its own, so a missing
-     * alias is rejected wherever the projection names the result columns,
-     * naming the alias the item needs rather than the cast the
-     * computed-projection rejection names.
+     * An {@code EXISTS} projection written without an alias needs none,
+     * because it names its own result column {@code exists}, the name
+     * PostgreSQL 16 gives the predicate's column, and stays the non-null
+     * {@code BOOLEAN} its aliased form is.
      */
     @Test
-    void shouldRejectAnExistsProjectionWithoutAnAlias() {
-        String sql = "SELECT EXISTS (SELECT 1 FROM users) FROM users";
+    void shouldNameAnUnaliasedExistsProjectionExists() {
+        assertEquals(
+            List.of(new QueryColumn("exists", ColumnType.BOOLEAN, false)),
+            existsColumns("SELECT EXISTS (SELECT 1 FROM users) FROM users")
+        );
+    }
 
-        Query query = new Query("UserExists", QueryType.ONE, sql);
-        ParsedSql parsedSql = PARSER.parse(sql);
+    /**
+     * The name PostgreSQL gives an unaliased {@code EXISTS} projection is the
+     * name it stores for the column, so every position that reads the
+     * projection reads it under that name: a derived source exposes it as a
+     * column of its own and expands it through a wildcard as a delimited
+     * identifier, a {@code WITH} body exposes it to the query that reads it,
+     * and the leftmost branch of a set operation names the paired column.
+     */
+    @Test
+    void shouldExposeAnUnaliasedExistsProjectionUnderItsStoredName() {
+        assertEquals(
+            List.of(new QueryColumn("exists", ColumnType.BOOLEAN, false)),
+            existsColumns(
+                "SELECT s.\"exists\" FROM (SELECT EXISTS (SELECT 1 FROM orders) FROM users) s"
+            )
+        );
 
-        UnsupportedOperationException exception = assertThrows(
-            UnsupportedOperationException.class,
-            () -> analyzer.analyze(query, parsedSql, joinSchema)
+        QueryModel expanded = existsModel(
+            "SELECT * FROM (SELECT EXISTS (SELECT 1 FROM orders) FROM users) s"
         );
 
         assertEquals(
-            "An EXISTS projection requires a result alias,"
-                + " such as EXISTS (SELECT 1 FROM ...) AS present.",
-            exception.getMessage()
+            List.of(new QueryColumn("exists", ColumnType.BOOLEAN, false)),
+            expanded.columns()
+        );
+
+        assertTrue(
+            expanded.executableSql().contains("SELECT \"s\".\"exists\""),
+            expanded.executableSql()
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("exists", ColumnType.BOOLEAN, false)),
+            existsColumns(
+                "WITH flags AS (SELECT EXISTS (SELECT 1 FROM orders) FROM users)"
+                    + " SELECT \"exists\" FROM flags"
+            )
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("exists", ColumnType.BOOLEAN, false)),
+            existsColumns(
+                "SELECT EXISTS (SELECT 1 FROM orders) FROM users"
+                    + " UNION ALL SELECT EXISTS (SELECT 1 FROM profiles) FROM users"
+            )
+        );
+    }
+
+    /**
+     * An unaliased {@code EXISTS} projection takes the name PostgreSQL gives
+     * its column, so a projection another of whose result columns already takes
+     * that name, compared ignoring case and through the columns a wildcard
+     * expands, is rejected naming the alias the item needs rather than the cast
+     * the computed-projection rejection names.
+     */
+    @Test
+    void shouldRejectAnUnaliasedExistsProjectionWhoseNameAnotherColumnTakes() {
+        String rejection = "An EXISTS projection requires a result alias,"
+            + " such as EXISTS (SELECT 1 FROM ...) AS present.";
+
+        assertEquals(
+            rejection,
+            existsRejection(
+                "SELECT EXISTS (SELECT 1 FROM orders), EXISTS (SELECT 1 FROM profiles) FROM users"
+            )
+        );
+
+        assertEquals(
+            rejection,
+            existsRejection(
+                "SELECT id AS \"exists\", EXISTS (SELECT 1 FROM orders) FROM users"
+            )
+        );
+
+        assertEquals(
+            rejection,
+            existsRejection(
+                "SELECT EXISTS (SELECT 1 FROM orders), id AS \"exists\" FROM users"
+            )
+        );
+
+        assertEquals(
+            rejection,
+            existsRejection(
+                "SELECT id AS \"Exists\", EXISTS (SELECT 1 FROM orders) FROM users"
+            )
+        );
+
+        assertEquals(
+            rejection,
+            existsRejection(
+                "SELECT s.\"exists\", EXISTS (SELECT 1 FROM orders) FROM"
+                    + " (SELECT EXISTS (SELECT 1 FROM orders) FROM users) s"
+            )
+        );
+
+        assertEquals(
+            rejection,
+            existsRejection(
+                "SELECT s.*, EXISTS (SELECT 1 FROM orders) FROM"
+                    + " (SELECT EXISTS (SELECT 1 FROM orders) FROM users) s"
+            )
+        );
+
+        assertEquals(
+            rejection,
+            existsRejection(
+                "SELECT EXISTS (SELECT 1 FROM orders), s.* FROM"
+                    + " (SELECT EXISTS (SELECT 1 FROM orders) FROM users) s"
+            )
+        );
+    }
+
+    /** The columns one read of the join schema selects, in projection order. */
+    private List<QueryColumn> existsColumns(String sql) {
+        return existsModel(sql).columns();
+    }
+
+    /** The rejection one read of the join schema reports. */
+    private String existsRejection(String sql) {
+        return assertThrows(
+            UnsupportedOperationException.class,
+            () -> existsModel(sql)
+        )
+            .getMessage();
+    }
+
+    /** One analyzed read of the join schema, whose rows an EXISTS flags. */
+    private QueryModel existsModel(String sql) {
+        return analyzer.analyze(
+            new Query("ListUserFlags", QueryType.MANY, sql),
+            PARSER.parse(sql),
+            joinSchema
         );
     }
 

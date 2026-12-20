@@ -81,13 +81,22 @@ final class ProjectionResolver {
         %s requires a result alias, such as %s AS total.""";
 
     /**
-     * The rejection of an {@code EXISTS} projection without a result alias,
-     * which names one result component. The item itself names no column, and
-     * the computed-projection rejection would name a cast instead of the alias
-     * this item needs, so the named fix is an {@code EXISTS} followed by one.
+     * The rejection of an {@code EXISTS} projection whose own column name,
+     * which is the name PostgreSQL gives it, another result column of the same
+     * projection already takes, because such a name names no component of its
+     * own. The item itself writes no name, and the computed-projection
+     * rejection would name a cast instead of the alias this item needs, so the
+     * named fix is an {@code EXISTS} followed by one.
      */
     private static final String EXISTS_ALIAS_REJECTION = """
         An EXISTS projection requires a result alias, such as EXISTS (SELECT 1 FROM ...) AS present.""";
+
+    /**
+     * The name PostgreSQL 16 gives the column of an {@code EXISTS} projection,
+     * which the item itself writes nowhere, so a projection that names its
+     * result columns takes it from the predicate PostgreSQL stores.
+     */
+    private static final String EXISTS_COLUMN_NAME = "exists";
 
     /**
      * The rejection of a bare {@code *} that lists a merged column of a
@@ -277,19 +286,19 @@ final class ProjectionResolver {
      * columns flat instead, as PostgreSQL lists them, so a merged column
      * stands once and in its own position in both.
      *
-     * <p>A cast and an {@code EXISTS} of a subquery name their column with an
-     * alias, which is required only of a projection that names the result
-     * columns, so a branch of a set operation other than the leftmost may
-     * write either of them without one. A column list on the derived source
-     * this projection is the body of names its own {@code listedColumns}
-     * leading columns, so neither needs an alias in one of those positions
-     * either.
+     * <p>A cast names its column with an alias, which is required only of a
+     * projection that names the result columns, so a branch of a set operation
+     * other than the leftmost may write one without it. A column list on the
+     * derived source this projection is the body of names its own
+     * {@code listedColumns} leading columns, so it needs no alias in one of
+     * those positions either.
      *
-     * <p>An aggregate needs no alias at all, because it takes the name
-     * PostgreSQL gives its column. That name is checked once every item has
-     * resolved, so an aggregate whose name another column of this projection
-     * takes, a column a wildcard expanded included, is rejected naming the
-     * first such aggregate the projection writes.
+     * <p>An aggregate, a catalogue call, and an {@code EXISTS} of a subquery
+     * need no alias at all, because each takes the name PostgreSQL gives its
+     * column. That name is checked once every item has resolved, so an item
+     * whose name another column of this projection takes, a column a wildcard
+     * expanded included, is rejected naming the first such item the projection
+     * writes.
      */
     ResolvedProjection resolveProjection(
         SelectStmt plainSelect,
@@ -302,7 +311,7 @@ final class ProjectionResolver {
 
         List<org.sqlcj.schema.Column> columns = new ArrayList<>();
         List<QueryColumn> resultColumns = new ArrayList<>();
-        List<ImplicitAggregate> implicitAggregates = new ArrayList<>();
+        List<ImplicitName> implicitNames = new ArrayList<>();
 
         for (Node item : plainSelect.targetList()) {
             ResTarget selectItem = (ResTarget) item;
@@ -352,44 +361,39 @@ final class ProjectionResolver {
                 analysis,
                 scope,
                 namesResultColumns && columns.size() >= listedColumns,
-                implicitAggregates
+                implicitNames
             );
 
             columns.add(column);
             resultColumns.add(toQueryColumn(column));
         }
 
-        requireDistinctAggregateNames(columns, implicitAggregates);
+        requireDistinctImplicitNames(columns, implicitNames);
 
         return new ResolvedProjection(columns, resultColumns);
     }
 
     /**
-     * Requires every aggregate that took the name PostgreSQL gives its column
-     * to be the only result column of this projection under that name,
-     * compared ignoring case as a derived source's column names are, because a
-     * name another column already takes names no component of its own. Every
-     * column the projection resolved is compared, a column a wildcard expanded
-     * included, and the aggregates are checked in the order the projection
-     * writes them, so the first one whose name is taken is the one an alias is
-     * asked for.
+     * Requires every item that took the name PostgreSQL gives its column — a
+     * typed aggregate, a catalogue call, and an {@code EXISTS} — to be the only
+     * result column of this projection under that name, compared ignoring case
+     * as a derived source's column names are, because a name another column
+     * already takes names no component of its own. Every column the projection
+     * resolved is compared, a column a wildcard expanded included, and the items
+     * are checked in the order the projection writes them, so the first one
+     * whose name is taken is the one its own rejection asks an alias for.
      */
-    private void requireDistinctAggregateNames(
+    private void requireDistinctImplicitNames(
         List<org.sqlcj.schema.Column> columns,
-        List<ImplicitAggregate> implicitAggregates
+        List<ImplicitName> implicitNames
     ) {
-        for (ImplicitAggregate aggregate : implicitAggregates) {
+        for (ImplicitName implicitName : implicitNames) {
             long named = columns.stream()
-                .filter(column -> column.name().equalsIgnoreCase(aggregate.name()))
+                .filter(column -> column.name().equalsIgnoreCase(implicitName.name()))
                 .count();
 
             if (named > 1) {
-                throw new UnsupportedOperationException(
-                    AGGREGATE_ALIAS_REJECTION.formatted(
-                        aggregate.written(),
-                        aggregate.written()
-                    )
-                );
+                throw new UnsupportedOperationException(implicitName.rejection());
             }
         }
     }
@@ -612,13 +616,13 @@ final class ProjectionResolver {
 
     /**
      * Resolves one projection item that is not a wildcard into its single
-     * column: a direct column, an aggregate this subset types, an aliased call
-     * the function catalogue types, an aliased cast, an aliased
-     * {@code EXISTS} of a subquery, an aliased JSON path that reads
-     * {@code text}, an aliased {@code unnest} of an array column, an aliased
-     * literal or boolean expression, or an aliased {@code ||} of text,
-     * {@code jsonb} element access, {@code CASE}, or scalar subquery. Every
-     * other item is a computed projection, which a cast states the type of.
+     * column: a direct column, an aggregate this subset types, a call the
+     * function catalogue types, an {@code EXISTS} of a subquery, an aliased
+     * cast, an aliased JSON path that reads {@code text}, an aliased
+     * {@code unnest} of an array column, an aliased literal or boolean
+     * expression, or an aliased {@code ||} of text, {@code jsonb} element
+     * access, {@code CASE}, or scalar subquery. Every other item is a computed
+     * projection, which a cast states the type of.
      *
      * <p>A {@code COUNT} written with {@code FILTER (WHERE ...)}, which the
      * parser reports as a filtered analytic expression rather than a function
@@ -629,26 +633,25 @@ final class ProjectionResolver {
      *
      * <p>A JSON path whose last step reads {@code text} is a nullable
      * {@code TEXT} column, because both text operators always return
-     * {@code text}, and requires its alias exactly where a catalogue call
-     * does, because PostgreSQL names such a column {@code ?column?}.
+     * {@code text}, and requires its alias exactly where a cast does, because
+     * PostgreSQL names such a column {@code ?column?}.
      *
      * <p>A literal and a boolean expression are typed as PostgreSQL 16 types
      * them, so neither needs a cast, and each requires its alias exactly where
-     * a catalogue call does, because PostgreSQL names such a column
-     * {@code ?column?} as well.
+     * a cast does, because PostgreSQL names such a column {@code ?column?} as
+     * well.
      *
      * <p>A {@code ||} of two operands of PostgreSQL's text category, a
      * {@code ->} or {@code #>} on a {@code jsonb} value, a {@code CASE} whose
      * results state one type, and a scalar subquery of one column are typed
      * from what the expressions inside them state, which is tried after every
      * other rule has left the item untyped, so a cast keeps its own type and
-     * nullness over any of them. Each requires its alias exactly where a
-     * catalogue call does, and one whose own parts state no type stays a
-     * computed projection.
+     * nullness over any of them. Each requires its alias exactly where a cast
+     * does, and one whose own parts state no type stays a computed projection.
      *
      * <p>An {@code unnest} of an array column is that column's element type and
      * always nullable, because an element may be {@code NULL}, and requires its
-     * alias exactly where a catalogue call does, because PostgreSQL names such a
+     * alias exactly where a cast does, even though PostgreSQL names such a
      * column {@code unnest}.
      *
      * <p>A call of the function catalogue is typed by the catalogue from the
@@ -674,20 +677,20 @@ final class ProjectionResolver {
      * where a name was written, which is an alias written without {@code AS}
      * after it, so it is rejected naming that word rather than a cast.
      *
-     * <p>A catalogue call, a cast, and an {@code EXISTS} require their alias
-     * only where {@code namesResultColumns} states that this item names its own
-     * column, which a projection that names no result column and a position a
-     * column list renames both state it does not. An aggregate takes the name
-     * PostgreSQL gives its column there instead, and is recorded in
-     * {@code implicitAggregates} for the projection to check that name once
-     * every item of it has resolved.
+     * <p>A cast requires its alias only where {@code namesResultColumns} states
+     * that this item names its own column, which a projection that names no
+     * result column and a position a column list renames both state it does
+     * not. An aggregate, a catalogue call, and an {@code EXISTS} take the name
+     * PostgreSQL gives their column there instead, and each is recorded in
+     * {@code implicitNames} for the projection to check that name once every
+     * item of it has resolved.
      */
     private org.sqlcj.schema.Column resolveColumnItem(
         ResTarget selectItem,
         Analysis analysis,
         Scope scope,
         boolean namesResultColumns,
-        List<ImplicitAggregate> implicitAggregates
+        List<ImplicitName> implicitNames
     ) {
         Node expression = selectItem.val();
         ScannedQuery scanned = scope.scanned();
@@ -730,7 +733,7 @@ final class ProjectionResolver {
 
             if (aggregate != null) {
                 recordImplicitAggregate(
-                    implicitAggregates,
+                    implicitNames,
                     selectItem,
                     aggregate,
                     alias,
@@ -752,7 +755,7 @@ final class ProjectionResolver {
 
             if (filtered != null) {
                 recordImplicitAggregate(
-                    implicitAggregates,
+                    implicitNames,
                     selectItem,
                     filtered,
                     alias,
@@ -769,7 +772,8 @@ final class ProjectionResolver {
             alias,
             analysis,
             scope,
-            namesResultColumns
+            namesResultColumns,
+            implicitNames
         );
 
         if (catalogued != null) {
@@ -803,21 +807,23 @@ final class ProjectionResolver {
             expression instanceof SubLink exists
                 && exists.subLinkType() == SubLinkType.EXISTS_SUBLINK
         ) {
-            if (alias == null && namesResultColumns) {
-                throw new UnsupportedOperationException(EXISTS_ALIAS_REJECTION);
-            }
-
             analyzer.analyzePredicateSubquery(
                 (SelectStmt) exists.subselect(),
                 scope,
                 analysis
             );
 
-            String written = scanned.writtenGroup(exists);
+            String implicitName = namesResultColumns
+                ? EXISTS_COLUMN_NAME
+                : scanned.writtenGroup(exists);
+
+            if (alias == null && namesResultColumns) {
+                implicitNames.add(new ImplicitName(implicitName, EXISTS_ALIAS_REJECTION));
+            }
 
             return new org.sqlcj.schema.Column(
                 alias == null
-                    ? written
+                    ? implicitName
                     : alias.written(),
                 ColumnType.BOOLEAN,
                 false,
@@ -825,7 +831,7 @@ final class ProjectionResolver {
                 null,
                 false,
                 false,
-                aliasSqlName(alias, written)
+                aliasSqlName(alias, implicitName)
             );
         }
 
@@ -899,7 +905,7 @@ final class ProjectionResolver {
      * name against its other result columns.
      */
     private void recordImplicitAggregate(
-        List<ImplicitAggregate> implicitAggregates,
+        List<ImplicitName> implicitNames,
         ResTarget selectItem,
         org.sqlcj.schema.Column aggregate,
         ItemAlias alias,
@@ -907,10 +913,12 @@ final class ProjectionResolver {
         ScannedQuery scanned
     ) {
         if (alias == null && namesResultColumns) {
-            implicitAggregates.add(
-                new ImplicitAggregate(
+            String written = scanned.writtenGroup(selectItem.val());
+
+            implicitNames.add(
+                new ImplicitName(
                     aggregate.name(),
-                    scanned.writtenGroup(selectItem.val())
+                    AGGREGATE_ALIAS_REJECTION.formatted(written, written)
                 )
             );
         }
@@ -1424,16 +1432,21 @@ final class ProjectionResolver {
      * parser reports and for a window call are the read value, the offset, and
      * the default value.
      *
-     * <p>The type is resolved before the alias is required, so a call this
-     * catalogue types no result of says why rather than that it is unnamed, and
-     * the alias itself is required exactly where an aggregate's is.
+     * <p>A call needs no alias at all, because it takes the name PostgreSQL
+     * gives its column, which {@link #catalogueColumnName} reads from the node
+     * the catalogue typed. That name is checked once every item has resolved, so
+     * a call whose name another column of this projection takes is recorded in
+     * {@code implicitNames} rather than named here. A projection that names no
+     * result column keeps the call as the query writes it as a name of its own,
+     * as an aggregate does.
      */
     private org.sqlcj.schema.Column catalogueColumn(
         Node expression,
         ItemAlias alias,
         Analysis analysis,
         Scope scope,
-        boolean namesResultColumns
+        boolean namesResultColumns,
+        List<ImplicitName> implicitNames
     ) {
         FunctionCatalogue.Result result = catalogueResult(expression, analysis, scope);
 
@@ -1443,9 +1456,16 @@ final class ProjectionResolver {
 
         String written = scope.scanned().writtenGroup(expression);
 
+        String implicitName = namesResultColumns
+            ? catalogueColumnName(expression)
+            : written;
+
         if (alias == null && namesResultColumns) {
-            throw new UnsupportedOperationException(
-                QueryAnalyzer.FUNCTION_ALIAS_REJECTION.formatted(written, written)
+            implicitNames.add(
+                new ImplicitName(
+                    implicitName,
+                    QueryAnalyzer.FUNCTION_ALIAS_REJECTION.formatted(written, written)
+                )
             );
         }
 
@@ -1453,7 +1473,7 @@ final class ProjectionResolver {
 
         return new org.sqlcj.schema.Column(
             alias == null
-                ? written
+                ? implicitName
                 : alias.written(),
             type.type(),
             !result.nonNull(),
@@ -1461,8 +1481,51 @@ final class ProjectionResolver {
             type.enumType(),
             type.array(),
             type.blankPadded(),
-            aliasSqlName(alias, written)
+            aliasSqlName(alias, implicitName)
         );
+    }
+
+    /**
+     * The name PostgreSQL 16 gives the column of one catalogue call, read from
+     * the node the catalogue typed rather than from the query's own tokens,
+     * because a call the grammar spells with its own keywords never writes that
+     * name: {@code trim(x)} and {@code trim(BOTH ...)} are {@code btrim},
+     * {@code trim(LEADING ...)} is {@code ltrim}, and
+     * {@code trim(TRAILING ...)} is {@code rtrim}.
+     *
+     * <p>A {@code FuncCall} is named by the last part of the name PostgreSQL
+     * stores it under, exactly as it is stored, which is the function's own name
+     * for a plain and for a window call alike. {@code coalesce},
+     * {@code greatest}, {@code least}, {@code nullif}, and
+     * {@code CURRENT_DATE}, which the parser reports as nodes of their own,
+     * are named by the function each of them is.
+     *
+     * <p>Only an expression {@link #catalogueCall} reads is named here, so the
+     * one {@code A_Expr} this reaches is a {@code nullif} and the one
+     * {@code SQLValueFunction} is a {@code CURRENT_DATE}.
+     */
+    private String catalogueColumnName(Node expression) {
+        if (expression instanceof CoalesceExpr) {
+            return "coalesce";
+        }
+
+        if (expression instanceof MinMaxExpr choice) {
+            return choice.op() == MinMaxOp.IS_GREATEST
+                ? "greatest"
+                : "least";
+        }
+
+        if (expression instanceof A_Expr) {
+            return "nullif";
+        }
+
+        if (expression instanceof SQLValueFunction) {
+            return "current_date";
+        }
+
+        List<Node> name = ((FuncCall) expression).funcname();
+
+        return ((StringValue) name.get(name.size() - 1)).sval();
     }
 
     /**
