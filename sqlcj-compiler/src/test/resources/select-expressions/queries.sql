@@ -1,8 +1,9 @@
--- One query per group of select-list literals and boolean expressions typed
--- without a cast, so PostgreSQL 16 states the type and the nullness sqlcj
--- analyzed, with the forms whose nullness depends on their operands written
--- once over NOT NULL operands and once over nullable ones, and the positions
--- that name no result column written without an alias.
+-- One query per group of select-list literals, boolean expressions,
+-- concatenations, CASE expressions, and scalar subqueries typed without a cast,
+-- so PostgreSQL 16 states the type and the nullness sqlcj analyzed, with the
+-- forms whose nullness depends on their operands written once over NOT NULL
+-- operands and once over nullable ones, and the positions that name no result
+-- column written without an alias.
 
 -- name: SelectLiterals :one
 SELECT 1                     AS small,
@@ -93,3 +94,42 @@ FROM scored;
 SELECT d.rated
 FROM (SELECT id, rating > 0 AS rated FROM items) d
 ORDER BY d.id;
+
+-- name: ConcatenateItems :many
+SELECT label || name           AS labelled,
+       pad || handle           AS padded,
+       label || 'x'            AS suffixed,
+       label || name || handle AS joined,
+       score::text || label    AS scored,
+       lower(label) || 'x'     AS cased,
+       label || note           AS noted,
+       name || code            AS coded,
+       handle || nickname      AS nicknamed,
+       label || NULL           AS nulled
+FROM items
+ORDER BY id;
+
+-- name: ClassifyItems :many
+SELECT CASE WHEN active THEN 'yes' ELSE 'no' END     AS verdict,
+       CASE WHEN active THEN label ELSE name END     AS named,
+       CASE WHEN active THEN name ELSE label END     AS texted,
+       CASE WHEN active THEN pad ELSE name END       AS padded,
+       CASE WHEN active THEN name ELSE pad END       AS blanked,
+       CASE WHEN active THEN handle ELSE 'other' END AS handled,
+       CASE WHEN active THEN score ELSE 2.5 END      AS weighted,
+       CASE score WHEN 1 THEN 'one' ELSE 'other' END AS counted,
+       CASE WHEN active THEN label END               AS matched,
+       CASE WHEN score = $1 THEN label ELSE note END AS compared
+FROM items
+ORDER BY id;
+
+-- name: SummariseItems :many
+SELECT (SELECT count(*) FROM items i)                                     AS total,
+       (SELECT max(i.score) FROM items i)                                 AS highest,
+       (SELECT i.label FROM items i WHERE i.id = items.id)                AS own_label,
+       (SELECT i.note FROM items i WHERE i.id = items.id)                 AS own_note,
+       (SELECT i.pad FROM items i ORDER BY i.id LIMIT 1)                  AS first_pad,
+       (SELECT min(i.label) FROM items i UNION SELECT min(j.label) FROM items j) AS any_label,
+       (SELECT i.note FROM items i WHERE i.id = $1)                       AS picked_note
+FROM items
+ORDER BY id;

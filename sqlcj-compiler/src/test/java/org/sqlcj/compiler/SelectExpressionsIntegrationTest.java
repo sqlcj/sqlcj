@@ -52,8 +52,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * Proves that every select-list literal and boolean expression this subset
- * types compiles without a cast and carries the type and the nullness
+ * Proves that every select-list literal, boolean expression, concatenation,
+ * {@code CASE}, and scalar subquery this subset types compiles without a cast
+ * and carries the type and the nullness
  * PostgreSQL 16 returns: the fixture's queries generate a repository that
  * compiles, each result's Java type and nullness is asserted, the driver reports
  * for each result column the type sqlcj analyzed, every query runs against a
@@ -158,15 +159,19 @@ class SelectExpressionsIntegrationTest {
             PreparedStatement insert = connection.prepareStatement(
                 """
                     INSERT INTO items
-                        (id, label, note, score, rating, active, flagged, document, extra,
+                        (id, label, note, name, code, pad, handle, nickname,
+                         score, rating, active, flagged, document, extra,
                          tags, topics, labels)
-                    VALUES (1, 'Alpha', 'Alpha note', 1, 1, true, true,
+                    VALUES (1, 'Alpha', 'Alpha note', 'Ann', 'AN', 'abcd', 'ann', 'annie',
+                            1, 1, true, true,
                             '{"kind": "a"}', '{"kind": "a"}',
                             ARRAY['kind'], ARRAY['kind', 'other'], ARRAY['kind']),
-                           (2, 'Beta', NULL, 2, NULL, false, NULL,
+                           (2, 'Beta', NULL, 'Bob', NULL, 'efgh', 'bob', NULL,
+                            2, NULL, false, NULL,
                             '{"kind": "a"}', NULL,
                             ARRAY['kind'], ARRAY['kind'], NULL),
-                           (3, 'Gamma', 'Gamma note', 3, 3, true, false,
+                           (3, 'Gamma', 'Gamma note', 'Cat', 'CT', 'ijkl', 'cat', 'kitty',
+                            3, 3, true, false,
                             '{"kind": "a"}', '{"other": "b"}',
                             ARRAY['kind'], ARRAY['kind'], ARRAY['other'])"""
             )
@@ -408,6 +413,76 @@ class SelectExpressionsIntegrationTest {
                 rows(repository, "listDerived", "rated"),
                 "a derived source exposes the column its own item named"
             );
+
+            assertEquals(
+                List.of(
+                    "AlphaAnn abcdann Alphax AlphaAnnann 1Alpha alphax"
+                        + " AlphaAlpha note AnnAN annannie null",
+                    "BetaBob efghbob Betax BetaBobbob 2Beta betax null null null null",
+                    "GammaCat ijklcat Gammax GammaCatcat 3Gamma gammax"
+                        + " GammaGamma note CatCT catkitty null"
+                ),
+                rows(
+                    repository,
+                    "concatenateItems",
+                    "labelled",
+                    "padded",
+                    "suffixed",
+                    "joined",
+                    "scored",
+                    "cased",
+                    "noted",
+                    "coded",
+                    "nicknamed",
+                    "nulled"
+                ),
+                "a concatenation of a nullable operand reads null for the row of NULLs"
+            );
+
+            assertEquals(
+                List.of(
+                    "yes Alpha Ann abcd Ann ann 1 one Alpha Alpha",
+                    "no Bob Beta Bob efgh other 2.5 other null null",
+                    "yes Gamma Cat ijkl Cat cat 3 other Gamma Gamma note"
+                ),
+                rows(
+                    repository,
+                    "classifyItems",
+                    List.of(1),
+                    "verdict",
+                    "named",
+                    "texted",
+                    "padded",
+                    "blanked",
+                    "handled",
+                    "weighted",
+                    "counted",
+                    "matched",
+                    "compared"
+                ),
+                "a CASE without an ELSE and one of a nullable result read null"
+            );
+
+            assertEquals(
+                List.of(
+                    "3 3 Alpha Alpha note abcd Alpha null",
+                    "3 3 Beta null abcd Alpha null",
+                    "3 3 Gamma Gamma note abcd Alpha null"
+                ),
+                rows(
+                    repository,
+                    "summariseItems",
+                    List.of(2L),
+                    "total",
+                    "highest",
+                    "ownLabel",
+                    "ownNote",
+                    "firstPad",
+                    "anyLabel",
+                    "pickedNote"
+                ),
+                "a scalar subquery reads null where its own row holds NULL"
+            );
         }
     }
 
@@ -537,7 +612,57 @@ class SelectExpressionsIntegrationTest {
 
         results.put("ListDerived", List.of(booleanColumn("rated", true)));
 
+        results.put(
+            "ConcatenateItems",
+            List.of(
+                textColumn("labelled", false),
+                textColumn("padded", false),
+                textColumn("suffixed", false),
+                textColumn("joined", false),
+                textColumn("scored", false),
+                textColumn("cased", false),
+                textColumn("noted", true),
+                textColumn("coded", true),
+                textColumn("nicknamed", true),
+                textColumn("nulled", true)
+            )
+        );
+
+        results.put(
+            "ClassifyItems",
+            List.of(
+                textColumn("verdict", false),
+                new ExpectedColumn("named", "String", false, "named", "varchar"),
+                textColumn("texted", false),
+                new ExpectedColumn("padded", "String", false, "padded", "varchar"),
+                new ExpectedColumn("blanked", "String", false, "blanked", "bpchar"),
+                new ExpectedColumn("handled", "String", false, "handled", "citext"),
+                new ExpectedColumn("weighted", "BigDecimal", false, "weighted", "numeric"),
+                textColumn("counted", false),
+                textColumn("matched", true),
+                textColumn("compared", true)
+            )
+        );
+
+        results.put(
+            "SummariseItems",
+            List.of(
+                new ExpectedColumn("total", "Long", true, "total", "int8"),
+                new ExpectedColumn("highest", "Integer", true, "highest", "int4"),
+                new ExpectedColumn("ownLabel", "String", true, "own_label", "text"),
+                new ExpectedColumn("ownNote", "String", true, "own_note", "text"),
+                new ExpectedColumn("firstPad", "String", true, "first_pad", "bpchar"),
+                new ExpectedColumn("anyLabel", "String", true, "any_label", "text"),
+                new ExpectedColumn("pickedNote", "String", true, "picked_note", "text")
+            )
+        );
+
         return results;
+    }
+
+    /** One expected {@code text} result column whose alias is its own name. */
+    private static ExpectedColumn textColumn(String name, boolean nullable) {
+        return new ExpectedColumn(name, "String", nullable, name, "text");
     }
 
     /** One expected {@code boolean} result column whose alias is its own name. */
@@ -555,6 +680,8 @@ class SelectExpressionsIntegrationTest {
 
         parameters.put("CheckExistence", List.of(new ExpectedParameter("String", "Nothing")));
         parameters.put("CheckAbove", List.of(new ExpectedParameter("Integer", 1)));
+        parameters.put("ClassifyItems", List.of(new ExpectedParameter("Integer", 1)));
+        parameters.put("SummariseItems", List.of(new ExpectedParameter("Long", 2L)));
 
         return parameters;
     }

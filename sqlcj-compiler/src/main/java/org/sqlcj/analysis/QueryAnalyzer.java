@@ -480,6 +480,34 @@ public final class QueryAnalyzer {
         int listedColumns,
         Scope enclosing
     ) {
+        return analyzeNestedSelect(
+            select,
+            analysis,
+            commonTableExpressions,
+            listedColumns,
+            enclosing,
+            true
+        );
+    }
+
+    /**
+     * Analyzes one nested {@code SELECT} by those same rules, naming its result
+     * columns only where {@code namesResultColumns} states it.
+     *
+     * <p>A derived source and a {@code WITH} body expose their columns by name,
+     * so each names them. The subquery of a scalar select-list item exposes one
+     * column the item itself names, which PostgreSQL names after that column
+     * rather than after an alias written inside, so it names none and an item
+     * of any form inside it needs no alias of its own.
+     */
+    AnalyzedSelect analyzeNestedSelect(
+        SelectStmt select,
+        Analysis analysis,
+        List<Source> commonTableExpressions,
+        int listedColumns,
+        Scope enclosing,
+        boolean namesResultColumns
+    ) {
         List<Source> scope = analyzeCommonTableExpressions(
             select.withClause(),
             analysis,
@@ -491,7 +519,7 @@ public final class QueryAnalyzer {
                 select,
                 analysis,
                 scope,
-                true,
+                namesResultColumns,
                 listedColumns,
                 enclosing
             );
@@ -503,7 +531,7 @@ public final class QueryAnalyzer {
             select,
             analysis,
             scope,
-            true,
+            namesResultColumns,
             listedColumns,
             enclosing
         );
