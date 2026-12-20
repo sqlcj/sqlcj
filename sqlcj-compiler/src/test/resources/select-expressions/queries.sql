@@ -1,0 +1,95 @@
+-- One query per group of select-list literals and boolean expressions typed
+-- without a cast, so PostgreSQL 16 states the type and the nullness sqlcj
+-- analyzed, with the forms whose nullness depends on their operands written
+-- once over NOT NULL operands and once over nullable ones, and the positions
+-- that name no result column written without an alias.
+
+-- name: SelectLiterals :one
+SELECT 1                     AS small,
+       3000000000            AS big,
+       100000000000000000000 AS huge,
+       1.5                   AS fraction,
+       1e3                   AS exponent,
+       0x80000000            AS hexadecimal,
+       5_000_000_000         AS separated,
+       -1                    AS negative,
+       -2147483648           AS least_integer,
+       'x'                   AS text_value,
+       true                  AS yes,
+       false                 AS no;
+
+-- name: CheckItems :many
+SELECT score > 0                      AS positive,
+       score = id                     AS numbered,
+       label ~ '^A'                   AS matched,
+       label LIKE 'A%'                AS prefixed,
+       label ILIKE 'a%'               AS loosely_prefixed,
+       score BETWEEN 1 AND 10         AS ranged,
+       score IN (1, 3)                AS listed,
+       note IS NULL                   AS unnoted,
+       note IS NOT NULL               AS noted,
+       rating IS DISTINCT FROM score  AS differs,
+       rating IS NOT DISTINCT FROM id AS same,
+       NOT active                     AS inactive,
+       active AND score > 0           AS active_and_positive,
+       document ? 'kind'              AS keyed,
+       document ?| tags               AS any_keyed,
+       document @> '{"kind": "a"}'    AS covers,
+       tags <@ topics                 AS contained,
+       tags && topics                 AS overlaps
+FROM items
+ORDER BY id;
+
+-- name: CheckNullableItems :many
+SELECT rating > 0        AS positive,
+       note LIKE 'A%'    AS prefixed,
+       note ~ '^A'       AS matched,
+       rating IN (1, 3)  AS listed,
+       flagged OR active AS either,
+       NOT flagged       AS unflagged,
+       extra ? 'kind'    AS keyed,
+       document @> extra AS covers,
+       tags && labels    AS overlaps
+FROM items
+ORDER BY id;
+
+-- name: CheckQuantified :many
+SELECT score = ANY(ARRAY[1, 3])                   AS any_score,
+       rating = ANY(ARRAY[1, 3])                  AS any_rating,
+       rating <> ALL(ARRAY[1, 3])                 AS all_rating,
+       rating IN (SELECT i.rating FROM items i)   AS listed_rating,
+       rating > ALL (SELECT i.score FROM items i) AS highest_rating
+FROM items
+ORDER BY id;
+
+-- name: CheckExistence :many
+SELECT EXISTS (SELECT 1 FROM items i WHERE i.label = items.label) AS present,
+       NOT EXISTS (SELECT 1 FROM items i WHERE i.label = $1)      AS absent
+FROM items
+ORDER BY id;
+
+-- name: CheckAbove :many
+SELECT id,
+       score > $1 AS above
+FROM items
+ORDER BY id;
+
+-- name: ListFlags :many
+SELECT true AS flag
+FROM items
+UNION ALL
+SELECT false
+FROM items;
+
+-- name: ListScored :many
+WITH scored (positive) AS (
+    SELECT score > 0
+    FROM items
+)
+SELECT positive
+FROM scored;
+
+-- name: ListDerived :many
+SELECT d.rated
+FROM (SELECT id, rating > 0 AS rated FROM items) d
+ORDER BY d.id;

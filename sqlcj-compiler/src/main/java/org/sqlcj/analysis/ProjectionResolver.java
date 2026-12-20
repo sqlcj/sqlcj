@@ -4,6 +4,7 @@ import org.sqlcj.pgparser.nodes.A_Const;
 import org.sqlcj.pgparser.nodes.A_Expr;
 import org.sqlcj.pgparser.nodes.A_Expr_Kind;
 import org.sqlcj.pgparser.nodes.A_Star;
+import org.sqlcj.pgparser.nodes.BoolExpr;
 import org.sqlcj.pgparser.nodes.BooleanValue;
 import org.sqlcj.pgparser.nodes.CoalesceExpr;
 import org.sqlcj.pgparser.nodes.ColumnRef;
@@ -14,6 +15,8 @@ import org.sqlcj.pgparser.nodes.MinMaxExpr;
 import org.sqlcj.pgparser.nodes.MinMaxOp;
 import org.sqlcj.pgparser.nodes.NamedArgExpr;
 import org.sqlcj.pgparser.nodes.Node;
+import org.sqlcj.pgparser.nodes.NodeList;
+import org.sqlcj.pgparser.nodes.NullTest;
 import org.sqlcj.pgparser.nodes.ParamRef;
 import org.sqlcj.pgparser.nodes.ResTarget;
 import org.sqlcj.pgparser.nodes.SelectStmt;
@@ -92,6 +95,69 @@ final class ProjectionResolver {
         A bare * cannot list the merged column '%s' of a USING or NATURAL join, because another \
         source of the same FROM clause also has a column '%s'; list the columns the query needs \
         instead.""";
+
+    /**
+     * The operators PostgreSQL 16 returns a {@code boolean} for whichever
+     * operands they are written on, as PostgreSQL names them: the comparisons,
+     * the regular-expression matches, the JSONB key tests, and the containment
+     * and overlap operators of JSONB and of arrays. {@code !=} is stored as
+     * {@code <>}, so one name states both spellings.
+     */
+    private static final Set<String> BOOLEAN_OPERATORS = Set.of(
+        "=",
+        "<>",
+        "<",
+        ">",
+        "<=",
+        ">=",
+        "~",
+        "~*",
+        "!~",
+        "!~*",
+        "?",
+        "?|",
+        "?&",
+        "@>",
+        "<@",
+        "&&"
+    );
+
+    /**
+     * The operators an {@code ANY} or an {@code ALL} form compares its value
+     * with the elements of its right operand through, which are PostgreSQL's
+     * comparisons.
+     */
+    private static final Set<String> QUANTIFIED_OPERATORS = Set.of("=", "<>", "<", ">", "<=", ">=");
+
+    /**
+     * The {@code A_Expr} kinds PostgreSQL 16 returns a {@code boolean} for
+     * whichever operands they are written on, which it states as kinds of their
+     * own rather than as an operator: {@code IS [NOT] DISTINCT FROM},
+     * {@code [NOT] IN}, {@code [NOT] LIKE} and {@code ILIKE}, and the four
+     * {@code BETWEEN} forms.
+     */
+    private static final Set<A_Expr_Kind> BOOLEAN_EXPRESSION_KINDS = Set.of(
+        A_Expr_Kind.AEXPR_DISTINCT,
+        A_Expr_Kind.AEXPR_NOT_DISTINCT,
+        A_Expr_Kind.AEXPR_IN,
+        A_Expr_Kind.AEXPR_LIKE,
+        A_Expr_Kind.AEXPR_ILIKE,
+        A_Expr_Kind.AEXPR_BETWEEN,
+        A_Expr_Kind.AEXPR_NOT_BETWEEN,
+        A_Expr_Kind.AEXPR_BETWEEN_SYM,
+        A_Expr_Kind.AEXPR_NOT_BETWEEN_SYM
+    );
+
+    /**
+     * The subquery predicates PostgreSQL 16 returns a {@code boolean} for,
+     * which are {@code EXISTS} and the quantified comparisons {@code ANY} and
+     * {@code ALL}; {@code IN (SELECT ...)} is an {@code ANY} comparison there.
+     */
+    private static final Set<SubLinkType> BOOLEAN_SUBQUERIES = Set.of(
+        SubLinkType.EXISTS_SUBLINK,
+        SubLinkType.ANY_SUBLINK,
+        SubLinkType.ALL_SUBLINK
+    );
 
     /**
      * The scalar types PostgreSQL 16 defines no {@code MIN} and no {@code MAX}
@@ -520,9 +586,9 @@ final class ProjectionResolver {
      * Resolves one projection item that is not a wildcard into its single
      * column: a direct column, an aggregate this subset types, an aliased call
      * the function catalogue types, an aliased cast, an aliased
-     * {@code EXISTS} of a subquery, or an aliased JSON path that reads
-     * {@code text}. Every other item is a computed projection, which a cast
-     * states the type of.
+     * {@code EXISTS} of a subquery, an aliased JSON path that reads
+     * {@code text}, or an aliased literal or boolean expression. Every other
+     * item is a computed projection, which a cast states the type of.
      *
      * <p>A {@code COUNT} written with {@code FILTER (WHERE ...)}, which the
      * parser reports as a filtered analytic expression rather than a function
@@ -535,6 +601,11 @@ final class ProjectionResolver {
      * {@code TEXT} column, because both text operators always return
      * {@code text}, and requires its alias exactly where a catalogue call
      * does, because PostgreSQL names such a column {@code ?column?}.
+     *
+     * <p>A literal and a boolean expression are typed as PostgreSQL 16 types
+     * them, so neither needs a cast, and each requires its alias exactly where
+     * a catalogue call does, because PostgreSQL names such a column
+     * {@code ?column?} as well.
      *
      * <p>A call of the function catalogue is typed by the catalogue from the
      * facts its arguments state, so a cast is not needed; a call the catalogue
@@ -706,6 +777,18 @@ final class ProjectionResolver {
                 && analyzer.placeholderResolver.readsJsonText(json)
         ) {
             return jsonTextColumn(json, alias, scope, namesResultColumns);
+        }
+
+        org.sqlcj.schema.Column typed = typedExpressionColumn(
+            expression,
+            alias,
+            analysis,
+            scope,
+            namesResultColumns
+        );
+
+        if (typed != null) {
+            return typed;
         }
 
         if (expression instanceof ParamRef placeholder) {
@@ -1277,6 +1360,327 @@ final class ProjectionResolver {
     }
 
     /**
+     * Resolves one projected literal or boolean expression into its single
+     * result column, and reports {@code null} for every other expression, which
+     * the computed-projection rejection then names as the query writes it.
+     *
+     * <p>A literal carries the type PostgreSQL 16 reads it as and is non-null,
+     * because a literal other than {@code NULL} is a value of its own. A bare
+     * {@code NULL} states no type at all, so it stays a computed projection
+     * that a cast states the type of.
+     *
+     * <p>A boolean expression is a {@code BOOLEAN} column, because PostgreSQL
+     * returns {@code boolean} for each of these forms whichever operands they
+     * are written on, and reads no {@code NULL} where
+     * {@link #booleanReadsNoNull} states it.
+     *
+     * <p>Its operands are analyzed exactly as the same expression's are in a
+     * {@code WHERE} clause: a placeholder compared with a column takes that
+     * column's type, and a subquery is analyzed as the level inside this one,
+     * so an item that PostgreSQL types as it types that predicate needs no cast
+     * anywhere inside it either.
+     *
+     * <p>PostgreSQL names such a column {@code ?column?}, which names no
+     * component of its own, so the alias is required exactly where a catalogue
+     * call's is and is rejected with the same diagnostic, naming the item as the
+     * query writes it.
+     */
+    private org.sqlcj.schema.Column typedExpressionColumn(
+        Node expression,
+        ItemAlias alias,
+        Analysis analysis,
+        Scope scope,
+        boolean namesResultColumns
+    ) {
+        ColumnType literal = literalType(expression);
+
+        if (literal == null && !isBooleanExpression(expression)) {
+            return null;
+        }
+
+        String written = scope.scanned().writtenGroup(expression);
+
+        if (alias == null && namesResultColumns) {
+            throw new UnsupportedOperationException(
+                QueryAnalyzer.FUNCTION_ALIAS_REJECTION.formatted(written, written)
+            );
+        }
+
+        boolean nonNull = true;
+
+        if (literal == null) {
+            analyzer.placeholderResolver.resolveParameters(expression, scope, analysis);
+
+            nonNull = booleanReadsNoNull(expression, analysis, scope);
+        }
+
+        return new org.sqlcj.schema.Column(
+            alias == null
+                ? written
+                : alias.written(),
+            literal == null
+                ? ColumnType.BOOLEAN
+                : literal,
+            !nonNull,
+            null,
+            null,
+            false,
+            false,
+            aliasSqlName(alias, written)
+        );
+    }
+
+    /**
+     * The type PostgreSQL 16 reads one projected literal as, and {@code null}
+     * for every expression that is no typed literal.
+     *
+     * <p>An integer literal is the narrowest integer type that holds it, a
+     * literal written with a decimal point or an exponent is {@code numeric}, a
+     * string literal is {@code text}, which is what PostgreSQL resolves an
+     * unknown literal to in a result, and {@code TRUE} and {@code FALSE} are
+     * {@code boolean}. A number written with a leading {@code -} is the signed
+     * constant PostgreSQL's grammar folds it into, so it is typed by the value
+     * that constant holds.
+     *
+     * <p>A bare {@code NULL} and a bit-string literal state no type sqlcj maps,
+     * so each stays a computed projection.
+     */
+    private ColumnType literalType(Node expression) {
+        if (!(expression instanceof A_Const constant) || constant.isnull()) {
+            return null;
+        }
+
+        if (constant.val() instanceof IntegerValue integer) {
+            return integerType(BigInteger.valueOf(integer.ival()));
+        }
+
+        if (constant.val() instanceof FloatValue number) {
+            return numberType(number.fval());
+        }
+
+        if (constant.val() instanceof BooleanValue) {
+            return ColumnType.BOOLEAN;
+        }
+
+        return constant.val() instanceof StringValue
+            ? ColumnType.TEXT
+            : null;
+    }
+
+    /**
+     * The type PostgreSQL 16 reads one projected number literal as, where it
+     * reports the number as the text the query wrote: the narrowest integer
+     * type that holds an integer spelling, and {@code numeric} for every other
+     * spelling, such as one written with a decimal point or an exponent and an
+     * integer past {@code int8}, which PostgreSQL reads as a {@code numeric}
+     * too.
+     */
+    private ColumnType numberType(String written) {
+        BigInteger value = integerValue(written);
+
+        return value == null
+            ? ColumnType.DECIMAL
+            : integerType(value);
+    }
+
+    /**
+     * The value one written number states as an integer, read as PostgreSQL 16
+     * reads it — an optional sign, which its grammar folds into the constant, an
+     * optional radix prefix of {@code 0x}, {@code 0o}, or {@code 0b}, and digits
+     * a {@code _} may separate — and {@code null} for a spelling that states no
+     * integer at all, such as one written with a decimal point or an exponent.
+     *
+     * <p>PostgreSQL has read the spelling already, so only a number its own
+     * grammar accepts reaches here, and a {@code _} stands between digits alone.
+     */
+    private BigInteger integerValue(String written) {
+        String digits = written;
+        boolean negated = digits.startsWith("-");
+
+        if (negated || digits.startsWith("+")) {
+            digits = digits.substring(1);
+        }
+
+        int radix = 10;
+
+        if (digits.length() > 2 && digits.charAt(0) == '0') {
+            radix = switch (Character.toLowerCase(digits.charAt(1))) {
+                case 'x' -> 16;
+                case 'o' -> 8;
+                case 'b' -> 2;
+                default -> 10;
+            };
+
+            if (radix != 10) {
+                digits = digits.substring(2);
+            }
+        }
+
+        try {
+            BigInteger value = new BigInteger(digits.replace("_", ""), radix);
+
+            return negated
+                ? value.negate()
+                : value;
+        } catch (NumberFormatException noInteger) {
+            return null;
+        }
+    }
+
+    /**
+     * Reports whether one expression is a form PostgreSQL 16 returns a
+     * {@code boolean} for, which its own node states rather than the operands it
+     * is written on.
+     *
+     * <p>These are a null test, an {@code AND}, {@code OR}, or {@code NOT}, an
+     * {@code EXISTS}, {@code ANY}, or {@code ALL} subquery, which also states
+     * {@code IN (SELECT ...)}, a binary operator expression of an operator that
+     * returns a {@code boolean}, an {@code ANY} or {@code ALL} comparison with
+     * an array, and the kinds PostgreSQL states of their own:
+     * {@code IS [NOT] DISTINCT FROM}, {@code [NOT] IN}, {@code [NOT] LIKE} and
+     * {@code ILIKE}, and {@code BETWEEN}. Every other form, {@code SIMILAR TO}
+     * and {@code IS [NOT] TRUE} included, stays a computed projection.
+     */
+    private boolean isBooleanExpression(Node expression) {
+        if (expression instanceof NullTest || expression instanceof BoolExpr) {
+            return true;
+        }
+
+        if (expression instanceof SubLink subquery) {
+            return BOOLEAN_SUBQUERIES.contains(subquery.subLinkType());
+        }
+
+        if (!(expression instanceof A_Expr operation)) {
+            return false;
+        }
+
+        String operator = analyzer.placeholderResolver.operatorName(operation);
+
+        return switch (operation.kind()) {
+            case AEXPR_OP -> operation.lexpr() != null
+                && operation.rexpr() != null
+                && BOOLEAN_OPERATORS.contains(operator);
+            case AEXPR_OP_ANY, AEXPR_OP_ALL -> QUANTIFIED_OPERATORS.contains(operator);
+            default -> BOOLEAN_EXPRESSION_KINDS.contains(operation.kind());
+        };
+    }
+
+    /**
+     * Reports whether one projected boolean expression reads no {@code NULL},
+     * so that the column it resolves to is non-null.
+     *
+     * <p>A null test, an {@code IS [NOT] DISTINCT FROM}, and an {@code EXISTS}
+     * read none, because PostgreSQL defines each as {@code true} or
+     * {@code false} and never {@code NULL}. An {@code ANY} or {@code ALL}
+     * comparison and an {@code ANY} or {@code ALL} subquery are nullable
+     * however their operands read, because an element or a row of theirs may be
+     * {@code NULL}.
+     *
+     * <p>Every other form reads no {@code NULL} exactly where each of its
+     * operands does, as {@link #booleanOperandReadsNoNull} states it. The
+     * operands are read whichever nullness the form itself states, so a direct
+     * column written in any of them resolves against the levels in scope there.
+     */
+    private boolean booleanReadsNoNull(Node expression, Analysis analysis, Scope scope) {
+        if (expression instanceof SubLink subquery) {
+            return subquery.subLinkType() == SubLinkType.EXISTS_SUBLINK;
+        }
+
+        boolean operandsReadNoNull = true;
+
+        for (Node operand : booleanOperands(expression)) {
+            operandsReadNoNull &= booleanOperandReadsNoNull(operand, analysis, scope);
+        }
+
+        if (expression instanceof NullTest) {
+            return true;
+        }
+
+        if (expression instanceof A_Expr operation) {
+            A_Expr_Kind kind = operation.kind();
+
+            if (kind == A_Expr_Kind.AEXPR_DISTINCT || kind == A_Expr_Kind.AEXPR_NOT_DISTINCT) {
+                return true;
+            }
+
+            if (kind == A_Expr_Kind.AEXPR_OP_ANY || kind == A_Expr_Kind.AEXPR_OP_ALL) {
+                return false;
+            }
+        }
+
+        return operandsReadNoNull;
+    }
+
+    /**
+     * The operands one boolean expression reads, which are the arguments of an
+     * {@code AND}, {@code OR}, or {@code NOT}, the tested value of a null test,
+     * and the two sides of every operator expression, where a side PostgreSQL
+     * states as a list — the items of an {@code IN} list and the two bounds of
+     * a {@code BETWEEN} — contributes each of its own items.
+     */
+    private List<Node> booleanOperands(Node expression) {
+        if (expression instanceof BoolExpr predicate) {
+            return predicate.args();
+        }
+
+        List<Node> operands = new ArrayList<>();
+
+        if (expression instanceof NullTest isNull) {
+            addBooleanOperand(operands, isNull.arg());
+
+            return operands;
+        }
+
+        if (expression instanceof A_Expr operation) {
+            addBooleanOperand(operands, operation.lexpr());
+            addBooleanOperand(operands, operation.rexpr());
+        }
+
+        return operands;
+    }
+
+    /** Adds one operand of a boolean expression, a list of them flattened. */
+    private void addBooleanOperand(List<Node> operands, Node operand) {
+        if (operand instanceof NodeList list) {
+            operands.addAll(list.items());
+
+            return;
+        }
+
+        if (operand != null) {
+            operands.add(operand);
+        }
+    }
+
+    /**
+     * Reports whether one operand of a projected boolean expression reads no
+     * {@code NULL}.
+     *
+     * <p>An operand reads none where the facts a catalogue argument states say
+     * so — a {@code NOT NULL} column of a source no join null-extends, a
+     * literal other than {@code NULL}, a cast whose operand reads none, an
+     * uncast placeholder whose parameter the query does not test for null, and
+     * a non-null catalogue call or aggregate — and where it is a nested literal
+     * or boolean expression that reads none. Every other operand is read as
+     * nullable, because nothing here states what it returns.
+     *
+     * <p>A direct column resolves against the levels in scope exactly as a
+     * selected column does, so an unknown or an ambiguous reference written in
+     * any operand is rejected there.
+     */
+    private boolean booleanOperandReadsNoNull(Node operand, Analysis analysis, Scope scope) {
+        if (operand == null) {
+            return false;
+        }
+
+        if (isBooleanExpression(operand)) {
+            return booleanReadsNoNull(operand, analysis, scope);
+        }
+
+        return argumentFact(operand, analysis, scope).nonNull();
+    }
+
+    /**
      * The result the catalogue states for one expression, and {@code null} for
      * an expression that writes no catalogue call and for a call the catalogue
      * types no result of.
@@ -1695,10 +2099,22 @@ final class ProjectionResolver {
      * that range reaches here as a written number rather than as an integer.
      */
     private FunctionCatalogue.Argument integralFact(String written) {
+        return typedFact(integralType(written), null, false, false, true);
+    }
+
+    /**
+     * The type of one literal PostgreSQL reports outside the range of its own
+     * integer node, by the rule {@link #integralFact} states, which reads the
+     * decimal spelling of an integer alone: a catalogue argument written with a
+     * radix prefix or with digit separators keeps the {@code numeric} this rule
+     * states for it, which is the type a projected literal of that spelling is
+     * read by {@link #numberType} for instead.
+     */
+    private ColumnType integralType(String written) {
         try {
-            return integerFact(new BigInteger(written));
+            return integerType(new BigInteger(written));
         } catch (NumberFormatException notIntegral) {
-            return typedFact(ColumnType.DECIMAL, null, false, false, true);
+            return ColumnType.DECIMAL;
         }
     }
 
@@ -1708,17 +2124,20 @@ final class ProjectionResolver {
      * {@code bigint} within {@code int8}, and a {@code numeric} beyond.
      */
     private FunctionCatalogue.Argument integerFact(BigInteger value) {
-        ColumnType type;
+        return typedFact(integerType(value), null, false, false, true);
+    }
 
+    /**
+     * The type of one integer literal, by the rule {@link #integerFact} states.
+     */
+    private ColumnType integerType(BigInteger value) {
         if (value.bitLength() < Integer.SIZE) {
-            type = ColumnType.INTEGER;
-        } else if (value.bitLength() < Long.SIZE) {
-            type = ColumnType.BIGINT;
-        } else {
-            type = ColumnType.DECIMAL;
+            return ColumnType.INTEGER;
         }
 
-        return typedFact(type, null, false, false, true);
+        return value.bitLength() < Long.SIZE
+            ? ColumnType.BIGINT
+            : ColumnType.DECIMAL;
     }
 
     /**

@@ -1,11 +1,16 @@
 package org.sqlcj.sql;
 
+import org.sqlcj.pgparser.nodes.A_Const;
+import org.sqlcj.pgparser.nodes.BoolTestType;
 import org.sqlcj.pgparser.nodes.BooleanTest;
 import org.sqlcj.pgparser.nodes.CaseExpr;
+import org.sqlcj.pgparser.nodes.FloatValue;
 import org.sqlcj.pgparser.nodes.FuncCall;
+import org.sqlcj.pgparser.nodes.IntegerValue;
 import org.sqlcj.pgparser.nodes.KeywordKind;
 import org.sqlcj.pgparser.nodes.Node;
 import org.sqlcj.pgparser.nodes.NullTest;
+import org.sqlcj.pgparser.nodes.NullTestType;
 import org.sqlcj.pgparser.nodes.ResTarget;
 import org.sqlcj.pgparser.nodes.SQLValueFunction;
 import org.sqlcj.pgparser.nodes.SQLValueFunctionOp;
@@ -29,13 +34,16 @@ import java.util.Set;
  * user wrote it rather than the {@code $n} this compiler wrote; see
  * {@link PlaceholderPass.PassedSql#sourceOffset(int)}.
  *
- * <p>The tree carries only where a node begins, and for an operator only where
- * the operator itself stands, so a node's span is the tokens between the first
- * and the last location anywhere below it, widened until every bracket opened
- * inside it is closed and until the trailing words of its own form — a call's
- * argument list, a {@code FILTER} or {@code OVER} clause, an {@code IS NULL},
- * a value function's precision, and a {@code CASE} expression's {@code END} —
- * are included.
+ * <p>The tree carries only where a node begins, for an operator only where the
+ * operator itself stands, and for a numeric constant PostgreSQL signed only
+ * where its sign stands, so a node's span is the tokens between the first and
+ * the last location anywhere below it, widened through the number of such a
+ * constant, until every bracket opened inside it is closed, and until the
+ * trailing words of its own form — a call's argument list, a {@code FILTER} or
+ * {@code OVER} clause, an {@code IS NULL}, a value function's precision, and a
+ * {@code CASE} expression's {@code END} — are included. The words of a null or
+ * boolean test the node writes inside itself are included too, because the tree
+ * states no location for them either.
  */
 public final class ScannedQuery implements ScannedStatement {
 
@@ -71,6 +79,29 @@ public final class ScannedQuery implements ScannedStatement {
 
     /** PostgreSQL's reserved keyword that opens the {@code TABLE t} command. */
     private static final String TABLE_KEYWORD = "TABLE";
+
+    /**
+     * The sign PostgreSQL's grammar folds into the numeric constant written
+     * after it, which it then reports the constant's location as.
+     */
+    private static final String FOLDED_SIGN = "-";
+
+    /**
+     * The word a null or boolean test written as words begins at, which its own
+     * location states, as against the one-word {@code ISNULL} and
+     * {@code NOTNULL} forms, which write no word after themselves.
+     */
+    private static final String IS_KEYWORD = "IS";
+
+    /**
+     * The boolean tests that write {@code NOT} between {@code IS} and the value
+     * they test for, so that their words are one longer than the others'.
+     */
+    private static final Set<BoolTestType> NEGATED_BOOLEAN_TESTS = Set.of(
+        BoolTestType.IS_NOT_TRUE,
+        BoolTestType.IS_NOT_FALSE,
+        BoolTestType.IS_NOT_UNKNOWN
+    );
 
     /** The tokens that open a nested group. */
     private static final Set<String> OPENING = Set.of("(", "[");
@@ -269,7 +300,10 @@ public final class ScannedQuery implements ScannedStatement {
                 }
 
                 first = Math.min(first, token);
-                last = Math.max(last, placeholderEnd(location, token));
+                last = Math.max(
+                    last,
+                    Math.max(placeholderEnd(location, token), numberEnd(part, token))
+                );
             }
         }
 
@@ -280,6 +314,7 @@ public final class ScannedQuery implements ScannedStatement {
         first = Math.min(first, openedBrackets(first, last));
         last = Math.max(last, dottedChain(last));
         last = Math.max(last, closedBrackets(first, last));
+        last = Math.max(last, nestedTestWords(subtree, last));
         last = Math.max(last, trailingWords(node, first, last));
         last = Math.max(last, closedBrackets(first, last));
 
@@ -303,6 +338,119 @@ public final class ScannedQuery implements ScannedStatement {
         }
 
         return token;
+    }
+
+    /**
+     * The last token of the null and boolean tests one node writes inside
+     * itself, which PostgreSQL's tree states no location for their words at all,
+     * so that a span ending at such a test's own operator reaches the words that
+     * close it — the {@code NULL} of an {@code a AND b IS NULL}, where the node
+     * itself is the {@code AND} rather than the test.
+     *
+     * <p>Each test states where its own words begin and which words they are, so
+     * the end is read from the test itself rather than from the words written
+     * after the node: an expression written around such a test, as
+     * {@code b IS NULL = c} is, keeps its own end, and the words of a test
+     * written around the node belong to that test instead.
+     */
+    private int nestedTestWords(List<Node> subtree, int last) {
+        int index = last;
+
+        for (Node part : subtree) {
+            index = Math.max(index, testEnd(part));
+        }
+
+        return index;
+    }
+
+    /**
+     * The last token of one null or boolean test, and {@code -1} for every other
+     * node.
+     *
+     * <p>PostgreSQL states the test's location at the word its own words begin
+     * at and states which test it is, so the words that follow that location
+     * are the ones the test writes: one for {@code IS NULL}, {@code IS TRUE},
+     * and their siblings, and two for the negated forms, which write
+     * {@code NOT} between. {@code ISNULL} and {@code NOTNULL} state the same
+     * test as one word of their own, so each ends at its own location.
+     */
+    private int testEnd(Node part) {
+        if (part instanceof NullTest test) {
+            boolean negated = test.nulltesttype() == NullTestType.IS_NOT_NULL;
+
+            return testEnd(test.location(), testedWords(negated));
+        }
+
+        if (part instanceof BooleanTest test) {
+            boolean negated = NEGATED_BOOLEAN_TESTS.contains(test.booltesttype());
+
+            return testEnd(test.location(), testedWords(negated));
+        }
+
+        return -1;
+    }
+
+    /**
+     * The number of words one test writes after the {@code IS} its location
+     * states: the value it tests for, and the {@code NOT} a negated test writes
+     * before that value.
+     */
+    private int testedWords(boolean negated) {
+        return negated
+            ? 2
+            : 1;
+    }
+
+    /**
+     * The last token of one test whose words begin at {@code location} and whose
+     * own form writes {@code words} words after that one, and the location's own
+     * token for a test written as the one word {@code ISNULL} or
+     * {@code NOTNULL}, which writes no word after itself.
+     */
+    private int testEnd(int location, int words) {
+        int token = tokenIndexAt(location);
+
+        if (token < 0 || !IS_KEYWORD.equalsIgnoreCase(tokens.get(token))) {
+            return token;
+        }
+
+        return Math.min(token + words, tokens.size() - 1);
+    }
+
+    /**
+     * The last token of one numeric constant PostgreSQL's grammar folded a
+     * leading {@code -} into, which it reports the location of that sign for
+     * rather than the location of the number, so that a span over such a
+     * constant reaches the number itself and a diagnostic quotes the constant
+     * whole.
+     *
+     * <p>Only an integer and a number PostgreSQL states as written are folded,
+     * so a constant of any other value and every other node stand at the token
+     * their own location states. A {@code -} written on such a constant several
+     * times leaves one constant too, so the number is the first token after the
+     * signs.
+     */
+    private int numberEnd(Node part, int token) {
+        if (!(part instanceof A_Const constant) || !isNumber(constant)) {
+            return token;
+        }
+
+        int index = token;
+
+        while (index + 1 < tokens.size() && FOLDED_SIGN.equals(tokens.get(index))) {
+            index++;
+        }
+
+        return index;
+    }
+
+    /**
+     * Reports whether one constant holds a number, which is the integer
+     * PostgreSQL reads within its own integer node and the number it states as
+     * written beyond that range.
+     */
+    private boolean isNumber(A_Const constant) {
+        return constant.val() instanceof IntegerValue || constant.val() instanceof FloatValue;
     }
 
     /**
