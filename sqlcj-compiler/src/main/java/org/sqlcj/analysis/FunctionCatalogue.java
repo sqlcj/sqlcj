@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * The fixed catalogue of built-in PostgreSQL functions whose projected result
@@ -36,14 +37,42 @@ import java.util.Set;
  * <p>{@link #holds} reports whether one name is a catalogue call at all, so
  * that the arguments of every other call are left to the rules of the
  * projection item they stand in.
+ *
+ * <p>The catalogue holds its functions in two readings: the functions it held
+ * before the added ones, which {@link Reading#EARLIER} sees alone, and every
+ * function it holds, which {@link Reading#ALL} sees. A caller reads a call in
+ * the earlier reading first, so a call that states a result without the added
+ * functions keeps exactly the result it stated without them.
  */
 final class FunctionCatalogue {
 
-    /** The text types {@code lower}, {@code upper}, and {@code trim} take. */
+    /**
+     * PostgreSQL's text category, which {@code lower}, {@code upper}, and
+     * {@code trim} take and which every added text position accepts. A
+     * {@code char(n)} is a blank-padded {@code varchar} spelling, so it is one
+     * of these too.
+     */
     private static final Set<ColumnType> TEXT_TYPES = Set.of(
         ColumnType.TEXT,
         ColumnType.VARCHAR,
         ColumnType.CITEXT
+    );
+
+    /** The types {@code length} and {@code md5} measure. */
+    private static final Set<ColumnType> MEASURED_TYPES = Set.of(
+        ColumnType.TEXT,
+        ColumnType.VARCHAR,
+        ColumnType.CITEXT,
+        ColumnType.BYTEA
+    );
+
+    /** The value types {@code extract} reads a field of. */
+    private static final Set<ColumnType> EXTRACTED_TYPES = Set.of(
+        ColumnType.DATE,
+        ColumnType.TIME,
+        ColumnType.TIMESTAMP,
+        ColumnType.TIMESTAMP_WITH_TIME_ZONE,
+        ColumnType.INTERVAL
     );
 
     /** The key types the one-argument advisory lock takes. */
@@ -55,7 +84,9 @@ final class FunctionCatalogue {
 
     /**
      * The key types the two-argument advisory lock takes, which is also the
-     * type set of a {@code lag} or {@code lead} offset.
+     * type set of a {@code lag} or {@code lead} offset, of a
+     * {@code split_part} field, of a {@code round} scale, and of an
+     * {@code array_length} dimension.
      */
     private static final Set<ColumnType> LOCK_KEY_PAIR_TYPES = Set.of(
         ColumnType.SMALLINT,
@@ -83,7 +114,54 @@ final class FunctionCatalogue {
         ColumnType.DOUBLE_PRECISION
     );
 
+    /**
+     * The scalar numeric families PostgreSQL 16 compares across without
+     * converting either operand, so a {@code nullif} of two types of one family
+     * returns its first operand as written however wide the second is.
+     */
+    private static final List<Set<ColumnType>> NUMERIC_FAMILIES = List.of(
+        Set.of(ColumnType.SMALLINT, ColumnType.INTEGER, ColumnType.BIGINT),
+        Set.of(ColumnType.REAL, ColumnType.DOUBLE_PRECISION)
+    );
+
+    /** The value types {@code to_char} formats. */
+    private static final Set<ColumnType> FORMATTED_TYPES = Set.of(
+        ColumnType.SMALLINT,
+        ColumnType.INTEGER,
+        ColumnType.BIGINT,
+        ColumnType.DECIMAL,
+        ColumnType.REAL,
+        ColumnType.DOUBLE_PRECISION,
+        ColumnType.DATE,
+        ColumnType.TIMESTAMP,
+        ColumnType.TIMESTAMP_WITH_TIME_ZONE,
+        ColumnType.INTERVAL
+    );
+
+    /**
+     * The names whose arguments may be the whole row of a source, which
+     * PostgreSQL defines over a composite value.
+     */
+    private static final Set<String> ROW_ARGUMENTS = Set.of(
+        "concat",
+        "jsonb_build_object",
+        "to_jsonb",
+        "jsonb_agg"
+    );
+
     private static final ResultType TEXT = new ResultType(ColumnType.TEXT);
+
+    private static final ResultType INTEGER = new ResultType(ColumnType.INTEGER);
+
+    private static final ResultType NUMERIC = new ResultType(ColumnType.DECIMAL);
+
+    private static final ResultType DOUBLE_PRECISION = new ResultType(
+        ColumnType.DOUBLE_PRECISION
+    );
+
+    private static final ResultType DATE = new ResultType(ColumnType.DATE);
+
+    private static final ResultType JSONB = new ResultType(ColumnType.JSONB);
 
     private static final ResultType BIGINT = new ResultType(ColumnType.BIGINT);
 
@@ -99,7 +177,10 @@ final class FunctionCatalogue {
 
     private static final ResultType INTERVAL = new ResultType(ColumnType.INTERVAL);
 
-    /** The rule of each plain call of the catalogue, by its own name. */
+    /**
+     * The rule of each plain call the catalogue held before the added ones, by
+     * its own name, which is the whole catalogue of the earlier reading.
+     */
     private final Map<String, Rule> plainCalls = Map.ofEntries(
         Map.entry("now", arguments -> fixed(arguments, TIMESTAMP_WITH_TIME_ZONE)),
         Map.entry("gen_random_uuid", arguments -> fixed(arguments, UUID)),
@@ -131,28 +212,74 @@ final class FunctionCatalogue {
     );
 
     /**
-     * Reports whether the catalogue holds one called name in one form, which
-     * its caller reads before it analyzes any argument, so that a call of every
-     * other name keeps the rules it has without this catalogue.
+     * The rule of each plain call the catalogue added to the earlier ones, by
+     * its own name, which only the complete reading sees. No call written with
+     * {@code VARIADIC} reaches them, because PostgreSQL 16 defines each for the
+     * arguments the query writes one by one.
      */
-    boolean holds(String name, Form form) {
-        return rules(form).containsKey(name.toLowerCase(Locale.ROOT));
+    private final Map<String, Rule> addedCalls = Map.ofEntries(
+        Map.entry("length", arguments -> measured(arguments, INTEGER)),
+        Map.entry("md5", arguments -> measured(arguments, TEXT)),
+        Map.entry("abs", this::absolute),
+        Map.entry("round", this::rounded),
+        Map.entry("concat", this::concatenated),
+        Map.entry("split_part", this::splitPart),
+        Map.entry("regexp_replace", this::replaced),
+        Map.entry("to_char", this::formatted),
+        Map.entry("to_jsonb", this::converted),
+        Map.entry("jsonb_agg", this::collected),
+        Map.entry("jsonb_build_object", this::builtObject),
+        Map.entry("array_length", this::arrayLength),
+        Map.entry("cardinality", this::counted)
+    );
+
+    /**
+     * The rule of each call PostgreSQL's grammar writes as syntax of its own,
+     * by the name the catalogue reads it under, which only the complete reading
+     * sees. Each is read from its node rather than from a written name, so no
+     * call the query spells with one of these names reaches them.
+     */
+    private final Map<String, Rule> syntaxCalls = Map.of(
+        "nullif", this::nulled,
+        "current_date", arguments -> fixed(arguments, DATE),
+        "extract", this::extracted
+    );
+
+    /**
+     * Reports whether the catalogue holds one called name in one form and one
+     * reading, which its caller reads before it analyzes any argument, so that
+     * a call of every other name keeps the rules it has without this catalogue.
+     */
+    boolean holds(String name, Form form, Reading reading) {
+        return rule(name, form, reading) != null;
     }
 
     /**
      * The result of one catalogue call, and {@code null} for a call this
-     * catalogue types no result of, which its caller leaves to a cast.
+     * catalogue types no result of in that reading, which its caller reads
+     * again in the complete reading or leaves to a cast.
      *
      * @param name      the called name, which is matched case-insensitively
      * @param form      the form the query writes the call in
+     * @param reading   the functions of the catalogue this reading sees
      * @param arguments the analyzed arguments, in the order the call writes them
      */
-    Result result(String name, Form form, List<Argument> arguments) {
-        Rule rule = rules(form).get(name.toLowerCase(Locale.ROOT));
+    Result result(String name, Form form, Reading reading, List<Argument> arguments) {
+        Rule rule = rule(name, form, reading);
 
         return rule == null
             ? null
             : rule.result(arguments);
+    }
+
+    /**
+     * Reports whether one call takes the whole row of a source at an argument
+     * position, which PostgreSQL defines over a composite value, so its caller
+     * reads a reference to a source there as the row it is rather than as a
+     * column it cannot resolve.
+     */
+    boolean readsRows(String name, Form form) {
+        return form == Form.PLAIN && ROW_ARGUMENTS.contains(name.toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -166,6 +293,10 @@ final class FunctionCatalogue {
      * <p>These are the types {@link #accepted} reads such a placeholder as, so
      * a call of a placeholder typed here states the result it states for a
      * typed argument of the same type.
+     *
+     * <p>No added function states one, so every position of a syntax form and
+     * every added name states none, while a variadic call keeps the type the
+     * earlier function of its name states for the position.
      *
      * @param name     the called name, which is matched case-insensitively
      * @param form     the form the query writes the call in
@@ -209,10 +340,36 @@ final class FunctionCatalogue {
         return "lag".equals(name) || "lead".equals(name);
     }
 
-    private Map<String, Rule> rules(Form form) {
-        return form == Form.WINDOW
-            ? windowCalls
-            : plainCalls;
+    /**
+     * The rule one call reads, and {@code null} for a call this catalogue holds
+     * none of in that reading.
+     *
+     * <p>The earlier reading sees the functions the catalogue held before the
+     * added ones alone, so a call of an added function and every call of a
+     * syntax form states nothing there. A plain call written with
+     * {@code VARIADIC} reads those earlier functions in either reading, because
+     * each added function is defined for no variadic spelling.
+     */
+    private Rule rule(String name, Form form, Reading reading) {
+        String called = name.toLowerCase(Locale.ROOT);
+
+        Map<String, Rule> earlier = switch (form) {
+            case PLAIN, VARIADIC -> plainCalls;
+            case WINDOW -> windowCalls;
+            case SYNTAX -> Map.<String, Rule>of();
+        };
+
+        Rule rule = earlier.get(called);
+
+        if (rule != null || reading == Reading.EARLIER) {
+            return rule;
+        }
+
+        return switch (form) {
+            case PLAIN -> addedCalls.get(called);
+            case SYNTAX -> syntaxCalls.get(called);
+            case WINDOW, VARIADIC -> null;
+        };
     }
 
     /**
@@ -410,6 +567,361 @@ final class FunctionCatalogue {
     }
 
     /**
+     * The result of {@code length} and {@code md5}, which measure one value of
+     * PostgreSQL's text category or one {@code bytea} and are strict.
+     */
+    private Result measured(List<Argument> arguments, ResultType type) {
+        return strict(type, accepted(arguments, 1, MEASURED_TYPES, null));
+    }
+
+    /**
+     * The result of {@code abs}, which is its argument's own numeric type, so
+     * the argument has to state one.
+     */
+    private Result absolute(List<Argument> arguments) {
+        if (arguments.size() != 1) {
+            return null;
+        }
+
+        ColumnType type = numericType(arguments.get(0));
+
+        return type == null
+            ? null
+            : strict(new ResultType(type), arguments);
+    }
+
+    /**
+     * The result of {@code round}, whose value has to state a numeric type:
+     * PostgreSQL 16 rounds a {@code numeric} to a {@code numeric} and resolves
+     * every other numeric type to the {@code double precision} it prefers,
+     * while the two-argument form is defined for a {@code numeric} value alone
+     * and takes a {@code smallint} or an {@code integer} scale.
+     */
+    private Result rounded(List<Argument> arguments) {
+        if (arguments.isEmpty() || arguments.size() > 2) {
+            return null;
+        }
+
+        ColumnType value = numericType(arguments.get(0));
+
+        if (value == null) {
+            return null;
+        }
+
+        if (arguments.size() == 1) {
+            return strict(
+                value == ColumnType.DECIMAL
+                    ? NUMERIC
+                    : DOUBLE_PRECISION,
+                arguments
+            );
+        }
+
+        if (value != ColumnType.DECIMAL) {
+            return null;
+        }
+
+        List<Argument> scale = accepted(
+            arguments.subList(1, 2),
+            1,
+            LOCK_KEY_PAIR_TYPES,
+            null
+        );
+
+        return scale == null
+            ? null
+            : strict(NUMERIC, read(List.of(arguments.get(0)), scale));
+    }
+
+    /**
+     * The result of {@code concat}, which is a {@code text} of one or more
+     * arguments of any kind and never {@code NULL}, because PostgreSQL 16 skips
+     * a {@code NULL} argument rather than returning one.
+     */
+    private Result concatenated(List<Argument> arguments) {
+        return arguments.isEmpty()
+            ? null
+            : new Result(TEXT, true);
+    }
+
+    /**
+     * The result of {@code split_part}, whose string and delimiter are accepted
+     * as {@code lower}'s argument is and whose field is a {@code smallint} or an
+     * {@code integer}.
+     */
+    private Result splitPart(List<Argument> arguments) {
+        if (arguments.size() != 3) {
+            return null;
+        }
+
+        List<Argument> strings = accepted(arguments.subList(0, 2), 2, TEXT_TYPES, null);
+        List<Argument> field = accepted(arguments.subList(2, 3), 1, LOCK_KEY_PAIR_TYPES, null);
+
+        return strings == null || field == null
+            ? null
+            : strict(TEXT, read(strings, field));
+    }
+
+    /**
+     * The result of {@code regexp_replace}, whose string, pattern, replacement,
+     * and flags are each accepted as {@code lower}'s argument is.
+     */
+    private Result replaced(List<Argument> arguments) {
+        if (arguments.size() < 3 || arguments.size() > 4) {
+            return null;
+        }
+
+        return strict(TEXT, accepted(arguments, arguments.size(), TEXT_TYPES, null));
+    }
+
+    /**
+     * The result of {@code to_char}, whose value has to state one of the types
+     * PostgreSQL 16 formats and whose format is accepted as {@code lower}'s
+     * argument is.
+     */
+    private Result formatted(List<Argument> arguments) {
+        if (arguments.size() != 2) {
+            return null;
+        }
+
+        List<Argument> value = values(
+            arguments.subList(0, 1),
+            type -> !type.array() && FORMATTED_TYPES.contains(type.type())
+        );
+
+        List<Argument> format = accepted(arguments.subList(1, 2), 1, TEXT_TYPES, null);
+
+        return value == null || format == null
+            ? null
+            : strict(TEXT, read(value, format));
+    }
+
+    /**
+     * The result of {@code extract}, which is the {@code numeric} PostgreSQL 16
+     * returns for every field: the field itself is the string constant the
+     * grammar writes, and the source has to state one of the types a field is
+     * read from.
+     */
+    private Result extracted(List<Argument> arguments) {
+        if (arguments.size() != 2) {
+            return null;
+        }
+
+        List<Argument> field = accepted(arguments.subList(0, 1), 1, TEXT_TYPES, null);
+
+        List<Argument> source = values(
+            arguments.subList(1, 2),
+            type -> !type.array() && EXTRACTED_TYPES.contains(type.type())
+        );
+
+        return field == null || source == null
+            ? null
+            : strict(NUMERIC, read(field, source));
+    }
+
+    /**
+     * The result of {@code to_jsonb}, which is a {@code jsonb} of one value of
+     * any type and is strict.
+     */
+    private Result converted(List<Argument> arguments) {
+        return strict(JSONB, values(arguments, type -> true));
+    }
+
+    /**
+     * The result of {@code jsonb_agg}, which is a {@code jsonb} of one value of
+     * any type and is nullable however that value reads, because the aggregate
+     * returns {@code NULL} over no row.
+     */
+    private Result collected(List<Argument> arguments) {
+        return values(arguments, type -> true) == null
+            ? null
+            : new Result(JSONB, false);
+    }
+
+    /**
+     * The result of {@code jsonb_build_object}, which is a {@code jsonb} of an
+     * even number of arguments of any kind, the empty object included, and never
+     * {@code NULL}.
+     */
+    private Result builtObject(List<Argument> arguments) {
+        return arguments.size() % 2 == 0
+            ? new Result(JSONB, true)
+            : null;
+    }
+
+    /**
+     * The result of {@code array_length}, whose array has to state an array type
+     * and whose dimension is a {@code smallint} or an {@code integer}. It is
+     * nullable however its arguments read, because an array holds no such
+     * dimension.
+     */
+    private Result arrayLength(List<Argument> arguments) {
+        if (arguments.size() != 2) {
+            return null;
+        }
+
+        List<Argument> array = values(arguments.subList(0, 1), ResultType::array);
+        List<Argument> dimension = accepted(
+            arguments.subList(1, 2),
+            1,
+            LOCK_KEY_PAIR_TYPES,
+            null
+        );
+
+        return array == null || dimension == null
+            ? null
+            : new Result(INTEGER, false);
+    }
+
+    /**
+     * The result of {@code cardinality}, which counts the elements of one array
+     * and is strict.
+     */
+    private Result counted(List<Argument> arguments) {
+        return strict(INTEGER, values(arguments, ResultType::array));
+    }
+
+    /**
+     * The result of {@code nullif}, which PostgreSQL 16 returns as its
+     * {@code =} reads the first operand: its stated type, with a scalar
+     * {@code varchar} read as the {@code text} the comparison resolves to, and
+     * no result at all where that comparison is one PostgreSQL defines none of,
+     * which {@code json} and {@code cidr} are. It is nullable, because the
+     * equal case returns {@code NULL}.
+     */
+    private Result nulled(List<Argument> arguments) {
+        if (arguments.size() != 2 || arguments.get(0).kind() != Kind.TYPED) {
+            return null;
+        }
+
+        ResultType type = comparedType(arguments.get(0).type());
+
+        if (type.type() == ColumnType.JSON || type.type() == ColumnType.CIDR) {
+            return null;
+        }
+
+        return comparable(type, arguments.get(1))
+            ? new Result(type, false)
+            : null;
+    }
+
+    /**
+     * The type one {@code nullif} operand is compared as, which reads a scalar
+     * {@code varchar} of no blank-padded spelling as the {@code text} its
+     * {@code =} resolves to and every other type as itself, so that a
+     * {@code text} and such a {@code varchar} are one type here.
+     */
+    private ResultType comparedType(ResultType type) {
+        return !type.array() && !type.blankPadded() && type.type() == ColumnType.VARCHAR
+            ? TEXT
+            : type;
+    }
+
+    /**
+     * Reports whether one second {@code nullif} argument is one PostgreSQL 16
+     * compares with the first without converting it: an untyped literal, which
+     * takes the first argument's type; the same compared type; or, beside a
+     * numeric first argument, a numeric one of the same family, which
+     * PostgreSQL compares across, or one no wider, which it widens to the first
+     * argument's own type.
+     */
+    private boolean comparable(ResultType type, Argument other) {
+        if (other.kind() == Kind.LITERAL) {
+            return true;
+        }
+
+        if (other.kind() != Kind.TYPED) {
+            return false;
+        }
+
+        ResultType compared = comparedType(other.type());
+
+        if (type.equals(compared)) {
+            return true;
+        }
+
+        int value = numericRank(type);
+        int rank = numericRank(compared);
+
+        if (value < 0 || rank < 0) {
+            return false;
+        }
+
+        return rank <= value || sameFamily(type.type(), compared.type());
+    }
+
+    /** Reports whether two scalar numeric types are of one numeric family. */
+    private boolean sameFamily(ColumnType type, ColumnType other) {
+        return NUMERIC_FAMILIES.stream()
+            .anyMatch(family -> family.contains(type) && family.contains(other));
+    }
+
+    /**
+     * How wide one scalar numeric type is, widest last, and {@code -1} for every
+     * type a common type widens through none of.
+     */
+    private int numericRank(ResultType type) {
+        return type.array()
+            ? -1
+            : NUMERIC_WIDENING.indexOf(type.type());
+    }
+
+    /**
+     * The scalar numeric type one argument states, and {@code null} for an
+     * argument that states another type and for one that states none at all,
+     * which a position the result type is read from accepts no argument of.
+     */
+    private ColumnType numericType(Argument argument) {
+        if (argument.kind() != Kind.TYPED) {
+            return null;
+        }
+
+        ColumnType type = scalarType(argument);
+
+        return type != null && NUMERIC_WIDENING.contains(type)
+            ? type
+            : null;
+    }
+
+    /**
+     * The value arguments of one call whose result the position rather than the
+     * arguments states, each accepted where {@code accepts} reads the type it
+     * states, and {@code null} where the argument list is not one argument or
+     * the one argument is not one such a position takes.
+     *
+     * <p>An argument of no type is accepted and read as nullable, because it
+     * reaches the database as written and PostgreSQL rather than sqlcj states
+     * what it returns. A string literal, {@code NULL}, and an uncast
+     * placeholder state no type at all, and each such position is one of
+     * several PostgreSQL 16 defines, so none of them is accepted and the call is
+     * left untyped instead.
+     */
+    private List<Argument> values(List<Argument> arguments, Predicate<ResultType> accepts) {
+        if (arguments.size() != 1) {
+            return null;
+        }
+
+        Argument argument = arguments.get(0);
+
+        return switch (argument.kind()) {
+            case TYPED -> accepts.test(argument.type())
+                ? arguments
+                : null;
+            case UNTYPED -> arguments;
+            default -> null;
+        };
+    }
+
+    /** The arguments of two accepted argument lists, in that order. */
+    private List<Argument> read(List<Argument> arguments, List<Argument> others) {
+        List<Argument> read = new ArrayList<>(arguments);
+
+        read.addAll(others);
+
+        return read;
+    }
+
+    /**
      * The arguments of one call whose result does not depend on them, each read
      * at a position that accepts {@code types} and states
      * {@code placeholderType} for a placeholder, and {@code null} where the
@@ -560,7 +1072,36 @@ final class FunctionCatalogue {
         PLAIN,
 
         /** A call written with {@code OVER}, such as {@code rank() OVER ()}. */
-        WINDOW
+        WINDOW,
+
+        /**
+         * A plain call written with {@code VARIADIC}, such as
+         * {@code concat(VARIADIC xs)}, which passes one array as the arguments
+         * themselves.
+         */
+        VARIADIC,
+
+        /**
+         * A call PostgreSQL's grammar writes as syntax of its own, such as
+         * {@code nullif(x, y)}, {@code current_date}, and
+         * {@code extract(field FROM source)}, which the catalogue reads from the
+         * node it is rather than from a written name.
+         */
+        SYNTAX
+    }
+
+    /** The functions of the catalogue one reading of a call sees. */
+    enum Reading {
+
+        /**
+         * The functions the catalogue held before the added ones, which a caller
+         * reads a call in first, so that a call these functions state a result
+         * of keeps exactly that result.
+         */
+        EARLIER,
+
+        /** Every function the catalogue holds. */
+        ALL
     }
 
     /** What one analyzed argument states about its type. */

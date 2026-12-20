@@ -160,14 +160,17 @@ class FunctionCatalogueIntegrationTest {
             PreparedStatement insert = connection.prepareStatement(
                 """
                     INSERT INTO events
-                        (id, label, nickname, code, score, visits, total, amount,
-                         at_day, at_local, at_zoned, span)
-                    VALUES (1, 'Alpha', 'Ally', 'AA  ', 1, 10, 100, 1.50,
-                            '2026-01-02', '2026-01-02 10:30', '2026-01-02 10:30+00', '25 hours'),
-                           (2, 'Beta', NULL, NULL, NULL, 20, NULL, NULL,
-                            NULL, NULL, '2026-01-03 10:30+00', NULL),
-                           (3, 'Gamma', 'Gam', 'CC  ', 3, 30, 300, 3.50,
-                            '2026-01-04', '2026-01-04 10:30', '2026-01-04 10:30+00', '2 hours')"""
+                        (id, label, nickname, code, score, visits, total, amount, weight,
+                         at_day, at_local, at_zoned, span, avatar, labels)
+                    VALUES (1, 'Alpha', 'Ally', 'AA  ', 1, 10, 100, 1.50, 2.5,
+                            '2026-01-02', '2026-01-02 10:30', '2026-01-02 10:30+00', '25 hours',
+                            '\\x0102', ARRAY['alpha', 'first']),
+                           (2, 'Beta', NULL, NULL, NULL, 20, NULL, NULL, NULL,
+                            NULL, NULL, '2026-01-03 10:30+00', NULL,
+                            NULL, NULL),
+                           (3, 'Gamma', 'Gam', 'CC  ', 3, 30, 300, 3.50, -3.5,
+                            '2026-01-04', '2026-01-04 10:30', '2026-01-04 10:30+00', '2 hours',
+                            '\\x030405', ARRAY['gamma'])"""
             )
         ) {
             assertEquals(3, insert.executeUpdate());
@@ -413,6 +416,118 @@ class FunctionCatalogueIntegrationTest {
                     "lastScore"
                 )
             );
+
+            assertEquals(
+                List.of(
+                    "5 A Alpho Alpha-1 2",
+                    "4 Beta Beto Beta- null",
+                    "5 Gamma Gomma Gamma-3 3"
+                ),
+                rows(
+                    repository,
+                    "listEventTexts",
+                    "labelLength",
+                    "firstPart",
+                    "replaced",
+                    "joined",
+                    "avatarLength"
+                ),
+                "a concat of a NULL argument reads the text around it rather than null"
+            );
+
+            assertEquals(
+                List.of("set set", "null null", "set set"),
+                presence(repository, "listEventTexts", "avatarHash", "avatarLength"),
+                "md5 and length of a NULL bytea read null"
+            );
+
+            assertEquals(
+                List.of(
+                    "1 1.50 2.5 2 1.5 10.0 2.0",
+                    "null null null null null 20.0 null",
+                    "3 3.50 3.5 4 3.5 30.0 -4.0"
+                ),
+                rows(
+                    repository,
+                    "listEventNumbers",
+                    "absoluteScore",
+                    "absoluteAmount",
+                    "absoluteWeight",
+                    "roundedAmount",
+                    "roundedTenth",
+                    "roundedVisits",
+                    "roundedWeight"
+                )
+            );
+
+            assertEquals(
+                List.of(
+                    "1.50 2026-01-02 2026",
+                    "null null null",
+                    "3.50 2026-01-04 2026"
+                ),
+                rows(repository, "listEventFormats", "amountText", "dayText", "dayYear")
+            );
+
+            assertEquals(
+                List.of("set", "set", "set"),
+                presence(repository, "listEventFormats", "zonedEpoch"),
+                "an extract of a NOT NULL timestamptz is non-null"
+            );
+
+            assertNotNull(invoke(repository, "selectToday"), "current_date is never null");
+
+            assertEquals(
+                List.of(
+                    "\"Alpha\" {\"label\": \"Alpha\"}", "\"Beta\" {\"label\": \"Beta\"}",
+                    "\"Gamma\" {\"label\": \"Gamma\"}"
+                ),
+                rows(repository, "listEventDocuments", "labelJson", "labelObject")
+            );
+
+            assertEquals(
+                List.of("set", "set", "set"),
+                presence(repository, "listEventDocuments", "rowJson"),
+                "to_jsonb of a whole row reads the row itself"
+            );
+
+            assertEquals(
+                "[\"Alpha\", \"Beta\", \"Gamma\"]",
+                component(invoke(repository, "collectEventLabels"), "collectedLabels")
+            );
+
+            assertNull(
+                component(invoke(repository, "collectNoEventLabels"), "collectedLabels"),
+                "a jsonb_agg over no row reads null"
+            );
+
+            assertEquals(
+                List.of("2 2", "null null", "1 1"),
+                rows(repository, "listEventArrays", "labelCount", "labelSize"),
+                "array_length and cardinality of a NULL array read null"
+            );
+
+            assertEquals(
+                List.of(
+                    "null null 10",
+                    "null null 20",
+                    "null Gam 30"
+                ),
+                rows(
+                    repository,
+                    "listEventAlternatives",
+                    "blankedLabel",
+                    "otherNickname",
+                    "nonzeroVisits"
+                ),
+                "a nullif of two equal values reads null"
+            );
+
+            assertEquals(
+                List.of("null", "null", "set"),
+                presence(repository, "listEventAlternatives", "otherCode"),
+                "a nullif of a char(n) reads the padded value it compares"
+            );
         }
     }
 
@@ -584,6 +699,94 @@ class FunctionCatalogueIntegrationTest {
                 new ExpectedColumn("previousOrZero", "Integer", true, "previous_or_zero", "int4"),
                 new ExpectedColumn("firstScore", "Short", true, "first_score", "int2"),
                 new ExpectedColumn("lastScore", "Short", true, "last_score", "int2")
+            )
+        );
+
+        results.put(
+            "ListEventTexts",
+            List.of(
+                new ExpectedColumn("labelLength", "Integer", false, "label_length", "int4"),
+                new ExpectedColumn("labelHash", "String", false, "label_hash", "text"),
+                new ExpectedColumn("avatarLength", "Integer", true, "avatar_length", "int4"),
+                new ExpectedColumn("avatarHash", "String", true, "avatar_hash", "text"),
+                new ExpectedColumn("firstPart", "String", false, "first_part", "text"),
+                new ExpectedColumn("replaced", "String", false, "replaced", "text"),
+                new ExpectedColumn("joined", "String", false, "joined", "text")
+            )
+        );
+
+        results.put(
+            "ListEventNumbers",
+            List.of(
+                new ExpectedColumn("absoluteScore", "Short", true, "absolute_score", "int2"),
+                new ExpectedColumn(
+                    "absoluteAmount",
+                    "BigDecimal",
+                    true,
+                    "absolute_amount",
+                    "numeric"
+                ),
+                new ExpectedColumn("absoluteWeight", "Double", true, "absolute_weight", "float8"),
+                new ExpectedColumn("roundedAmount", "BigDecimal", true, "rounded_amount", "numeric"),
+                new ExpectedColumn("roundedTenth", "BigDecimal", true, "rounded_tenth", "numeric"),
+                new ExpectedColumn("roundedVisits", "Double", false, "rounded_visits", "float8"),
+                new ExpectedColumn("roundedWeight", "Double", true, "rounded_weight", "float8")
+            )
+        );
+
+        results.put(
+            "ListEventFormats",
+            List.of(
+                new ExpectedColumn("amountText", "String", true, "amount_text", "text"),
+                new ExpectedColumn("dayText", "String", true, "day_text", "text"),
+                new ExpectedColumn("dayYear", "BigDecimal", true, "day_year", "numeric"),
+                new ExpectedColumn("zonedEpoch", "BigDecimal", false, "zoned_epoch", "numeric")
+            )
+        );
+
+        results.put(
+            "SelectToday",
+            List.of(new ExpectedColumn("today", "LocalDate", false, "today", "date"))
+        );
+
+        results.put(
+            "ListEventDocuments",
+            List.of(
+                new ExpectedColumn("labelJson", "String", false, "label_json", "jsonb"),
+                new ExpectedColumn("rowJson", "String", true, "row_json", "jsonb"),
+                new ExpectedColumn("labelObject", "String", false, "label_object", "jsonb")
+            )
+        );
+
+        results.put(
+            "CollectEventLabels",
+            List.of(
+                new ExpectedColumn("collectedLabels", "String", true, "collected_labels", "jsonb")
+            )
+        );
+
+        results.put(
+            "CollectNoEventLabels",
+            List.of(
+                new ExpectedColumn("collectedLabels", "String", true, "collected_labels", "jsonb")
+            )
+        );
+
+        results.put(
+            "ListEventArrays",
+            List.of(
+                new ExpectedColumn("labelCount", "Integer", true, "label_count", "int4"),
+                new ExpectedColumn("labelSize", "Integer", true, "label_size", "int4")
+            )
+        );
+
+        results.put(
+            "ListEventAlternatives",
+            List.of(
+                new ExpectedColumn("blankedLabel", "String", true, "blanked_label", "text"),
+                new ExpectedColumn("otherNickname", "String", true, "other_nickname", "text"),
+                new ExpectedColumn("otherCode", "String", true, "other_code", "bpchar"),
+                new ExpectedColumn("nonzeroVisits", "Integer", true, "nonzero_visits", "int4")
             )
         );
 

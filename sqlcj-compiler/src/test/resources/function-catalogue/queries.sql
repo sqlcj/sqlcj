@@ -92,3 +92,66 @@ SELECT lag(score) OVER (ORDER BY id)       AS previous_score,
        last_value(score) OVER (ORDER BY id) AS last_score
 FROM events
 ORDER BY id;
+
+-- name: ListEventTexts :many
+SELECT length(label)                   AS label_length,
+       md5(label)                      AS label_hash,
+       length(avatar)                  AS avatar_length,
+       md5(avatar)                     AS avatar_hash,
+       split_part(label, 'l', 1)       AS first_part,
+       regexp_replace(label, 'a', 'o') AS replaced,
+       concat(label, '-', score)       AS joined
+FROM events
+ORDER BY id;
+
+-- name: ListEventNumbers :many
+SELECT abs(score)       AS absolute_score,
+       abs(amount)      AS absolute_amount,
+       abs(weight)      AS absolute_weight,
+       round(amount)    AS rounded_amount,
+       round(amount, 1) AS rounded_tenth,
+       round(visits)    AS rounded_visits,
+       round(weight)    AS rounded_weight
+FROM events
+ORDER BY id;
+
+-- name: ListEventFormats :many
+SELECT to_char(amount, 'FM999999.00') AS amount_text,
+       to_char(at_day, 'YYYY-MM-DD')  AS day_text,
+       extract(YEAR FROM at_day)      AS day_year,
+       extract(EPOCH FROM at_zoned)   AS zoned_epoch
+FROM events
+ORDER BY id;
+
+-- name: SelectToday :one
+SELECT current_date AS today;
+
+-- name: ListEventDocuments :many
+SELECT to_jsonb(label)                    AS label_json,
+       to_jsonb(e)                        AS row_json,
+       jsonb_build_object('label', label) AS label_object
+FROM events e
+ORDER BY id;
+
+-- name: CollectEventLabels :one
+SELECT jsonb_agg(label) AS collected_labels
+FROM events;
+
+-- name: CollectNoEventLabels :one
+SELECT jsonb_agg(label) AS collected_labels
+FROM events
+WHERE id < 0;
+
+-- name: ListEventArrays :many
+SELECT array_length(labels, 1) AS label_count,
+       cardinality(labels)     AS label_size
+FROM events
+ORDER BY id;
+
+-- name: ListEventAlternatives :many
+SELECT nullif(label, label)     AS blanked_label,
+       nullif(nickname, 'Ally') AS other_nickname,
+       nullif(code, 'AA  ')     AS other_code,
+       nullif(visits, 0)        AS nonzero_visits
+FROM events
+ORDER BY id;

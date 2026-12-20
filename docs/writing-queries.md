@@ -89,8 +89,13 @@ A read may use:
   nullable, each also under an alias and without a cast — of the JSON reads
   `->>` and `#>>` on a JSON value, which are `text`, of `->` and `#>` on a
   `jsonb` value, which are `jsonb`, and of `unnest` of an array column, which is
-  that column's element type, each always nullable and under an alias — and of
-  every other expression whose type a cast and an alias state, such as
+  that column's element type, each always nullable and under an alias — of a
+  call of `length`, `md5`, `abs`, `round`, `concat`, `split_part`,
+  `regexp_replace`, `to_char`, `extract`, `current_date`, `nullif`, `to_jsonb`,
+  `jsonb_build_object`, `jsonb_agg`, `array_length`, or `cardinality` of the
+  arguments PostgreSQL 16 defines it for, which is that call's own type and
+  nullness, again under an alias and without a cast — and of every other
+  expression whose type a cast and an alias state, such as
   `count(*)::bigint AS total`;
 - a `WHERE` clause combining `=`, `<>`, `>`, `>=`, `<`, `<=`, `IN` with a fixed
   list, `LIKE` and `ILIKE`, the regular-expression matches `~`, `~*`, `!~`, and
