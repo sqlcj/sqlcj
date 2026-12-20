@@ -53,8 +53,11 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Proves that every select-list literal, boolean expression, concatenation,
- * {@code CASE}, and scalar subquery this subset types compiles without a cast
- * and carries the type and the nullness
+ * {@code CASE}, scalar subquery, {@code jsonb} element access, and
+ * {@code unnest} this subset types compiles without a cast, that an uncast
+ * placeholder written as {@code = ANY} or {@code <> ALL} of an array column
+ * binds that column's element type, and that each carries the type and the
+ * nullness
  * PostgreSQL 16 returns: the fixture's queries generate a repository that
  * compiles, each result's Java type and nullness is asserted, the driver reports
  * for each result column the type sqlcj analyzed, every query runs against a
@@ -161,19 +164,22 @@ class SelectExpressionsIntegrationTest {
                     INSERT INTO items
                         (id, label, note, name, code, pad, handle, nickname,
                          score, rating, active, flagged, document, extra,
-                         tags, topics, labels)
+                         tags, topics, labels, ranks)
                     VALUES (1, 'Alpha', 'Alpha note', 'Ann', 'AN', 'abcd', 'ann', 'annie',
                             1, 1, true, true,
                             '{"kind": "a"}', '{"kind": "a"}',
-                            ARRAY['kind'], ARRAY['kind', 'other'], ARRAY['kind']),
+                            ARRAY['kind'], ARRAY['kind', 'other'], ARRAY['kind'],
+                            ARRAY[1, NULL]),
                            (2, 'Beta', NULL, 'Bob', NULL, 'efgh', 'bob', NULL,
                             2, NULL, false, NULL,
                             '{"kind": "a"}', NULL,
-                            ARRAY['kind'], ARRAY['kind'], NULL),
+                            ARRAY['kind'], ARRAY['kind'], NULL,
+                            NULL),
                            (3, 'Gamma', 'Gamma note', 'Cat', 'CT', 'ijkl', 'cat', 'kitty',
                             3, 3, true, false,
                             '{"kind": "a"}', '{"other": "b"}',
-                            ARRAY['kind'], ARRAY['kind'], ARRAY['other'])"""
+                            ARRAY['kind'], ARRAY['kind'], ARRAY['other'],
+                            ARRAY[3])"""
             )
         ) {
             assertEquals(3, insert.executeUpdate());
@@ -483,6 +489,48 @@ class SelectExpressionsIntegrationTest {
                 ),
                 "a scalar subquery reads null where its own row holds NULL"
             );
+
+            assertEquals(
+                List.of(
+                    "\"a\" null \"a\" null \"a\"",
+                    "\"a\" null \"a\" null null",
+                    "\"a\" null \"a\" null null"
+                ),
+                rows(
+                    repository,
+                    "readDocuments",
+                    "kind",
+                    "element",
+                    "kindPath",
+                    "nested",
+                    "extraKind"
+                ),
+                "a jsonb element access reads null for a key, an index, or a path it does not hold"
+            );
+
+            assertEquals(
+                List.of("kind", "kind", "kind"),
+                rows(repository, "unnestTags", "tag"),
+                "unnest reads one row per element of every array"
+            );
+
+            assertEquals(
+                List.of("1", "null", "3"),
+                rows(repository, "unnestRanks", "ranked"),
+                "unnest reads null for a NULL element and no row for a NULL array"
+            );
+
+            assertEquals(
+                List.of(1L, 2L, 3L),
+                invoke(repository, "listTagged", "kind"),
+                "a placeholder typed by = ANY binds the array's element type"
+            );
+
+            assertEquals(
+                List.of("1 false", "2 null", "3 true"),
+                rows(repository, "checkUnranked", List.of(1), "id", "unranked"),
+                "a placeholder typed by <> ALL reads null where the array itself is NULL"
+            );
         }
     }
 
@@ -657,7 +705,46 @@ class SelectExpressionsIntegrationTest {
             )
         );
 
+        results.put(
+            "ReadDocuments",
+            List.of(
+                jsonbColumn("kind", "kind"),
+                jsonbColumn("element", "element"),
+                jsonbColumn("kindPath", "kind_path"),
+                jsonbColumn("nested", "nested"),
+                jsonbColumn("extraKind", "extra_kind")
+            )
+        );
+
+        results.put("UnnestTags", List.of(textColumn("tag", true)));
+
+        results.put(
+            "UnnestRanks",
+            List.of(new ExpectedColumn("ranked", "Integer", true, "ranked", "int4"))
+        );
+
+        results.put(
+            "ListTagged",
+            List.of(new ExpectedColumn("id", "Long", false, "id", "int8"))
+        );
+
+        results.put(
+            "CheckUnranked",
+            List.of(
+                new ExpectedColumn("id", "Long", false, "id", "int8"),
+                booleanColumn("unranked", true)
+            )
+        );
+
         return results;
+    }
+
+    /**
+     * One expected {@code jsonb} result column, which every element access is,
+     * and which is always nullable.
+     */
+    private static ExpectedColumn jsonbColumn(String name, String alias) {
+        return new ExpectedColumn(name, "String", true, alias, "jsonb");
     }
 
     /** One expected {@code text} result column whose alias is its own name. */
@@ -682,6 +769,8 @@ class SelectExpressionsIntegrationTest {
         parameters.put("CheckAbove", List.of(new ExpectedParameter("Integer", 1)));
         parameters.put("ClassifyItems", List.of(new ExpectedParameter("Integer", 1)));
         parameters.put("SummariseItems", List.of(new ExpectedParameter("Long", 2L)));
+        parameters.put("ListTagged", List.of(new ExpectedParameter("String", "kind")));
+        parameters.put("CheckUnranked", List.of(new ExpectedParameter("Integer", 1)));
 
         return parameters;
     }

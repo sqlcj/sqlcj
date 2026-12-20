@@ -86,13 +86,17 @@ A read may use:
   non-null exactly where PostgreSQL returns no `NULL` for it — of a `||` of two
   text values, which is `text`, of a `CASE` whose results state one type, and of
   a scalar subquery of one column, which is that column's type and always
-  nullable, each also under an alias and without a cast — and of every
-  other expression whose type a cast and an alias state, such as
+  nullable, each also under an alias and without a cast — of the JSON reads
+  `->>` and `#>>` on a JSON value, which are `text`, of `->` and `#>` on a
+  `jsonb` value, which are `jsonb`, and of `unnest` of an array column, which is
+  that column's element type, each always nullable and under an alias — and of
+  every other expression whose type a cast and an alias state, such as
   `count(*)::bigint AS total`;
 - a `WHERE` clause combining `=`, `<>`, `>`, `>=`, `<`, `<=`, `IN` with a fixed
   list, `LIKE` and `ILIKE`, the regular-expression matches `~`, `~*`, `!~`, and
-  `!~*`, `BETWEEN`, `IS NULL`, `IS DISTINCT FROM`, and `= ANY` with one list
-  parameter, joined by `AND`, `OR`, `NOT`, and parentheses, with `EXISTS` and
+  `!~*`, `BETWEEN`, `IS NULL`, `IS DISTINCT FROM`, `= ANY` with one list
+  parameter, and a placeholder written `= ANY` or `<> ALL` an array column,
+  joined by `AND`, `OR`, `NOT`, and parentheses, with `EXISTS` and
   `IN (SELECT ...)` subqueries;
 - `ORDER BY` over direct columns, `LIMIT` and `OFFSET`, `UNION`, `INTERSECT`,
   and `EXCEPT`, and a `WITH` list, `RECURSIVE` included.
@@ -125,7 +129,9 @@ every position it is written at.
 
 - The Java type of a placeholder is the type of the column it is compared with,
   assigned to, or inserted into, and a `LIMIT` or `OFFSET` placeholder is an
-  `Integer`.
+  `Integer`. A placeholder written `:p = ANY(column)` or `:p <> ALL(column)` of
+  an array column is that column's element type instead, because PostgreSQL
+  compares the bound value with one element.
 - A placeholder written as the direct operand of `::type` or
   `CAST(... AS type)` is typed by that cast instead, wherever it stands. A
   named cast placeholder keeps its own name; an indexed one keeps the name of

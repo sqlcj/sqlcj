@@ -42,12 +42,22 @@ final class Placeholders {
     private final Map<Integer, QueryParameter> typedOccurrences = new LinkedHashMap<>();
 
     /**
-     * The occurrences a clause typed only where no other clause and no cast
-     * states a type for their parameter, by where their placeholder stands,
-     * which are the occurrences a {@code HAVING} comparison types from the
-     * aggregate it compares.
+     * The occurrences a {@code HAVING} comparison typed from the aggregate it
+     * compares, by where their placeholder stands, which are read only where no
+     * other clause, no cast, and no catalogue argument position states a type
+     * for their parameter.
      */
     private final Map<Integer, QueryParameter> deferredOccurrences = new LinkedHashMap<>();
+
+    /**
+     * The occurrences a {@code = ANY} or {@code <> ALL} comparison typed from
+     * the array column it compares, by where their placeholder stands, which are
+     * read only where no other clause, no cast, no catalogue argument position,
+     * and no {@code HAVING} comparison states a type for their parameter. They
+     * are kept apart from the {@code HAVING} occurrences, because the two rules
+     * are read in that order.
+     */
+    private final Map<Integer, QueryParameter> arrayElementOccurrences = new LinkedHashMap<>();
 
     Placeholders(
         List<String> names,
@@ -171,6 +181,23 @@ final class Placeholders {
     }
 
     /**
+     * Records the parameter occurrence one {@code = ANY} or {@code <> ALL}
+     * comparison typed from the array column it compares, which types its
+     * parameter only where no other clause, no cast, no catalogue argument
+     * position, and no {@code HAVING} comparison states a type for it. Each
+     * placeholder occurrence stands in one comparison, so typing one twice is a
+     * defect of this analyzer.
+     */
+    void recordArrayElement(Placeholder placeholder, QueryParameter occurrence) {
+        if (arrayElementOccurrences.put(placeholder.location(), occurrence) != null) {
+            throw new IllegalStateException(
+                "Placeholder %s was typed twice against an array column."
+                    .formatted(placeholder.spelled())
+            );
+        }
+    }
+
+    /**
      * Takes the occurrence a clause typed for one placeholder, and {@code null}
      * when no clause typed it.
      */
@@ -186,6 +213,16 @@ final class Placeholders {
      */
     QueryParameter deferred(ParamRef placeholder) {
         return deferredOccurrences.get(placeholder.location());
+    }
+
+    /**
+     * The occurrence a {@code = ANY} or {@code <> ALL} comparison typed for one
+     * placeholder from the array column it compares, and {@code null} when none
+     * did. Such an occurrence is read last of all, so one the parameter does not
+     * need is left unread.
+     */
+    QueryParameter arrayElement(ParamRef placeholder) {
+        return arrayElementOccurrences.get(placeholder.location());
     }
 
     /**

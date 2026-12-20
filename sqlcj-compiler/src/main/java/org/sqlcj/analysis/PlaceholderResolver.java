@@ -30,6 +30,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -169,9 +170,12 @@ final class PlaceholderResolver {
      * type, and is named after its own placeholder as a cast-typed one is; and
      * an occurrence of a parameter no such position typed either is typed by
      * the aggregate a {@code HAVING} comparison compares it with, and is named
-     * after that aggregate's own column.
+     * after that aggregate's own column; and an occurrence of a parameter no
+     * such comparison typed either is typed by the array column a {@code = ANY}
+     * or {@code <> ALL} comparison compares it with, and is named after that
+     * column.
      * Every remaining occurrence takes the parameter of the first occurrence of
-     * its own logical parameter, in textual order, that one of the four typed,
+     * its own logical parameter, in textual order, that one of the five typed,
      * wherever both stand, and sqlcj writes that parameter's type at it. A
      * logical parameter no occurrence types has no type to write, so the first
      * occurrence of such a parameter, in textual order, is rejected naming
@@ -209,6 +213,7 @@ final class PlaceholderResolver {
 
         typeCallArguments(reported, placeholders, occurrences, firstTyped, parsedSql.scanned());
         typeHavingComparisons(reported, placeholders, occurrences, firstTyped);
+        typeArrayComparisons(reported, placeholders, occurrences, firstTyped);
 
         List<Integer> writtenTypes = new ArrayList<>();
 
@@ -330,6 +335,52 @@ final class PlaceholderResolver {
             }
 
             QueryParameter typed = placeholders.deferred(occurrence.placeholder());
+
+            if (typed == null) {
+                continue;
+            }
+
+            occurrences.set(position, typed);
+            firstTyped.putIfAbsent(placeholder.index(), typed);
+        }
+    }
+
+    /**
+     * Types each remaining occurrence one {@code = ANY} or {@code <> ALL}
+     * comparison typed from the array column it compares, which executes as a
+     * bare {@code ?}, because PostgreSQL types the bound value from that array
+     * itself.
+     *
+     * <p>Such a comparison types a parameter only where no clause, no cast, no
+     * catalogue argument position, and no {@code HAVING} comparison typed any
+     * occurrence of it, so it is read after every one of them and a query that
+     * compiles without this rule keeps the parameter and the written cast it
+     * has. The first comparison in textual order is the one a later uncast
+     * occurrence elsewhere takes, and two comparisons of one parameter that
+     * state different element types are rejected as conflicting, as two
+     * catalogue positions are.
+     */
+    private void typeArrayComparisons(
+        List<PlaceholderOccurrence> reported,
+        Placeholders placeholders,
+        List<QueryParameter> occurrences,
+        Map<Integer, QueryParameter> firstTyped
+    ) {
+        Set<Integer> stated = new HashSet<>(firstTyped.keySet());
+
+        for (int position = 0; position < reported.size(); position++) {
+            if (occurrences.get(position) != null) {
+                continue;
+            }
+
+            PlaceholderOccurrence occurrence = reported.get(position);
+            Placeholder placeholder = placeholders.of(occurrence.placeholder());
+
+            if (stated.contains(placeholder.index())) {
+                continue;
+            }
+
+            QueryParameter typed = placeholders.arrayElement(occurrence.placeholder());
 
             if (typed == null) {
                 continue;
@@ -851,6 +902,7 @@ final class PlaceholderResolver {
             case AEXPR_BETWEEN, AEXPR_NOT_BETWEEN, AEXPR_BETWEEN_SYM, AEXPR_NOT_BETWEEN_SYM ->
                 resolveBetweenExpression(predicate, scope, analysis);
             case AEXPR_OP_ANY -> resolveAnyComparison(predicate, scope, analysis);
+            case AEXPR_OP_ALL -> resolveAllComparison(predicate, scope, analysis);
             case AEXPR_DISTINCT, AEXPR_NOT_DISTINCT ->
                 resolveParameterComparison(predicate, scope, analysis);
             case AEXPR_OP -> {
@@ -1475,6 +1527,11 @@ final class PlaceholderResolver {
      * Every other operator, and a call of a function named {@code any}, such as
      * {@code "ANY"(p)} or {@code pg_catalog.any(p)}, which PostgreSQL reads as a
      * plain call rather than as this operator, binds no list here.
+     *
+     * <p>Written the other way round, as {@code <placeholder> = ANY(column)},
+     * the same operator compares one bound value with the elements of an array
+     * column, so {@link #deferArrayElementParameter} types the placeholder from
+     * that column's element type instead.
      */
     private void resolveAnyComparison(A_Expr comparison, Scope scope, Analysis analysis) {
         Placeholders placeholders = analysis.placeholders();
@@ -1485,17 +1542,97 @@ final class PlaceholderResolver {
         resolveArithmeticParameters(left, scope, placeholders);
         resolveArithmeticParameters(right, scope, placeholders);
 
-        ColumnRef leftColumn = analyzer.sources.directColumn(left);
-
-        if (
-            !"=".equals(operatorName(comparison))
-                || leftColumn == null
-                || !bindsValue(right, placeholders)
-        ) {
+        if (!"=".equals(operatorName(comparison))) {
             return;
         }
 
-        resolveAnyListParameter(right, leftColumn, scope, placeholders);
+        ColumnRef leftColumn = analyzer.sources.directColumn(left);
+
+        if (leftColumn == null) {
+            deferArrayElementParameter(left, right, scope, placeholders);
+
+            return;
+        }
+
+        if (bindsValue(right, placeholders)) {
+            resolveAnyListParameter(right, leftColumn, scope, placeholders);
+        }
+    }
+
+    /**
+     * Resolves the parameter one {@code <placeholder> <> ALL(column)} comparison
+     * types, which is the only parameter rule of an {@code ALL} comparison:
+     * PostgreSQL compares the bound value with the elements of the array column,
+     * so the placeholder takes that column's element type. {@code !=} is stored
+     * as {@code <>}, so one name states both spellings, and every other operator
+     * leaves the placeholder needing a cast.
+     */
+    private void resolveAllComparison(A_Expr comparison, Scope scope, Analysis analysis) {
+        if (!"<>".equals(operatorName(comparison))) {
+            return;
+        }
+
+        deferArrayElementParameter(
+            comparison.lexpr(),
+            comparison.rexpr(),
+            scope,
+            analysis.placeholders()
+        );
+    }
+
+    /**
+     * Defers the parameter of one uncast placeholder compared with the elements
+     * of an array column, written {@code :p = ANY(column)} or
+     * {@code :p <> ALL(column)}: it takes the column's element type, its enum
+     * type and its blank-padded spelling included, is non-null as a compared
+     * value is, and is named after its own placeholder or else after the array
+     * column.
+     *
+     * <p>The column is looked up rather than required to resolve, because the
+     * comparison reaches the database as written, so a reference no level in
+     * scope has, a non-array column, and a column the schema recorded without a
+     * mapped type each state nothing and leave the placeholder needing a cast.
+     *
+     * <p>The parameter is deferred rather than recorded, because a clause, a
+     * cast, a catalogue argument position, or a {@code HAVING} comparison
+     * elsewhere in the query may state the type sqlcj writes at every occurrence
+     * of it.
+     */
+    private void deferArrayElementParameter(
+        Node value,
+        Node array,
+        Scope scope,
+        Placeholders placeholders
+    ) {
+        Placeholder placeholder = placeholders.of(value);
+        ColumnRef reference = analyzer.sources.directColumn(array);
+
+        if (placeholder == null || reference == null) {
+            return;
+        }
+
+        Optional<org.sqlcj.schema.Column> column = analyzer.sources.lookupColumn(reference, scope)
+            .map(ResolvedColumn::column)
+            .filter(found -> found.array() && found.type() != null);
+
+        if (column.isEmpty()) {
+            return;
+        }
+
+        org.sqlcj.schema.Column element = column.get();
+
+        placeholders.recordArrayElement(
+            placeholder,
+            toParameter(
+                placeholder,
+                element.name(),
+                element.type(),
+                element.enumType(),
+                false,
+                element.blankPadded(),
+                false
+            )
+        );
     }
 
     /**

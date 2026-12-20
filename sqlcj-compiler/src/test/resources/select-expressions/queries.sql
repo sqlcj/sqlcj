@@ -1,9 +1,10 @@
 -- One query per group of select-list literals, boolean expressions,
--- concatenations, CASE expressions, and scalar subqueries typed without a cast,
--- so PostgreSQL 16 states the type and the nullness sqlcj analyzed, with the
--- forms whose nullness depends on their operands written once over NOT NULL
--- operands and once over nullable ones, and the positions that name no result
--- column written without an alias.
+-- concatenations, CASE expressions, scalar subqueries, JSON element accesses,
+-- and unnest calls typed without a cast, beside the placeholders an array
+-- comparison types, so PostgreSQL 16 states the type and the nullness sqlcj
+-- analyzed, with the forms whose nullness depends on their operands written
+-- once over NOT NULL operands and once over nullable ones, and the positions
+-- that name no result column written without an alias.
 
 -- name: SelectLiterals :one
 SELECT 1                     AS small,
@@ -131,5 +132,34 @@ SELECT (SELECT count(*) FROM items i)                                     AS tot
        (SELECT i.pad FROM items i ORDER BY i.id LIMIT 1)                  AS first_pad,
        (SELECT min(i.label) FROM items i UNION SELECT min(j.label) FROM items j) AS any_label,
        (SELECT i.note FROM items i WHERE i.id = $1)                       AS picked_note
+FROM items
+ORDER BY id;
+
+-- name: ReadDocuments :many
+SELECT document -> 'kind'        AS kind,
+       document -> 0             AS element,
+       document #> '{kind}'      AS kind_path,
+       document -> 'kind' -> 'x' AS nested,
+       extra -> 'kind'           AS extra_kind
+FROM items
+ORDER BY id;
+
+-- name: UnnestTags :many
+SELECT unnest(tags) AS tag
+FROM items;
+
+-- name: UnnestRanks :many
+SELECT unnest(ranks) AS ranked
+FROM items;
+
+-- name: ListTagged :many
+SELECT id
+FROM items
+WHERE $1 = ANY(topics)
+ORDER BY id;
+
+-- name: CheckUnranked :many
+SELECT id,
+       $1 <> ALL(ranks) AS unranked
 FROM items
 ORDER BY id;
