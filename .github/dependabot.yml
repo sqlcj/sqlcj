@@ -5,20 +5,22 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
-      ignore:
-        # The Maven plugin is compiled against, and requires, the oldest
-        # Maven it supports; raising it is a deliberate decision.
-        - dependency-name: "org.apache.maven:maven-plugin-api"
-        - dependency-name: "org.apache.maven:maven-core"
-        # Error Prone 2.42.0 is the last release that runs on JDK 17,
-        # the build's baseline.
-        - dependency-name: "com.google.errorprone:error_prone_core"
-          versions: [ ">= 2.43.0" ]
+    ignore:
+      # The Maven plugin is compiled against, and requires, the oldest
+      # Maven it supports; raising it is a deliberate decision.
+      - dependency-name: "org.apache.maven:maven-plugin-api"
+      - dependency-name: "org.apache.maven:maven-core"
+      # Error Prone 2.42.0 is the last release that runs on JDK 17,
+      # the build's baseline.
+      - dependency-name: "com.google.errorprone:error_prone_core"
+        versions: [ ">= 2.43.0" ]
+
   # The Gradle plugin, which is a build of its own beside the reactor.
   - package-ecosystem: gradle
     directory: "/sqlcj-gradle-plugin"
     schedule:
       interval: weekly
+
   # The workflow actions, which are pinned by commit.
   - package-ecosystem: github-actions
     directory: "/"

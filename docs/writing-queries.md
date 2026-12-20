@@ -94,7 +94,11 @@ A read may use:
   `regexp_replace`, `to_char`, `extract`, `current_date`, `nullif`, `to_jsonb`,
   `jsonb_build_object`, `jsonb_agg`, `array_length`, or `cardinality` of the
   arguments PostgreSQL 16 defines it for, which is that call's own type and
-  nullness, again under an alias and without a cast — and of every other
+  nullness, again without a cast — a catalogue call, and an `EXISTS (...)`
+  written as the whole item, need no alias at all: each takes the name
+  PostgreSQL 16 gives its column, such as `btrim` for `trim(label)` and
+  `exists` for the `EXISTS`, and needs an alias only where another result
+  column of the same projection already has that name — and of every other
   expression whose type a cast and an alias state, such as
   `count(*)::bigint AS total`;
 - a `WHERE` clause combining `=`, `<>`, `>`, `>=`, `<`, `<=`, `IN` with a fixed
