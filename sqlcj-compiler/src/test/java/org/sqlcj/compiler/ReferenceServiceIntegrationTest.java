@@ -126,13 +126,6 @@ class ReferenceServiceIntegrationTest {
             "ListTasksByFirstLabel",
             "Cannot infer the type of :label in labels[1] = :label; "
                 + "state it with a cast, such as :label::<type>"
-        ),
-        new UnsupportedQuery(
-            "function_source.sql",
-            "ListTasksByIds",
-            "unnest(...) is a function source, which sqlcj does not model; "
-                + "insert many rows with a :batchexec INSERT ... VALUES query, "
-                + "or match a list with id = ANY(:ids)."
         )
     );
 

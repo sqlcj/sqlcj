@@ -7,6 +7,7 @@ import org.sqlcj.pgparser.nodes.ColumnRef;
 import org.sqlcj.pgparser.nodes.FuncCall;
 import org.sqlcj.pgparser.nodes.JoinExpr;
 import org.sqlcj.pgparser.nodes.JoinType;
+import org.sqlcj.pgparser.nodes.NamedArgExpr;
 import org.sqlcj.pgparser.nodes.Node;
 import org.sqlcj.pgparser.nodes.NodeList;
 import org.sqlcj.pgparser.nodes.RangeFunction;
@@ -155,17 +156,6 @@ final class SourceResolver {
         instead.""";
 
     /**
-     * The rejection of a source that calls {@code unnest}, which names the
-     * function as the query writes it. sqlcj models no function source at all,
-     * so the named fixes are the two shapes a set of rows is written in
-     * instead: a batch of {@code VALUES} rows for a write, and {@code = ANY}
-     * for a read that matches a list.
-     */
-    private static final String FUNCTION_SOURCE_REJECTION = """
-        %s(...) is a function source, which sqlcj does not model; insert many rows with a \
-        :batchexec INSERT ... VALUES query, or match a list with id = ANY(:ids).""";
-
-    /**
      * The rejection of a source that calls {@code generate_series}, which names
      * the function as the query writes it. sqlcj models no function source at
      * all, so the named fix is the recursive {@code WITH} query that produces
@@ -181,13 +171,67 @@ final class SourceResolver {
 
     /**
      * The rejection of a source that calls any other function, which names the
-     * function as the query writes it. sqlcj models no function source at all,
-     * and the two rejections above name the fix of the one function each of
-     * them states, so this one states only what a source may be instead.
+     * function as the query writes it. sqlcj models the {@code unnest} source
+     * alone, and the rejection above names the fix {@code generate_series} has,
+     * so this one states only what a source may be instead.
      */
     private static final String UNMODELED_FUNCTION_SOURCE_REJECTION = """
         %s(...) is a function source, which sqlcj does not model; a source must be a table, a \
-        view, a WITH query, or a subquery.""";
+        view, a WITH query, a subquery, or an unnest(...) call.""";
+
+    /**
+     * The rejection of a source written as {@code ROWS FROM (...)}, whatever
+     * functions it calls, which reads several functions side by side and pads
+     * the shorter ones with {@code NULL} rows. Each function is a source of its
+     * own instead, and the arrays {@code unnest} reads side by side are its own
+     * arguments, which is the {@code ROWS FROM} of {@code unnest} calls PostgreSQL
+     * reads identically.
+     */
+    private static final String ROWS_FROM_SOURCE_REJECTION = """
+        ROWS FROM (...) is not supported; write each function as a source of its own, or read \
+        arrays side by side with unnest(a, b, ...).""";
+
+    /**
+     * The rejection of a modeled function source written {@code WITH
+     * ORDINALITY}, which adds a row-number column the call itself does not
+     * return, naming the function as the query writes it.
+     */
+    private static final String FUNCTION_SOURCE_ORDINALITY_REJECTION = """
+        %s(...) WITH ORDINALITY is not supported.""";
+
+    /**
+     * The rejection of a column definition list on a modeled function source,
+     * which PostgreSQL accepts only for a function returning {@code record} and
+     * which states the columns' types rather than naming them. The named fix is
+     * the column list that names them, which this source reads.
+     */
+    private static final String FUNCTION_SOURCE_COLUMN_DEFINITION_REJECTION = """
+        A column definition list on %s(...) is not supported; name its columns without types, \
+        such as AS t(a, b).""";
+
+    /**
+     * The rejection of a modeled function source without an alias, which is the
+     * only name its columns can be read through, naming the function as the
+     * query writes it.
+     */
+    private static final String UNALIASED_FUNCTION_SOURCE_REJECTION = """
+        A function source requires an alias, such as %s(...) AS t(value).""";
+
+    /**
+     * The rejection of an argument of a modeled function source that states no
+     * array, an uncast placeholder included: the argument as the query writes
+     * it, the call it stands in, and the cast of that argument that would state
+     * its element type.
+     */
+    private static final String FUNCTION_SOURCE_ARGUMENT_REJECTION = """
+        Cannot infer the type of %s in %s; state it with a cast, such as %s::<type>[]""";
+
+    /**
+     * The one function sqlcj reads as a source, as PostgreSQL stores its name,
+     * which is also the name PostgreSQL gives every column of an {@code unnest}
+     * of several arrays.
+     */
+    private static final String UNNEST_FUNCTION = "unnest";
 
     /** The rejection of a source of a write's {@code FROM} or {@code USING}. */
     private static final String WRITE_SOURCE_REJECTION = "Only table sources are supported.";
@@ -221,15 +265,14 @@ final class SourceResolver {
     }
 
     /**
-     * The rejection one function source states, which follows the function the
-     * diagnostic names, the first of a {@code ROWS FROM} list: {@code unnest}
-     * and {@code generate_series} each name a fix of their own, and every other
-     * function, a qualified or quoted name included, states what a source may
-     * be instead.
+     * The rejection one unmodeled function source states, which follows the
+     * function the diagnostic names: {@code generate_series} names the fix it
+     * has, and every other function, a qualified or quoted name and an
+     * {@code unnest} written in a form this subset does not read included,
+     * states what a source may be instead.
      */
     private String functionSourceRejection(FuncCall function) {
         return switch (analyzer.builtinFunction(function)) {
-            case "unnest" -> FUNCTION_SOURCE_REJECTION;
             case "generate_series" -> SERIES_FUNCTION_SOURCE_REJECTION;
             default -> UNMODELED_FUNCTION_SOURCE_REJECTION;
         };
@@ -248,9 +291,10 @@ final class SourceResolver {
      * is analyzed with no enclosing level at all.
      *
      * <p>Every source position reaches this method, so a source that calls a
-     * function is rejected here with a message of its own, naming the function
-     * and the fix that function has; every other source outside the subset
-     * keeps the rejection its clause states.
+     * function is read here: an {@code unnest} of one or more arrays is the
+     * derived source its elements state, and every other function source is
+     * rejected naming the function and the fix that function has. Every other
+     * source outside the subset keeps the rejection its clause states.
      */
     private Source resolveSource(
         Node fromItem,
@@ -273,12 +317,7 @@ final class SourceResolver {
         }
 
         if (fromItem instanceof RangeFunction tableFunction) {
-            FuncCall function = firstFunction(tableFunction);
-
-            throw new UnsupportedOperationException(
-                functionSourceRejection(function)
-                    .formatted(writtenFunctionName(analysis, function))
-            );
+            return toFunctionSource(tableFunction, analysis, nullable, lateral);
         }
 
         if (!(fromItem instanceof RangeVar table)) {
@@ -312,6 +351,231 @@ final class SourceResolver {
         }
 
         return toSource(scanned, table, analysis.schema(), nullable);
+    }
+
+    /**
+     * Resolves one source that calls a function, which is the derived source an
+     * {@code unnest} of one or more arrays exposes and a rejection for every
+     * other function source.
+     *
+     * <p>Every fact is read from the tree rather than from the written text: a
+     * {@code ROWS FROM} list, which reads several functions side by side, is
+     * rejected whatever it calls, and every other source states the one call it
+     * makes. A call this subset does not read as a source — another function, a
+     * qualified or quoted name, and an {@code unnest} written with no argument,
+     * a named argument, {@code DISTINCT}, {@code ORDER BY}, {@code FILTER},
+     * {@code WITHIN GROUP}, {@code OVER}, {@code *}, or {@code VARIADIC} —
+     * keeps the rejection that names the fix it has. {@code WITH ORDINALITY}
+     * and a column definition list, which state columns the call does not
+     * return, and a missing alias, which is the only name the columns can be
+     * read through, are each rejected on their own.
+     */
+    private Source toFunctionSource(
+        RangeFunction tableFunction,
+        Analysis analysis,
+        boolean nullable,
+        Scope lateral
+    ) {
+        if (tableFunction.isRowsfrom()) {
+            throw new UnsupportedOperationException(ROWS_FROM_SOURCE_REJECTION);
+        }
+
+        FuncCall function = firstFunction(tableFunction);
+        String written = writtenFunctionName(analysis, function);
+
+        if (!readsArrays(tableFunction, function)) {
+            throw new UnsupportedOperationException(
+                functionSourceRejection(function).formatted(written)
+            );
+        }
+
+        if (tableFunction.ordinality()) {
+            throw new UnsupportedOperationException(
+                FUNCTION_SOURCE_ORDINALITY_REJECTION.formatted(written)
+            );
+        }
+
+        if (!tableFunction.coldeflist().isEmpty()) {
+            throw new UnsupportedOperationException(
+                FUNCTION_SOURCE_COLUMN_DEFINITION_REJECTION.formatted(written)
+            );
+        }
+
+        Alias alias = tableFunction.alias();
+
+        if (alias == null) {
+            throw new UnsupportedOperationException(
+                UNALIASED_FUNCTION_SOURCE_REJECTION.formatted(written)
+            );
+        }
+
+        return toUnnestSource(alias, function, written, analysis, nullable, lateral);
+    }
+
+    /**
+     * Reports whether one function source calls the {@code unnest} of arrays
+     * sqlcj reads: PostgreSQL's own one-part {@code unnest}, which the tree
+     * reports as the name it stores the function under, written as the single
+     * call of its source with at least one positional argument and with none of
+     * the forms that change what the call expands.
+     */
+    private boolean readsArrays(RangeFunction tableFunction, FuncCall function) {
+        List<Node> called = tableFunction.functions();
+
+        if (
+            called.size() != 1
+                || !(called.get(0) instanceof NodeList items)
+                || items.items().isEmpty()
+                || items.items().get(0) != function
+        ) {
+            return false;
+        }
+
+        return analyzer.builtinFunction(function).equals(UNNEST_FUNCTION)
+            && !function.args().isEmpty()
+            && function.args().stream().noneMatch(NamedArgExpr.class::isInstance)
+            && !function.aggDistinct()
+            && function.aggOrder().isEmpty()
+            && function.aggFilter() == null
+            && !function.aggWithinGroup()
+            && function.over() == null
+            && !function.aggStar()
+            && !function.funcVariadic();
+    }
+
+    /**
+     * Resolves one {@code unnest} source into the derived source its arrays'
+     * elements expose, under the alias it is written with, which is also the
+     * name a qualified reference and a wildcard read it through, as a subquery
+     * source's alias is.
+     *
+     * <p>Its columns are the element column of each argument, in the order the
+     * call writes them, named as PostgreSQL names them: the alias itself for an
+     * {@code unnest} of one array, and the function's own name for each array of
+     * an {@code unnest} of several, which a column list on the alias then
+     * renames by position as it renames a {@code WITH} item's columns. A list
+     * longer than the columns names a column the call does not return, and two
+     * columns of one name, which an {@code unnest} of several arrays writes
+     * without a column list, make every reference to that name ambiguous, so
+     * each is rejected where any derived source's is.
+     *
+     * <p>PostgreSQL reports each name of the list as the name it stores, so
+     * each is handed on delimited, with its own quotes doubled, and keeps that
+     * spelling as the column's name and the name the statement reads it under.
+     */
+    private Source toUnnestSource(
+        Alias alias,
+        FuncCall function,
+        String written,
+        Analysis analysis,
+        boolean nullable,
+        Scope lateral
+    ) {
+        String name = alias.aliasname();
+
+        return toDerivedSource(
+            name,
+            name,
+            analyzer.renamedDerivedColumns(
+                name,
+                analyzer.declaredColumnListNames(alias.colnames())
+                    .stream()
+                    .map(storedName -> '"' + storedName.replace("\"", "\"\"") + '"')
+                    .toList(),
+                unnestColumns(function, name, analysis, lateral),
+                written + "(...)"
+            ),
+            nullable
+        );
+    }
+
+    /**
+     * The element columns one {@code unnest} source exposes, one per argument
+     * and in the order the call writes them, each named as PostgreSQL names it
+     * before a column list renames it.
+     */
+    private List<org.sqlcj.schema.Column> unnestColumns(
+        FuncCall function,
+        String name,
+        Analysis analysis,
+        Scope lateral
+    ) {
+        List<Node> arguments = function.args();
+        List<org.sqlcj.schema.Column> columns = new ArrayList<>();
+
+        for (Node argument : arguments) {
+            columns.add(
+                unnestColumn(
+                    argument,
+                    arguments.size() == 1
+                        ? name
+                        : UNNEST_FUNCTION,
+                    function,
+                    analysis,
+                    lateral
+                )
+            );
+        }
+
+        return List.copyOf(columns);
+    }
+
+    /**
+     * The element column one argument of an {@code unnest} source expands,
+     * which carries that array's element type, its enum type and its
+     * blank-padded spelling included, and is always nullable, because an element
+     * of the array may be {@code NULL}.
+     *
+     * <p>The argument states the facts a catalogue call's argument states,
+     * resolved against the level a {@code LATERAL} source reads, which is the
+     * level PostgreSQL reads a function source's argument in whether or not the
+     * query writes {@code LATERAL}. So a column of a source written before it, a
+     * cast, and a typed nested call each state their own type, and a reference
+     * no source has is rejected there. An argument that states no array at all,
+     * an uncast placeholder included, is rejected naming the cast that would
+     * state its element type, and a direct column the schema recorded without a
+     * mapped type is rejected as a selected column of it is.
+     */
+    private org.sqlcj.schema.Column unnestColumn(
+        Node argument,
+        String name,
+        FuncCall function,
+        Analysis analysis,
+        Scope lateral
+    ) {
+        ColumnRef column = directColumn(argument);
+
+        if (column != null) {
+            requireSupportedType(resolveColumn(column, lateral).column());
+        }
+
+        FunctionCatalogue.Argument element = analyzer.projectionResolver.argumentFact(
+            argument,
+            analysis,
+            lateral
+        );
+
+        if (element.kind() != FunctionCatalogue.Kind.TYPED || !element.type().array()) {
+            ScannedQuery scanned = analysis.parsedSql().scanned();
+
+            throw new UnsupportedOperationException(
+                FUNCTION_SOURCE_ARGUMENT_REJECTION.formatted(
+                    scanned.writtenGroup(argument),
+                    scanned.writtenGroup(function),
+                    analyzer.projectionResolver.castOperand(argument, scanned)
+                )
+            );
+        }
+
+        return new org.sqlcj.schema.Column(
+            name,
+            element.type().type(),
+            true,
+            null,
+            element.type().enumType(),
+            false,
+            element.type().blankPadded()
+        );
     }
 
     /**

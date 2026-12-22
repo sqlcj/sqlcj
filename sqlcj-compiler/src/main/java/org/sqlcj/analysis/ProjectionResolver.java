@@ -2596,7 +2596,7 @@ final class ProjectionResolver {
      * literals, which take the type their position or the other arguments
      * state. Every other argument has no type and is read as nullable.
      */
-    private FunctionCatalogue.Argument argumentFact(
+    FunctionCatalogue.Argument argumentFact(
         Node argument,
         Analysis analysis,
         Scope scope
