@@ -420,6 +420,55 @@ report. An empty list executes nothing and returns an empty array, a `null` list
 or element raises `NullPointerException` before anything runs, and a batch takes
 part in whatever transaction surrounds it.
 
+An `:exec` insert over an `unnest` of parallel arrays writes many rows as one
+statement instead, taking one list per column:
+
+```sql
+-- name: ImportTasks :exec
+INSERT INTO tasks (project_id, title, status, priority)
+SELECT *
+FROM unnest(:projectIds::bigint[], :titles::text[],
+            :statuses::task_status[], :priorities::smallint[])
+         AS t(project_id, title, status, priority);
+```
+
+It generates `int importTasks(List<@Nullable Long> projectIds,
+List<@Nullable String> titles, List<@Nullable TaskStatus> statuses,
+List<@Nullable Short> priorities)`:
+
+```java
+int count = tasks.importTasks(
+    List.of(1L, 1L),
+    List.of("Review the page", "Publish the page"),
+    List.of(TaskStatus.OPEN, TaskStatus.OPEN),
+    List.of((short) 1, (short) 3)
+);
+```
+
+Each list is bound as one server array, and each array placeholder needs its
+cast. The elements at one position of the lists are one row.
+
+The bulk insert fits when:
+
+- the write is an insert that should be one statement however many rows it
+  writes;
+- the total count is enough, or the written rows are wanted back: declared
+  `:many` with `RETURNING`, which a batch rejects, it returns them;
+- the caller holds one list per column. The lists must have equal lengths,
+  because PostgreSQL fills a shorter one with `NULL`;
+- the database may be what rejects a null. The elements are nullable, so a
+  `null` for a `NOT NULL` column fails in the database rather than before the
+  statement runs.
+
+`:batchexec` fits when:
+
+- each row's values should stay together, in one record whose nulls are checked
+  before anything runs;
+- the count of each row is needed rather than their total;
+- the write is an `UPDATE` or a `DELETE`, or any other write without
+  `RETURNING`;
+- a row holds an array itself, which `unnest` would expand into its elements.
+
 ## Generated Java
 
 Each entry generates one `final` repository class in
@@ -447,6 +496,8 @@ public final class TaskRepository {                 // @GeneratedRepository
     public Long countSearchedTasks(...);
     public int closeTask(Long id);
     public int[] insertTasks(List<InsertTasksParams> batch);
+    public int importTasks(List<@Nullable Long> projectIds, List<@Nullable String> titles,
+                           List<@Nullable TaskStatus> statuses, List<@Nullable Short> priorities);
 }
 
 public record TasksRow(Long id, Long projectId, String title, TaskStatus status,
