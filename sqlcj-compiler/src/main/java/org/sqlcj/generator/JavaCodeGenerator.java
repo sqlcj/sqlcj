@@ -41,6 +41,16 @@ public final class JavaCodeGenerator implements CodeGenerator {
     private static final String ENUM_SUBPACKAGE = "enums";
 
     /**
+     * Every subpackage of the configured package a file is generated into,
+     * which the configuration reads to keep every other package outside them.
+     */
+    public static final List<String> SUBPACKAGES = List.of(
+        REPOSITORY_SUBPACKAGE,
+        ROW_SUBPACKAGE,
+        ENUM_SUBPACKAGE
+    );
+
+    /**
      * The first line of every generated file, which the writer reads back to
      * tell its own output from a hand-written file at the same path.
      */

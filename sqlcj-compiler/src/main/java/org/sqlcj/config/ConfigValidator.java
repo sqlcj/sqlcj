@@ -1,8 +1,11 @@
 package org.sqlcj.config;
 
+import org.sqlcj.generator.JavaCodeGenerator;
+
 import javax.lang.model.SourceVersion;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -40,6 +43,7 @@ final class ConfigValidator {
         validateVersion(config.version(), configFile);
         validateSql(config.sql(), configFile);
         validateJava(config.java(), configFile);
+        validatePackages(config, configFile);
     }
 
     private void validateVersion(String version, Path configFile) {
@@ -75,6 +79,14 @@ final class ConfigValidator {
             validateSchema(entry.schema(), i, configFile);
             requireValue(entry.queries(), "sql[%d].queries".formatted(i), configFile);
             validateNamespace(entry.namespace(), i, configFile);
+
+            if (entry.java() != null) {
+                validatePackage(
+                    entry.java().packageName(),
+                    "sql[%d].java.package".formatted(i),
+                    configFile
+                );
+            }
         }
     }
 
@@ -150,14 +162,78 @@ final class ConfigValidator {
         }
 
         requireValue(java.out(), "java.out", configFile);
-        requireValue(java.packageName(), "java.package", configFile);
+        validatePackage(java.packageName(), "java.package", configFile);
+    }
 
-        if (!SourceVersion.isName(java.packageName())) {
+    private void validatePackage(String packageName, String field, Path configFile) {
+        requireValue(packageName, field, configFile);
+
+        if (!SourceVersion.isName(packageName)) {
             throw invalid(
                 configFile,
-                "'java.package' value '%s' is not a valid Java package name"
-                    .formatted(java.packageName())
+                "'%s' value '%s' is not a valid Java package name"
+                    .formatted(field, packageName)
             );
+        }
+    }
+
+    /**
+     * Compares the packages the entries generate into with each other. Entries
+     * of equal packages are one package's, so they are never in conflict, and a
+     * {@code java.package} every entry replaces is no entry's package and is
+     * not compared.
+     */
+    private void validatePackages(Config config, Path configFile) {
+        List<SqlConfig> sql = config.sql();
+
+        for (int i = 1; i < sql.size(); i++) {
+            PackageField later = packageField(config, i);
+
+            for (int j = 0; j < i; j++) {
+                PackageField earlier = packageField(config, j);
+
+                if (later.value().equals(earlier.value())) {
+                    continue;
+                }
+
+                if (later.portabilityKey().equals(earlier.portabilityKey())) {
+                    throw invalid(
+                        configFile,
+                        "%s and %s differ only by case".formatted(later, earlier)
+                    );
+                }
+
+                requireOutside(later, earlier, configFile);
+                requireOutside(earlier, later, configFile);
+            }
+        }
+    }
+
+    private PackageField packageField(Config config, int index) {
+        SqlConfig entry = config.sql().get(index);
+
+        return new PackageField(
+            entry.java() == null ? "java.package" : "sql[%d].java.package".formatted(index),
+            config.packageName(entry)
+        );
+    }
+
+    /**
+     * Rejects a package that is, or lies inside, a subpackage another package
+     * generates its own files into. They are compared ignoring case, because
+     * the two are one directory on a case-insensitive filesystem.
+     */
+    private void requireOutside(PackageField inner, PackageField outer, Path configFile) {
+        for (String subpackage : JavaCodeGenerator.SUBPACKAGES) {
+            String generated = outer.portabilityKey() + "." + subpackage;
+
+            if ((inner.portabilityKey() + ".").startsWith(generated + ".")) {
+                throw invalid(
+                    configFile,
+                    "%s must not equal or lie inside the generated subpackage '%s' of %s"
+                        .formatted(inner, subpackage, outer)
+                );
+            }
         }
     }
 
@@ -175,5 +251,18 @@ final class ConfigValidator {
         return new ConfigurationException(
             "Invalid configuration in %s: %s".formatted(configFile, detail)
         );
+    }
+
+    /** The field one entry's package is stated by, and the package. */
+    private record PackageField(String field, String value) {
+
+        String portabilityKey() {
+            return value.toLowerCase(Locale.ROOT);
+        }
+
+        @Override
+        public String toString() {
+            return "'%s' value '%s'".formatted(field, value);
+        }
     }
 }
