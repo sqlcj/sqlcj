@@ -471,13 +471,15 @@ The bulk insert fits when:
 
 ## Generated Java
 
-Each entry generates one `final` repository class in
-`<java.package>.repositories`, named `<sql[].name>Repository`, holding one
-method per query of its query file. Two sibling subpackages hold the shared
-types: `<java.package>.rows` holds one `<TableName>Row` record per table whose
-complete row an entry returns or embeds, and `<java.package>.enums` one Java
-enum per enum type a query reads or binds. Nothing is generated into
-`java.package` itself, and the three subpackage names are fixed.
+An entry's package is its own `java.package` when it states one, and the
+top-level `java.package` otherwise. Each entry generates one `final` repository
+class in the `repositories` subpackage of its package, named
+`<sql[].name>Repository`, holding one method per query of its query file. Two
+sibling subpackages hold the types the entries of that package share: `rows`
+holds one `<TableName>Row` record per table whose complete row an entry returns
+or embeds, and `enums` one Java enum per enum type a query reads or binds. No
+Java type is generated into the entry's package itself, and the three subpackage
+names are fixed.
 
 The `Task` entry of this page generates, in outline:
 
@@ -530,6 +532,59 @@ public enum TaskStatus { OPEN, IN_PROGRESS, DONE }  // value(), fromValue(String
 - Every generated type, method, and record carries Javadoc: the query's comment,
   its SQL, `Defined at <path>:<line>`, and one tag per parameter, result, and
   raised exception.
+
+### One package per domain
+
+An application split into domains can generate each domain's persistence code
+into that domain's own package. In a hexagonal layout that is the package of the
+persistence adapter:
+
+```yaml
+version: "1"
+sql:
+  - name: Project
+    schema: sql/migrations
+    queries: sql/project.sql
+    java:
+      package: com.example.app.project.adapter.persistence
+  - name: Task
+    schema: sql/migrations
+    queries: sql/task.sql
+    java:
+      package: com.example.app.task.adapter.persistence
+java:
+  package: com.example.app.db
+  out: target/generated-sources/sqlcj
+```
+
+With `sql/project.sql` returning complete `projects` rows and `sql/task.sql`
+complete `tasks` rows, one run generates:
+
+```text
+target/generated-sources/sqlcj/com/example/app/project/adapter/persistence/repositories/ProjectRepository.java
+target/generated-sources/sqlcj/com/example/app/project/adapter/persistence/rows/ProjectsRow.java
+target/generated-sources/sqlcj/com/example/app/project/adapter/persistence/sqlcj-manifest.txt
+target/generated-sources/sqlcj/com/example/app/task/adapter/persistence/enums/TaskStatus.java
+target/generated-sources/sqlcj/com/example/app/task/adapter/persistence/repositories/TaskRepository.java
+target/generated-sources/sqlcj/com/example/app/task/adapter/persistence/rows/TasksRow.java
+target/generated-sources/sqlcj/com/example/app/task/adapter/persistence/sqlcj-manifest.txt
+```
+
+- The top-level `java.package` stays required. Here every entry states its own,
+  so nothing is generated into `com.example.app.db`. There is one `java.out`,
+  which receives every package.
+- Entries of equal packages share their row records and enums. A table returned
+  in two packages gives two row types, one in each, and an enum type two enums.
+- A package may not equal or lie inside the `repositories`, `rows`, or `enums`
+  subpackage of another entry's package, and two packages may not differ only by
+  case.
+- Moving an entry to another package, or removing it, deletes the generated
+  files it leaves behind on the next run.
+- Every generated type is `public`, so sqlcj does not keep a domain from using
+  another's rows. Keeping them inside their adapter, and mapping them to the
+  domain's own types there, is the project's rule to enforce.
+- A runtime failure names the repository class without its package, so equally
+  named repositories of two packages read alike in its message.
 
 ## Transactions
 

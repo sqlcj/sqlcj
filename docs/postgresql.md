@@ -51,8 +51,9 @@ PostgreSQL lets its precision select the type.
 | A one-dimensional array of any spelling above except `BYTEA`, `JSON`, and `JSONB`, written `type[]`, `type[n]`, `type ARRAY`, or `type ARRAY[n]` | `java.util.List<T>` of the element's Java type | The declared size is ignored, as PostgreSQL ignores it. An array element may be `NULL`, so the list's element type is nullable. |
 
 `CREATE TYPE <name> AS ENUM (...)` adds an enum type to the schema, and every
-query that reads or binds a column of it uses the one Java enum generated into
-`<java.package>.enums`:
+query that reads or binds a column of it uses the Java enum generated from it,
+once per package, in the `enums` subpackage of the
+[entry's package](writing-queries.md#generated-java):
 
 ```sql
 CREATE TYPE book_format AS ENUM ('hardcover', 'paperback', 'ebook');

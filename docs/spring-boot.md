@@ -69,7 +69,9 @@ auto-configuration:
   class and the packages below it — registered under its fully qualified class
   name. The generator marks every repository with `@GeneratedRepository`, which
   is how the starter finds them; a row record and a generated enum carry no
-  marker and are not registered.
+  marker and are not registered. When the entries of `sqlcj.yaml` generate into
+  [several packages](writing-queries.md#one-package-per-domain), the repositories
+  of each one are registered, equally named ones included.
 
 The starter adds no configuration property of its own: the database is
 configured by Spring Boot's own `spring.datasource.*` properties.
@@ -93,7 +95,8 @@ It backs off where an application has decided something itself:
   `QueryExecutor` bean definition, counting primary, fallback, and non-default
   candidates alike.
 - A repository type the application declares itself keeps that declaration.
-- A `java.package` outside the auto-configuration packages is never scanned.
+- A `java.package` outside the auto-configuration packages is never scanned,
+  whether it is the top-level one or an entry's own.
   Such an application registers its repositories with
   `@Import(AuthorRepository.class)` on a `@Configuration` class, or moves the
   generated package under its own.
