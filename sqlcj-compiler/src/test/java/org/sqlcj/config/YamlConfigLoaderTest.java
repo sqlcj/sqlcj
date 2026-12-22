@@ -711,6 +711,7 @@ class YamlConfigLoaderTest {
         delimiter = '|',
         value = {
             "{}|'sql[1].java.package' is required",
+            "com.x.y|invalid 'sql[1].java' value of type string, expected a mapping",
             "{ package: }|'sql[1].java.package' is required",
             "{ package: \" \" }|'sql[1].java.package' must not be blank",
             "{ package: com.class.x }|'sql[1].java.package' value 'com.class.x' is not a valid Java package name",
@@ -851,5 +852,90 @@ class YamlConfigLoaderTest {
         Files.writeString(configFile, content);
 
         return configFile;
+    }
+
+    @Test
+    void shouldMapTheOverridesOfTheConfigurationAndOfAnEntry() throws IOException {
+        Config config = configLoader.load(
+            writeOverrides(
+                "[{ type: uuid, javaType: com.x.Id, converter: com.x.IdConverter }]",
+                "[{ type: jsonb, javaType: com.x.Json.Node, converter: com.x.NodeConverter }]"
+            )
+        );
+
+        assertEquals(
+            List.of(new OverrideConfig("jsonb", "com.x.Json.Node", "com.x.NodeConverter")),
+            config.java().overrides()
+        );
+        assertEquals(
+            List.of(new OverrideConfig("uuid", "com.x.Id", "com.x.IdConverter")),
+            config.sql().get(0).java().overrides()
+        );
+    }
+
+    @Test
+    void shouldReadAConfigurationWithoutOverridesAsOverridingNothing() throws IOException {
+        Config config = configLoader.load(writeOverrides("", ""));
+
+        assertEquals(List.of(), config.java().overrides());
+        assertEquals(List.of(), config.sql().get(0).java().overrides());
+        assertEquals(
+            List.of(),
+            configLoader.load(writePackages("com.x", "package: com.y")).java().overrides()
+        );
+    }
+
+    /** Every rejection holds for an entry's list as for the configuration's. */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "[null]|'%s[0]' must not be null",
+            "[{ javaType: a.B, converter: a.C }]|'%s[0].type' is required",
+            "[{ type: \" \", javaType: a.B, converter: a.C }]|'%s[0].type' must not be blank",
+            "[{ type: uuid, converter: a.C }]|'%s[0].javaType' is required",
+            "[{ type: uuid, javaType: \"\", converter: a.C }]|'%s[0].javaType' must not be blank",
+            "[{ type: uuid, javaType: a.B }]|'%s[0].converter' is required",
+            "[{ type: uuid, javaType: a.B, converter: \" \" }]|'%s[0].converter' must not be blank",
+            "[{ type: uuid, javaType: B, converter: a.C }]|'%s[0].javaType' value 'B' is not a qualified Java class name",
+            "[{ type: uuid, javaType: 'a.B<C>', converter: a.C }]|'%s[0].javaType' value 'a.B<C>' is not a qualified Java class name",
+            "[{ type: uuid, javaType: 'a.B[]', converter: a.C }]|'%s[0].javaType' value 'a.B[]' is not a qualified Java class name",
+            "[{ type: uuid, javaType: a.B, converter: a.class.C }]|'%s[0].converter' value 'a.class.C' is not a qualified Java class name",
+            "[{ type: uuid, javaType: a.B, converter: a.C, column: a.b }]|unknown field '%s[0].column'"
+        }
+    )
+    void shouldRejectAnInvalidOverride(String overrides, String detail) throws IOException {
+        assertInvalid(writeOverrides("", overrides), detail.formatted("java.overrides"));
+        assertInvalid(writeOverrides(overrides, ""), detail.formatted("sql[0].java.overrides"));
+    }
+
+    /** An entry that overrides a type states its package all the same. */
+    @Test
+    void shouldRequireThePackageOfAnEntryThatOverridesAType() throws IOException {
+        assertInvalid(
+            writePackages("com.x", "{ overrides: [] }"),
+            "'sql[0].java.package' is required"
+        );
+    }
+
+    /** One entry and the configuration, each with its {@code overrides} value. */
+    private Path writeOverrides(String entry, String shared) throws IOException {
+        return write(
+            """
+                version: "1"
+                sql:
+                  - name: Users
+                    schema: schema.sql
+                    queries: queries.sql
+                    java:
+                      package: com.x.users
+                      overrides: %s
+                java:
+                  package: com.x
+                  out: generated
+                  overrides: %s
+                """.formatted(entry, shared)
+        );
     }
 }

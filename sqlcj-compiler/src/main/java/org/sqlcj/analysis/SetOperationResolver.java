@@ -138,7 +138,7 @@ final class SetOperationResolver {
 
         return new AnalyzedSelect(
             resolved.branches().get(0).table(),
-            new ResolvedProjection(columns, analyzer.projectionResolver.toQueryColumns(columns)),
+            new ResolvedProjection(columns, analyzer.projectionResolver.toQueryColumns(columns, analysis.schema())),
             resolveSetOperationRowTable(resolved.branches())
         );
     }

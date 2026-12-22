@@ -188,8 +188,23 @@ final class RowMapperGenerator {
      * {@code NotNullColumn} instead, which reads the same value and fails where
      * the database returns SQL {@code NULL} all the same, so that the read
      * never contradicts the nullness the generated API declares.
+     *
+     * <p>A column a type override applies to is read the same way and then
+     * converted to the application's type.
      */
     private String generateResultMapping(QueryColumn column, int position, NameScope scope) {
+        return generator.support.convert(
+            "read",
+            generateRead(column, position, scope),
+            column.array(),
+            column.nullable(),
+            column.override(),
+            scope
+        );
+    }
+
+    /** Reads one result column as the Java type its database type maps to. */
+    private String generateRead(QueryColumn column, int position, NameScope scope) {
         if (column.array()) {
             return generateArrayMapping(column, position, scope);
         }

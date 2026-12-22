@@ -296,18 +296,6 @@ final class CreateTableParser {
     }
 
     /**
-     * PostgreSQL defines the serial spellings as an integer type with a
-     * sequence default and {@code NOT NULL}, so such a column is never
-     * nullable.
-     */
-    private boolean isSerial(String typeName) {
-        return switch (typeName) {
-            case "SERIAL", "BIGSERIAL", "SMALLSERIAL", "SERIAL2", "SERIAL4", "SERIAL8" -> true;
-            default -> false;
-        };
-    }
-
-    /**
      * Reports whether one column declaration leaves the column nullable.
      * PostgreSQL sets {@code NOT NULL} on a serial column, on a column
      * declared {@code PRIMARY KEY}, and on an identity column, so a column
@@ -316,7 +304,7 @@ final class CreateTableParser {
      * as PostgreSQL leaves it.
      */
     private boolean isNullableColumn(ColumnDef definition, String typeName) {
-        return !isSerial(typeName)
+        return !ColumnTypeMapping.isSerial(typeName)
             && !states(definition, ConstrType.CONSTR_NOTNULL)
             && !states(definition, ConstrType.CONSTR_PRIMARY)
             && !states(definition, ConstrType.CONSTR_IDENTITY);

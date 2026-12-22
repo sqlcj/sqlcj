@@ -1,6 +1,7 @@
 package org.sqlcj.analysis;
 
 import org.sqlcj.schema.ColumnType;
+import org.sqlcj.type.TypeOverride;
 
 /**
  * One analyzed parameter occurrence.
@@ -26,6 +27,9 @@ import org.sqlcj.schema.ColumnType;
  *                    occurrence a meaning, which a null test of the occurrence
  *                    and a nullable column the occurrence is written into both
  *                    do, and every other position does not
+ * @param override    the type override of the parameter's type, or of its
+ *                    element type for an array, and {@code null} when none
+ *                    applies
  */
 public record QueryParameter(
     int index,
@@ -35,8 +39,23 @@ public record QueryParameter(
     boolean array,
     boolean blankPadded,
     boolean nullable,
-    String group
+    String group,
+    TypeOverride override
 ) {
+
+    /** A parameter no type override applies to. */
+    public QueryParameter(
+        int index,
+        String name,
+        ColumnType type,
+        String enumType,
+        boolean array,
+        boolean blankPadded,
+        boolean nullable,
+        String group
+    ) {
+        this(index, name, type, enumType, array, blankPadded, nullable, group, null);
+    }
 
     /** A parameter of a type whose Java type is decided by {@code type} alone. */
     public QueryParameter(int index, String name, ColumnType type) {
@@ -127,6 +146,6 @@ public record QueryParameter(
     public QueryParameter asNullable() {
         return nullable
             ? this
-            : new QueryParameter(index, name, type, enumType, array, blankPadded, true, group);
+            : new QueryParameter(index, name, type, enumType, array, blankPadded, true, group, override);
     }
 }

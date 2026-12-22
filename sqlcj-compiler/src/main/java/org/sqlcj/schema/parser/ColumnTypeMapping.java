@@ -271,6 +271,31 @@ public final class ColumnTypeMapping {
     }
 
     /**
+     * Reports whether a canonical type name is one of the serial spellings,
+     * which PostgreSQL defines as an integer type with a sequence default and
+     * {@code NOT NULL} in a column definition, and as no type anywhere else.
+     */
+    public static boolean isSerial(String typeName) {
+        return switch (typeName) {
+            case "SERIAL", "BIGSERIAL", "SMALLSERIAL", "SERIAL2", "SERIAL4", "SERIAL8" -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * Reports whether a declared element type names a domain the schema
+     * declares, whatever type the domain is declared over.
+     */
+    public boolean isDomain(
+        String declaredType,
+        List<DomainType> domains,
+        SchemaNamespace namespace
+    ) {
+        return !map(declaredType, 0, List.of(), List.of(), namespace).mapped()
+            && declaredDomain(elementText(declaredType), domains, namespace) != null;
+    }
+
+    /**
      * The domain an unmapped declared element type names, or {@code null} when
      * the schema declares no such domain. The name is resolved in the one
      * namespace sqlcj models, exactly as an enum type's name is.

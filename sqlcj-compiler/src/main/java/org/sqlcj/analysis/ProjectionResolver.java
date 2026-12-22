@@ -30,6 +30,7 @@ import org.sqlcj.pgparser.nodes.SubLink;
 import org.sqlcj.pgparser.nodes.SubLinkType;
 import org.sqlcj.pgparser.nodes.TypeCast;
 import org.sqlcj.schema.ColumnType;
+import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.ColumnTypeMapping;
 import org.sqlcj.sql.PlaceholderOccurrence;
 import org.sqlcj.sql.ScannedQuery;
@@ -322,7 +323,7 @@ final class ProjectionResolver {
             if (wildcardQualifier != null) {
                 Source qualified = analyzer.sources.findSource(sources, wildcardQualifier);
 
-                addWildcardColumns(columns, resultColumns, qualified);
+                addWildcardColumns(columns, resultColumns, qualified, analysis.schema());
 
                 recordWildcardColumns(
                     analysis.wildcards(),
@@ -343,12 +344,12 @@ final class ProjectionResolver {
                         );
 
                         columns.addAll(flatColumns);
-                        resultColumns.addAll(toQueryColumns(flatColumns));
+                        resultColumns.addAll(toQueryColumns(flatColumns, analysis.schema()));
 
                         continue;
                     }
 
-                    addWildcardColumns(columns, resultColumns, wildcardSource.source());
+                    addWildcardColumns(columns, resultColumns, wildcardSource.source(), analysis.schema());
                 }
 
                 recordWildcardColumns(analysis.wildcards(), selectItem, null, sources);
@@ -365,7 +366,7 @@ final class ProjectionResolver {
             );
 
             columns.add(column);
-            resultColumns.add(toQueryColumn(column));
+            resultColumns.add(toQueryColumn(column, analysis.schema()));
         }
 
         requireDistinctImplicitNames(columns, implicitNames);
@@ -574,7 +575,8 @@ final class ProjectionResolver {
     private void addWildcardColumns(
         List<org.sqlcj.schema.Column> columns,
         List<QueryColumn> resultColumns,
-        Source source
+        Source source,
+        Schema schema
     ) {
         List<org.sqlcj.schema.Column> sourceColumns = analyzer.sources.resolveAllColumns(source);
 
@@ -586,14 +588,14 @@ final class ProjectionResolver {
                     source.name(),
                     source.nullable(),
                     source.rowTable(),
-                    toQueryColumns(analyzer.sources.resolveRowColumns(source))
+                    toQueryColumns(analyzer.sources.resolveRowColumns(source), schema)
                 )
             );
 
             return;
         }
 
-        resultColumns.addAll(toQueryColumns(sourceColumns));
+        resultColumns.addAll(toQueryColumns(sourceColumns, schema));
     }
 
     /**
@@ -3156,20 +3158,24 @@ final class ProjectionResolver {
      * The analyzed result columns of one query, which carry the facts code
      * generation reads from a selected column.
      */
-    List<QueryColumn> toQueryColumns(List<org.sqlcj.schema.Column> columns) {
+    List<QueryColumn> toQueryColumns(List<org.sqlcj.schema.Column> columns, Schema schema) {
         return columns.stream()
-            .map(this::toQueryColumn)
+            .map(column -> toQueryColumn(column, schema))
             .toList();
     }
 
-    /** The analyzed result column of one selected column. */
-    QueryColumn toQueryColumn(org.sqlcj.schema.Column column) {
+    /**
+     * The analyzed result column of one selected column, which carries the type
+     * override the schema states for its type.
+     */
+    QueryColumn toQueryColumn(org.sqlcj.schema.Column column, Schema schema) {
         return new QueryColumn(
             column.name(),
             column.type(),
             column.nullable(),
             column.enumType(),
-            column.array()
+            column.array(),
+            schema.override(column.type(), column.enumType(), column.blankPadded())
         );
     }
 

@@ -435,7 +435,7 @@ final class WriteResolver {
                 sources,
                 embedRow,
                 wildcards,
-                scanned
+                analysis
             );
         }
 
@@ -452,7 +452,13 @@ final class WriteResolver {
                     analyzer.sources.requireSupportedType(schemaColumn),
                     schemaColumn.nullable() || resolved.source().nullable(),
                     schemaColumn.enumType(),
-                    schemaColumn.array()
+                    schemaColumn.array(),
+                    analysis.schema()
+                        .override(
+                            schemaColumn.type(),
+                            schemaColumn.enumType(),
+                            schemaColumn.blankPadded()
+                        )
                 )
             );
         }
@@ -474,7 +480,8 @@ final class WriteResolver {
                         analysis.placeholders(),
                         Scope.of(scanned, sources),
                         true
-                    )
+                    ),
+                    analysis.schema()
                 )
             );
         }
@@ -509,10 +516,10 @@ final class WriteResolver {
         List<Source> sources,
         boolean embedRow,
         Wildcards wildcards,
-        ScannedQuery scanned
+        Analysis analysis
     ) {
         Node expression = returningItem.val();
-        String qualifier = wildcardQualifier(expression, scanned);
+        String qualifier = wildcardQualifier(expression, analysis.parsedSql().scanned());
         String written = qualifier == null
             ? "*"
             : qualifier + ".*";
@@ -532,7 +539,7 @@ final class WriteResolver {
                 );
             }
 
-            List<QueryColumn> columns = returningWildcardColumns(target, embedRow);
+            List<QueryColumn> columns = returningWildcardColumns(target, embedRow, analysis.schema());
 
             analyzer.projectionResolver.recordWildcardColumns(wildcards, returningItem, null, sources);
 
@@ -547,7 +554,7 @@ final class WriteResolver {
             );
         }
 
-        List<QueryColumn> columns = returningWildcardColumns(target, embedRow);
+        List<QueryColumn> columns = returningWildcardColumns(target, embedRow, analysis.schema());
 
         analyzer.projectionResolver.recordWildcardColumns(wildcards, returningItem, target, sources);
 
@@ -559,9 +566,9 @@ final class WriteResolver {
      * one embedded row of the target beside another returned item and the
      * target row's own columns when the clause is exactly the wildcard.
      */
-    private List<QueryColumn> returningWildcardColumns(Source target, boolean embedRow) {
+    private List<QueryColumn> returningWildcardColumns(Source target, boolean embedRow, Schema schema) {
         List<QueryColumn> columns = analyzer.projectionResolver
-            .toQueryColumns(analyzer.sources.resolveAllColumns(target));
+            .toQueryColumns(analyzer.sources.resolveAllColumns(target), schema);
 
         return embedRow
             ? List.of(QueryColumn.row(target.name(), target.rowTable(), columns))

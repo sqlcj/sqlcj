@@ -640,6 +640,7 @@ public final class JavaCodeGenerator implements CodeGenerator {
 
         members.add(generateExecutorField(scope));
         members.add(generateConstructor(names, scope));
+        members.add(generateConverters(scope));
 
         for (JavaNames.RowNames row : names.rows()) {
             if (row.returnedWhole()) {
@@ -740,6 +741,24 @@ public final class JavaCodeGenerator implements CodeGenerator {
             private final %s executor;
             """
             .formatted(scope.type(QUERY_EXECUTOR));
+    }
+
+    /**
+     * The one instance of each converter the repository reads and binds
+     * overridden values through. They stand before every row mapper, because a
+     * mapper's lambda cannot name a static field declared after it.
+     */
+    private String generateConverters(NameScope scope) {
+        return scope.converters()
+            .entrySet()
+            .stream()
+            .map(converter -> {
+                String type = scope.type(converter.getKey());
+
+                return "private static final %s %s = new %s();"
+                    .formatted(type, converter.getValue(), type);
+            })
+            .collect(Collectors.joining("\n"));
     }
 
     private String generateConstructor(JavaNames names, NameScope scope) {

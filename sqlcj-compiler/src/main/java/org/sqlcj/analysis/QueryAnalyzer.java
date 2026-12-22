@@ -461,7 +461,7 @@ public final class QueryAnalyzer {
             analyzed.table(),
             rowTable == null
                 ? analyzed.projection().resultColumns()
-                : projectionResolver.toQueryColumns(analyzed.columns()),
+                : projectionResolver.toQueryColumns(analyzed.columns(), analysis.schema()),
             rowTable
         );
     }

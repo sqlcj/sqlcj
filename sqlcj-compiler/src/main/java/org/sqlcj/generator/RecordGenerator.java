@@ -167,6 +167,7 @@ final class RecordGenerator {
                             parameter.enumType(),
                             parameter.array(),
                             parameter.nullable(),
+                            parameter.override(),
                             scope
                         ),
                         componentNames.get(index)
@@ -332,6 +333,7 @@ final class RecordGenerator {
                     field.enumType(),
                     field.array(),
                     field.nullable(),
+                    field.override(),
                     scope
                 ),
                 name,
@@ -447,7 +449,7 @@ final class RecordGenerator {
      * nullable, because a field the caller has not set is {@code null}.
      */
     private String nullableFieldType(QueryParameter field, NameScope scope) {
-        return generator.support.javaType(field.type(), field.enumType(), field.array(), true, scope);
+        return generator.support.javaType(field.type(), field.enumType(), field.array(), true, field.override(), scope);
     }
 
     /**
@@ -512,7 +514,14 @@ final class RecordGenerator {
     private String generateResultComponent(QueryColumn column, String name, NameScope scope) {
         String type = column.row()
             ? rowComponentType(column, scope)
-            : generator.support.javaType(column.type(), column.enumType(), column.array(), column.nullable(), scope);
+            : generator.support.javaType(
+                column.type(),
+                column.enumType(),
+                column.array(),
+                column.nullable(),
+                column.override(),
+                scope
+            );
 
         return "%s %s"
             .formatted(type, name)

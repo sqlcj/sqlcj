@@ -10,6 +10,7 @@ import org.sqlcj.parser.QueryType;
 import org.sqlcj.runtime.QueryExecutor;
 import org.sqlcj.runtime.RowMapper;
 import org.sqlcj.schema.ColumnType;
+import org.sqlcj.type.TypeOverride;
 
 import javax.tools.JavaCompiler;
 import javax.tools.ToolProvider;
@@ -346,6 +347,51 @@ class JavaCodeGeneratorNamingTest {
 
         assertEquals("UsersRepository", executor.repository);
         assertEquals("List\"Users\\", executor.query);
+    }
+
+    /**
+     * A repository holds one instance per converter it uses, before the row
+     * mapper that reads through it, and none it does not use. Two converters of
+     * one simple name have a constant each, and the second is written in full.
+     * An overridden nullable parameter can still bind {@code null}.
+     */
+    @Test
+    void shouldHoldOneInstancePerConverterBeforeTheRowMappers() {
+        TypeOverride id = new TypeOverride("com.a.Id", "com.a.Ids.JsonConverter");
+        TypeOverride text = new TypeOverride("com.b.Id", "com.b.JsonConverter");
+
+        String source = generate(
+            query(
+                "ListUsers",
+                List.of(
+                    new QueryColumn("id", ColumnType.UUID, false, null, false, id),
+                    new QueryColumn("parents", ColumnType.UUID, true, null, true, id)
+                ),
+                List.of(
+                    new QueryParameter(1, "id", ColumnType.UUID, null, false, false, true, null, id),
+                    new QueryParameter(2, "name", ColumnType.TEXT, null, false, false, false, null, text)
+                )
+            )
+        ).content();
+
+        String converters = """
+                private static final JsonConverter JSON_CONVERTER = new JsonConverter();
+                private static final com.b.JsonConverter JSON_CONVERTER_2 = new com.b.JsonConverter();
+            """;
+
+        assertTrue(source.contains(converters), source);
+        assertTrue(source.indexOf(converters) < source.indexOf("RowMapper<ListUsersResult>"), source);
+        assertTrue(source.contains("import com.a.Ids.JsonConverter;\n"), source);
+        assertTrue(source.contains("listUsers(@Nullable Id id, com.b.Id name)"), source);
+        assertTrue(source.contains("Arrays.<@Nullable Object>asList("), source);
+        assertTrue(source.contains("ConvertedValue.writeNullable(id, JSON_CONVERTER),"), source);
+        assertTrue(source.contains("ConvertedValue.write(name, JSON_CONVERTER_2)"), source);
+        assertTrue(
+            source.contains(
+                "ConvertedValue.readNullableList(SqlArray.getList(resultSet, 2, UUID.class), JSON_CONVERTER)"
+            ),
+            source
+        );
     }
 
     /**

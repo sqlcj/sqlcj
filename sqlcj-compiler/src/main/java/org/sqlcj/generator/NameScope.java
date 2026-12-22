@@ -1,6 +1,8 @@
 package org.sqlcj.generator;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Predicate;
@@ -13,13 +15,15 @@ import java.util.stream.Stream;
  * outside {@code java.lang} is imported and written by its simple name.
  *
  * <p>Each file is rendered twice against a scope of its own. The first pass,
- * over a {@link #collecting} scope, finds the generated row records and enums
- * the file names, which are the only types that can take a simple name from
- * another type the file writes. The second pass, over the scope
- * {@link #resolved()} returns, writes every name in its final form and collects
- * the imports the file ends up needing, so that a line is measured as it is
- * written. The scope is passed to every rendering method, so no pass can read a
- * name another pass resolved.
+ * over a {@link #collecting} scope, finds what the names of the second depend
+ * on: the generated row records and enums the file names, which take a simple
+ * name from every other type; the type that first asks for each remaining
+ * simple name, because an application's own type may share one with a type the
+ * generator writes or with another of its own; and the converters the file
+ * uses. The second pass, over the scope {@link #resolved()} returns, writes
+ * every name in its final form and collects the imports the file ends up
+ * needing, so that a line is measured as it is written. The scope is passed to
+ * every rendering method, so no pass can read a name another pass resolved.
  */
 final class NameScope {
 
@@ -49,8 +53,14 @@ final class NameScope {
     /** The simple names this pass writes a non-declared type qualified for. */
     private final Set<String> shadowedNames;
 
-    /** The simple names of the generated types this pass named. */
-    private final Set<String> generatedNames = new LinkedHashSet<>();
+    /** The generated type of each simple name this pass named one by. */
+    private final Map<String, String> generatedNames = new LinkedHashMap<>();
+
+    /** The one other type each simple name is written for. */
+    private final Map<String, String> writtenNames;
+
+    /** The constant each converter the file uses is held in, by first use. */
+    private final Map<String, String> converters;
 
     /** The types this pass wrote by their simple name, sorted by Java name. */
     private final Set<String> imports = new TreeSet<>();
@@ -59,12 +69,16 @@ final class NameScope {
         Set<String> generatedPackages,
         Set<String> declaredNames,
         Set<String> packageTypeNames,
-        Set<String> shadowedNames
+        Set<String> shadowedNames,
+        Map<String, String> writtenNames,
+        Map<String, String> converters
     ) {
         this.generatedPackages = generatedPackages;
         this.declaredNames = declaredNames;
         this.packageTypeNames = packageTypeNames;
         this.shadowedNames = shadowedNames;
+        this.writtenNames = new LinkedHashMap<>(writtenNames);
+        this.converters = new LinkedHashMap<>(converters);
     }
 
     /**
@@ -86,28 +100,39 @@ final class NameScope {
             Set.copyOf(generatedPackages),
             Set.copyOf(declaredNames),
             Set.copyOf(packageTypeNames),
-            Set.copyOf(declaredNames)
+            Set.copyOf(declaredNames),
+            Map.of(),
+            Map.of()
         );
     }
 
     /**
      * The scope of the second pass over the same file, where a simple name is
      * taken by a type the file declares or by a generated row record or enum
-     * the first pass found the file names.
+     * the first pass found the file names, and every other simple name belongs
+     * to the type the first pass wrote it for.
      */
     NameScope resolved() {
         Set<String> shadowed = new LinkedHashSet<>(declaredNames);
 
-        shadowed.addAll(generatedNames);
+        shadowed.addAll(generatedNames.keySet());
 
-        return new NameScope(generatedPackages, declaredNames, packageTypeNames, shadowed);
+        return new NameScope(
+            generatedPackages,
+            declaredNames,
+            packageTypeNames,
+            shadowed,
+            writtenNames,
+            converters
+        );
     }
 
     /**
      * Writes one type by the name this file names it with: its simple name,
      * imported from the package it belongs to, and its fully qualified name
-     * where a type the file declares or a generated row record or enum the file
-     * names already holds that simple name.
+     * where a type the file declares, a generated row record or enum the file
+     * names, or another type the file named first already holds that simple
+     * name.
      *
      * <p>A generated row record or enum always keeps its simple name, so that a
      * type the application reads is never written in full. A {@code java.lang}
@@ -124,14 +149,20 @@ final class NameScope {
         String simpleName = simpleName(qualifiedName);
         String packageName = packageName(qualifiedName);
 
-        if (generatedPackages.contains(packageName)) {
-            generatedNames.add(simpleName);
+        if (generatedPackages.contains(packageName) && !declaredNames.contains(simpleName)) {
+            if (!holds(generatedNames, simpleName, qualifiedName)) {
+                return qualifiedName;
+            }
+
             imports.add(qualifiedName);
 
             return simpleName;
         }
 
-        if (shadowedNames.contains(simpleName)) {
+        if (
+            shadowedNames.contains(simpleName)
+                || !holds(writtenNames, simpleName, qualifiedName)
+        ) {
             return qualifiedName;
         }
 
@@ -144,6 +175,49 @@ final class NameScope {
         imports.add(qualifiedName);
 
         return simpleName;
+    }
+
+    /**
+     * Reports whether one simple name stands for the given type, which the
+     * first type that asks for a name takes.
+     */
+    private static boolean holds(
+        Map<String, String> names,
+        String simpleName,
+        String qualifiedName
+    ) {
+        String holder = names.putIfAbsent(simpleName, qualifiedName);
+
+        return holder == null || holder.equals(qualifiedName);
+    }
+
+    /**
+     * The constant the file holds its one instance of a converter in, which is
+     * named after the converter's class.
+     */
+    String converter(String qualifiedName) {
+        type(qualifiedName);
+
+        String constant = converters.get(qualifiedName);
+
+        if (constant == null) {
+            constant = JavaNames.converterConstantName(
+                simpleName(qualifiedName),
+                converters.values()
+            );
+            converters.put(qualifiedName, constant);
+        }
+
+        return constant;
+    }
+
+    /**
+     * The constant of each converter the file uses, by the converter's
+     * qualified name and in order of first use, which is complete in the second
+     * pass from its start.
+     */
+    Map<String, String> converters() {
+        return new LinkedHashMap<>(converters);
     }
 
     /** Writes one annotation by the name this file names its type with. */

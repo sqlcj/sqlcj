@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -23,7 +24,8 @@ import java.util.Set;
  * <p>The same-type rule is the one a repeated placeholder of a single query
  * already follows: an enum is the same type only as an occurrence of the same
  * enum type, an array is a list of its element's type, and every other
- * occurrence is compared by the Java type it maps to.
+ * occurrence is compared by the Java type it maps to. Occurrences of different
+ * type overrides are never one Java type.
  */
 public final class ParameterGroups {
 
@@ -65,10 +67,14 @@ public final class ParameterGroups {
      * same enum type, because each enum type generates a Java type of its own;
      * every other occurrence is compared by the Java type it resolves to. An
      * array occurrence is a list of its element's Java type, so it is never the
-     * same type as an occurrence of that element.
+     * same type as an occurrence of that element. Two occurrences of different
+     * type overrides are never the same type, whatever they map to without them.
      */
     boolean isSameType(QueryParameter parameter, QueryParameter occurrence) {
-        if (parameter.array() != occurrence.array()) {
+        if (
+            parameter.array() != occurrence.array()
+                || !Objects.equals(parameter.override(), occurrence.override())
+        ) {
             return false;
         }
 
@@ -84,16 +90,21 @@ public final class ParameterGroups {
     /**
      * Describes a parameter's type for a diagnostic. An enum is described by
      * its PostgreSQL name, because analysis renders no Java name, and an array
-     * by the list of its element's description.
+     * by the list of its element's description. An overridden type is described
+     * by the application's type, which the diagnostic's reader configured.
      */
     String describeType(QueryParameter parameter) {
-        if (parameter.type() == ColumnType.ENUM) {
+        if (parameter.override() == null && parameter.type() == ColumnType.ENUM) {
             return parameter.array()
                 ? parameter.enumType() + "[]"
                 : parameter.enumType();
         }
 
-        String javaType = simpleName(javaTypeMapping.qualifiedName(parameter.type()));
+        String javaType = simpleName(
+            parameter.override() == null
+                ? javaTypeMapping.qualifiedName(parameter.type())
+                : parameter.override().javaType()
+        );
 
         return parameter.array()
             ? "List<" + javaType + ">"
