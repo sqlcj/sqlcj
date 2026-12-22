@@ -5,6 +5,7 @@ import org.sqlcj.analysis.QueryModel;
 import org.sqlcj.parser.QueryType;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.type.JavaTypeMapping;
+import org.sqlcj.type.TypeOverride;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -25,6 +26,9 @@ final class GeneratorSupport {
      * alone, so the output stays deterministic.
      */
     private static final int LINE_LIMIT = 120;
+
+    /** The runtime class one overridden value is converted through. */
+    private static final String CONVERTED_VALUE = "org.sqlcj.runtime.type.ConvertedValue";
 
     /** The indentation one wrapped declaration gives each of its parameters. */
     private static final int PARAMETER_INDENT = 4;
@@ -111,7 +115,7 @@ final class GeneratorSupport {
     String valueType(QueryModel query, NameScope scope) {
         QueryColumn column = query.columns().get(0);
 
-        return javaType(column.type(), column.enumType(), column.array(), false, scope);
+        return javaType(column.type(), column.enumType(), column.array(), false, column.override(), scope);
     }
 
     /**
@@ -130,9 +134,10 @@ final class GeneratorSupport {
     }
 
     /**
-     * The Java type of one column or parameter, which is the generated enum of
-     * its enum type for an enum and the mapped type of its column type
-     * otherwise, each written by the name the file naming it resolves. An array
+     * The Java type of one column or parameter, which is the application's type
+     * where a type override applies, the generated enum of its enum type for an
+     * enum, and the mapped type of its column type otherwise, each written by
+     * the name the file naming it resolves. An array
      * column or parameter is a {@code List} of that type, whose element is
      * always nullable, because a SQL array may hold a {@code NULL} element. The
      * type itself states its nullness when {@code nullable}.
@@ -142,11 +147,18 @@ final class GeneratorSupport {
         String enumType,
         boolean array,
         boolean nullable,
+        TypeOverride override,
         NameScope scope
     ) {
-        String elementType = type == ColumnType.ENUM
-            ? generator.enumTypeQualifiedName(enumType)
-            : javaTypeMapping.qualifiedName(type);
+        String elementType;
+
+        if (override != null) {
+            elementType = override.javaType();
+        } else if (type == ColumnType.ENUM) {
+            elementType = generator.enumTypeQualifiedName(enumType);
+        } else {
+            elementType = javaTypeMapping.qualifiedName(type);
+        }
 
         if (array) {
             return (nullable ? nullable(JavaCodeGenerator.LIST, scope) : scope.type(JavaCodeGenerator.LIST))
@@ -158,6 +170,37 @@ final class GeneratorSupport {
         return nullable
             ? nullable(elementType, scope)
             : scope.type(elementType);
+    }
+
+    /**
+     * Writes the conversion of one read or bound value through the converter of
+     * its type override, and the value itself where none applies. The runtime
+     * names the conversion of a list and of a nullable value apart, so that the
+     * converted value keeps the nullness of the one it is read from.
+     *
+     * @param direction the runtime's {@code read} or {@code write}
+     */
+    String convert(
+        String direction,
+        String value,
+        boolean array,
+        boolean nullable,
+        TypeOverride override,
+        NameScope scope
+    ) {
+        if (override == null) {
+            return value;
+        }
+
+        return "%s.%s%s%s(%s, %s)"
+            .formatted(
+                scope.type(CONVERTED_VALUE),
+                direction,
+                nullable ? "Nullable" : "",
+                array ? "List" : "",
+                value,
+                scope.converter(override.converter())
+            );
     }
 
     /**

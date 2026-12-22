@@ -128,6 +128,24 @@ final class PlaceholderResolver {
     private static final List<String> MATCH_OPERATORS = List.of("~", "~*", "!~", "!~*");
 
     /**
+     * The operators whose right operand is a pattern the left value is matched
+     * with rather than a value of the left operand's type: the
+     * regular-expression matches, the operators {@code LIKE} and {@code ILIKE}
+     * are written as, and the JSON path match of a {@code jsonb} value.
+     */
+    private static final List<String> PATTERN_OPERATORS = List.of(
+        "~",
+        "~*",
+        "!~",
+        "!~*",
+        "~~",
+        "~~*",
+        "!~~",
+        "!~~*",
+        "@@"
+    );
+
+    /**
      * The arithmetic operators that type a placeholder from the column it is
      * written beside. {@code %} is none of them, because the decision names
      * exactly the four operators PostgreSQL was probed with.
@@ -200,7 +218,12 @@ final class PlaceholderResolver {
 
                 typed = cast == null
                     ? null
-                    : toCastParameter(cast, indexedParameterName(cast.placeholder()), false);
+                    : toCastParameter(
+                        cast,
+                        indexedParameterName(cast.placeholder()),
+                        false,
+                        placeholders
+                    );
             }
 
             if (typed != null) {
@@ -291,7 +314,8 @@ final class PlaceholderResolver {
                 null,
                 false,
                 false,
-                false
+                false,
+                placeholders
             );
 
             occurrences.set(position, typed);
@@ -739,7 +763,8 @@ final class PlaceholderResolver {
                 column.enumType(),
                 column.array(),
                 column.blankPadded(),
-                false
+                false,
+                placeholders
             )
         );
     }
@@ -846,7 +871,11 @@ final class PlaceholderResolver {
         Placeholder placeholder = placeholders.of(value);
 
         if (placeholder != null) {
-            addParameter(placeholder, name, ColumnType.INTEGER, placeholders);
+            addPlainParameter(
+                placeholder,
+                new org.sqlcj.schema.Column(name, ColumnType.INTEGER, false),
+                placeholders
+            );
 
             return;
         }
@@ -1097,7 +1126,7 @@ final class PlaceholderResolver {
 
             analyzer.sources.requireSupportedType(schemaColumn);
 
-            addParameter(
+            addPlainParameter(
                 pattern,
                 requireTextColumn(schemaColumn),
                 placeholders
@@ -1277,11 +1306,14 @@ final class PlaceholderResolver {
         ColumnRef rightColumn = analyzer.sources.directColumn(right);
 
         if (leftColumn != null && rightPlaceholder != null) {
-            addParameter(
-                rightPlaceholder,
-                analyzer.sources.resolveColumn(leftColumn, scope).column(),
-                placeholders
-            );
+            org.sqlcj.schema.Column compared = analyzer.sources.resolveColumn(leftColumn, scope).column();
+
+            if (matchesPattern(comparison)) {
+                addPlainParameter(rightPlaceholder, compared, placeholders);
+            } else {
+                addParameter(rightPlaceholder, compared, placeholders);
+            }
+
             return;
         }
 
@@ -1296,7 +1328,20 @@ final class PlaceholderResolver {
 
         if (isColumnTypedComparison(comparison)) {
             if (rightPlaceholder != null && readsJsonText(left)) {
-                addJsonTextParameter(rightPlaceholder, placeholders);
+                if (matchesPattern(comparison)) {
+                    addPlainParameter(
+                        rightPlaceholder,
+                        new org.sqlcj.schema.Column(
+                            indexedParameterName(rightPlaceholder),
+                            ColumnType.TEXT,
+                            false
+                        ),
+                        placeholders
+                    );
+                } else {
+                    addJsonTextParameter(rightPlaceholder, placeholders);
+                }
+
                 return;
             }
 
@@ -1327,6 +1372,19 @@ final class PlaceholderResolver {
                 }
             }
         }
+    }
+
+    /**
+     * Reports whether one comparison matches its left operand with the pattern
+     * its right operand states, whether or not it names the operator's schema.
+     */
+    private boolean matchesPattern(A_Expr comparison) {
+        List<Node> name = comparison.name();
+
+        return comparison.kind() == A_Expr_Kind.AEXPR_OP
+            && !name.isEmpty()
+            && name.get(name.size() - 1) instanceof StringValue operator
+            && PATTERN_OPERATORS.contains(operator.sval());
     }
 
     /**
@@ -1630,7 +1688,8 @@ final class PlaceholderResolver {
                 element.enumType(),
                 false,
                 element.blankPadded(),
-                false
+                false,
+                placeholders
             )
         );
     }
@@ -1777,14 +1836,15 @@ final class PlaceholderResolver {
         Placeholders placeholders,
         boolean nullable
     ) {
-        placeholders.record(cast.placeholder(), toCastParameter(cast, name, nullable));
+        placeholders.record(cast.placeholder(), toCastParameter(cast, name, nullable, placeholders));
     }
 
     /** One parameter occurrence a cast types, under the given name. */
     private QueryParameter toCastParameter(
         CastPlaceholder cast,
         String name,
-        boolean nullable
+        boolean nullable,
+        Placeholders placeholders
     ) {
         ColumnTypeMapping.MappedType type = cast.type();
 
@@ -1795,7 +1855,8 @@ final class PlaceholderResolver {
             type.enumType(),
             type.array(),
             type.blankPadded(),
-            nullable
+            nullable,
+            placeholders
         );
     }
 
@@ -1863,14 +1924,49 @@ final class PlaceholderResolver {
     ) {
         placeholders.record(
             placeholder,
-            toParameter(placeholder, name, type, enumType, array, blankPadded, nullable)
+            toParameter(
+                placeholder,
+                name,
+                type,
+                enumType,
+                array,
+                blankPadded,
+                nullable,
+                placeholders
+            )
+        );
+    }
+
+    /**
+     * Records one parameter occurrence typed from a column no type override
+     * applies to, because the clause does not bind a value of the column's own
+     * kind: a pattern a value is matched with, and a count of rows.
+     */
+    private void addPlainParameter(
+        Placeholder placeholder,
+        org.sqlcj.schema.Column column,
+        Placeholders placeholders
+    ) {
+        placeholders.record(
+            placeholder,
+            new QueryParameter(
+                placeholder.index(),
+                placeholder.nameOr(column.name()),
+                analyzer.sources.requireSupportedType(column),
+                column.enumType(),
+                column.array(),
+                column.blankPadded(),
+                false,
+                placeholder.group()
+            )
         );
     }
 
     /**
      * One parameter occurrence, named after its placeholder when the placeholder
      * is named, and otherwise after the column or clause it belongs to, and
-     * carrying the parameter group a group placeholder names.
+     * carrying the parameter group a group placeholder names and the type
+     * override the schema states for the parameter's type.
      */
     private QueryParameter toParameter(
         Placeholder placeholder,
@@ -1879,7 +1975,8 @@ final class PlaceholderResolver {
         String enumType,
         boolean array,
         boolean blankPadded,
-        boolean nullable
+        boolean nullable,
+        Placeholders placeholders
     ) {
         return new QueryParameter(
             placeholder.index(),
@@ -1889,7 +1986,8 @@ final class PlaceholderResolver {
             array,
             blankPadded,
             nullable,
-            placeholder.group()
+            placeholder.group(),
+            placeholders.override(type, enumType, blankPadded)
         );
     }
 

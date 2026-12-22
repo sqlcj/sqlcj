@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.sqlcj.config.Config;
 import org.sqlcj.config.JavaConfig;
+import org.sqlcj.config.OverrideConfig;
 import org.sqlcj.config.SqlConfig;
 
 import java.io.IOException;
@@ -29,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  * never contradicts the nullness annotations it carries and no later generator
  * change brings a warning back.
  *
- * <p>Three trees are checked: the reference service's, generated from its
+ * <p>Five trees are checked: the reference service's, generated from its
  * hand-written snapshot; a sqlcj-owned fixture that reads every mapped
  * type, scalar and array, nullable and {@code NOT NULL}, through every result
  * shape a generated repository has, binds an enum and an {@code INTERVAL}
@@ -37,19 +38,20 @@ import static org.junit.jupiter.api.Assertions.fail;
  * takes one parameter group whose fields cover an enum, an {@code INTERVAL},
  * an array, and a {@code BYTEA} of each nullness, and takes the parameters of
  * one query, covering the same types and nullness, as one generated record;
- * and a sqlcj-owned fixture
+ * a sqlcj-owned fixture
  * whose eight enum types are named exactly like the JDK, runtime, and JSpecify
- * types generated code writes.
+ * types generated code writes; and the every-type fixture twice more, with type
+ * overrides to an application's types and to types whose names collide.
  *
- * <p>The two trees without a name collision are also asserted to write no
+ * <p>The three trees without a name collision are also asserted to write no
  * qualified type name at all outside their {@code package} and {@code import}
  * declarations, and every tree to import no type its own text does not name.
  *
  * <p>Each tree is compiled in a {@code javac} process of the build's own JDK,
  * so no compiler or surefire setting of this build changes, with
  * {@code -Xlint:all -Werror} and NullAway in JSpecify mode at error level,
- * every other Error Prone check disabled. Nothing but generated source is
- * compiled.
+ * every other Error Prone check disabled. Nothing but generated source, and the
+ * application types and converters an override names, is compiled.
  */
 class GeneratedSourceCheckTest {
 
@@ -172,6 +174,80 @@ class GeneratedSourceCheckTest {
     }
 
     /**
+     * The every-type fixture generated with an application's own types, beside
+     * the converters the application writes for them, carries no finding
+     * either, so every converted read and bind of a scalar, an array, an enum,
+     * and an {@code INTERVAL} of each nullness passes the checker in every
+     * result and parameter shape.
+     */
+    @Test
+    void shouldReportNoFindingOnTheOverriddenFixtureTree() throws Exception {
+        Path generatedDirectory = tempDir.resolve("type-overrides");
+
+        generate(
+            "Readings",
+            fixture("/null-checker/schema.sql"),
+            fixture("/null-checker/queries.sql"),
+            generatedDirectory,
+            List.of(
+                override("jsonb", "tools.jackson.databind.JsonNode", "com.example.app.db.JsonNodeConverter"),
+                override("uuid", "com.example.app.UserId", "com.example.app.db.UserIdConverter"),
+                override("text", "com.example.app.Title", "com.example.app.db.TitleConverter"),
+                override("bytea", "com.example.app.Payload", "com.example.app.db.PayloadConverter"),
+                override("timestamptz", "java.time.Instant", "com.example.app.db.InstantConverter"),
+                override("interval", "java.time.Duration", "com.example.app.db.DurationConverter"),
+                override("mood", "com.example.app.Feeling", "com.example.app.db.FeelingConverter")
+            )
+        );
+
+        assertNoFinding(
+            generatedDirectory,
+            "classes-type-overrides",
+            sources(fixture("/type-overrides/java"))
+        );
+        assertNoQualifiedName(generatedDirectory);
+        assertEveryImportIsNamed(generatedDirectory);
+    }
+
+    /**
+     * Application types and converters whose simple names are those of a JDK
+     * type, a {@code java.lang} type, a runtime type, a generated enum, a
+     * generated row, a nested builder, and each other compile beside them, and
+     * so do two converters whose names make one constant.
+     */
+    @Test
+    void shouldReportNoFindingOnTheCollidingApplicationTypeTree() throws Exception {
+        Path generatedDirectory = tempDir.resolve("colliding-overrides");
+        String application = "com.example.clash.";
+
+        generate(
+            "Readings",
+            fixture("/null-checker/schema.sql"),
+            fixture("/null-checker/queries.sql"),
+            generatedDirectory,
+            List.of(
+                override("uuid", application + "List", application + "Converter"),
+                override("text", application + "String", application + "other.Converter"),
+                override("mood", application + "Mood", application + "ConvertedValue"),
+                override("bigint", application + "SensorsRow", application + "NumberConverter"),
+                override("json", application + "other.List", application + "JsonConverter"),
+                override("jsonb", application + "Builder", application + "JSONConverter")
+            )
+        );
+
+        assertNoFinding(
+            generatedDirectory,
+            "classes-colliding-overrides",
+            sources(fixture("/type-overrides/clash"))
+        );
+        assertEveryImportIsNamed(generatedDirectory);
+    }
+
+    private OverrideConfig override(String type, String javaType, String converter) {
+        return new OverrideConfig(type, javaType, converter);
+    }
+
+    /**
      * The negative control: the same check reports a nullness error on a
      * {@code @NullMarked} source that returns {@code null} from a non-null
      * method, so a clean run of the two trees above is evidence that NullAway
@@ -207,7 +283,23 @@ class GeneratedSourceCheckTest {
      * nothing at all and succeeds.
      */
     private void assertNoFinding(Path generatedDirectory, String classesName) throws Exception {
-        Check check = check(sources(generatedDirectory), tempDir.resolve(classesName));
+        assertNoFinding(generatedDirectory, classesName, List.of());
+    }
+
+    /**
+     * Asserts the same of one generated tree compiled with the sources of the
+     * application its overrides name.
+     */
+    private void assertNoFinding(
+        Path generatedDirectory,
+        String classesName,
+        List<Path> applicationSources
+    ) throws Exception {
+        List<Path> sources = new ArrayList<>(sources(generatedDirectory));
+
+        sources.addAll(applicationSources);
+
+        Check check = check(sources, tempDir.resolve(classesName));
 
         if (check.output().contains(JSPECIFY_MODE_UNSUPPORTED)) {
             fail(
@@ -282,10 +374,20 @@ class GeneratedSourceCheckTest {
 
     /** Generates the one repository of one query group into its own directory. */
     private void generate(String group, Path schema, Path queries, Path generatedDirectory) {
+        generate(group, schema, queries, generatedDirectory, List.of());
+    }
+
+    private void generate(
+        String group,
+        Path schema,
+        Path queries,
+        Path generatedDirectory,
+        List<OverrideConfig> overrides
+    ) {
         new SqlcjCompiler().compile(
             new Config(
                 List.of(new SqlConfig(group, schema.toString(), queries.toString())),
-                new JavaConfig(generatedDirectory.toString(), "generated")
+                new JavaConfig(generatedDirectory.toString(), "generated", overrides)
             ),
             tempDir.resolve("sqlcj.yaml")
         );

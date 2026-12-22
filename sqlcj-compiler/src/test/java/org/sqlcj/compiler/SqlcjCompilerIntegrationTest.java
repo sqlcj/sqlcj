@@ -7,12 +7,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.sqlcj.analysis.QueryAnalyzer;
 import org.sqlcj.analysis.QueryGroupModel;
 import org.sqlcj.analysis.QueryModel;
 import org.sqlcj.config.Config;
+import org.sqlcj.config.ConfigurationException;
 import org.sqlcj.config.JavaConfig;
+import org.sqlcj.config.OverrideConfig;
 import org.sqlcj.config.SqlConfig;
 import org.sqlcj.config.SqlJavaConfig;
 import org.sqlcj.config.YamlConfigLoader;
@@ -3330,6 +3333,221 @@ class SqlcjCompilerIntegrationTest {
                 "com/x/rows/StagesRow.java"
             ),
             generatedFiles(generatedDirectory).keySet()
+        );
+    }
+
+    /**
+     * An override names a type in every spelling a cast accepts. An entry's own
+     * replaces the configuration's for the same type, and an enum type of
+     * another entry's schema alone leaves an entry's output as it is.
+     */
+    @Test
+    void shouldResolveTheOverridesOfEachEntry() throws IOException {
+        Path generatedDirectory = tempDir.resolve("generated");
+
+        new SqlcjCompiler().compile(
+            new Config(
+                List.of(
+                    itemsEntry("Billing", "billing", override("Decimal", "com.app.Price")),
+                    itemsEntry("Items", null)
+                ),
+                new JavaConfig(
+                    generatedDirectory.toString(),
+                    "com.x",
+                    List.of(
+                        override("\"billing\".STATE", "com.app.Phase"),
+                        override("numeric -- money", "com.app.Money"),
+                        override("character", "com.app.Code"),
+                        override("double  precision", "com.app.Weight"),
+                        override("interval", "com.app.Span")
+                    )
+                )
+            ),
+            configFile()
+        );
+
+        Map<String, String> sources = generatedSources(generatedDirectory);
+
+        assertEquals(
+            List.of("Phase state", "Price price", "Code code", "String name", "@Nullable Weight weight"),
+            recordComponents(sources.get("com/x/billing_schema/rows/ItemsRow.java"), "ItemsRow")
+        );
+        assertEquals(
+            List.of("State state", "Money price", "Code code", "String name", "@Nullable Weight weight"),
+            recordComponents(sources.get("com/x/rows/ItemsRow.java"), "ItemsRow")
+        );
+    }
+
+    /**
+     * An override that names no type of its own is rejected with the
+     * configuration file and the path of its field, and nothing is written.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "jsonbb|is neither a type sqlcj maps nor an enum type of %s",
+            "point|is neither a type sqlcj maps nor an enum type of %s",
+            "other.state|is neither a type sqlcj maps nor an enum type of %s",
+            "amount|is a domain, whose type cannot be overridden",
+            "place|is a domain, whose type cannot be overridden",
+            "bigserial|is not a PostgreSQL type; name the integer type instead",
+            "text[]|is an array; override its element type, which applies to its arrays too",
+            "text ARRAY|is an array; override its element type, which applies to its arrays too",
+            "varchar(10)|states a type argument, which an override does not depend on",
+            "char(1)|states a type argument, which an override does not depend on",
+            "jsonb(1)|states a type argument, which an override does not depend on",
+            "float(24)|states a type argument, which an override does not depend on",
+            "timestamp(3) with time zone|states a type argument, which an override does not depend on",
+            "interval day to second|states a type argument, which an override does not depend on",
+            "text COLLATE x|is not a PostgreSQL type",
+            "text::jsonb|is not a PostgreSQL type",
+            "text), (1|is not a PostgreSQL type",
+            "text)::jsonb, (1|is not a PostgreSQL type",
+            "text) FROM items WHERE (true|is not a PostgreSQL type",
+            "text); SELECT (1|is not a PostgreSQL type",
+            "SETOF text|is not a PostgreSQL type",
+            ":p|is not a PostgreSQL type",
+            "?|is not a PostgreSQL type"
+        }
+    )
+    void shouldRejectAnOverrideOfNoType(String type, String reason) throws IOException {
+        String detail = "value '%s' ".formatted(type) + reason;
+
+        assertOverrideRejected(
+            "'java.overrides[1].type' " + detail.formatted("any entry's schema"),
+            List.of(override("uuid", "com.app.Id"), override(type, "com.app.Other")),
+            itemsEntry("Items", null)
+        );
+        assertOverrideRejected(
+            "'sql[1].java.overrides[0].type' " + detail.formatted("the entry's schema"),
+            List.of(),
+            itemsEntry("Items", null),
+            itemsEntry("Billing", "billing", override(type, "com.app.Other"))
+        );
+    }
+
+    /** One list names each type once, however it spells it. */
+    @Test
+    void shouldRejectTwoOverridesOfOneTypeInOneList() throws IOException {
+        for (
+            List<String> spellings : List.of(
+                List.of("int4", "INTEGER"),
+                List.of("timestamptz", "timestamp with time zone"),
+                List.of("state", "public.\"state\"")
+            )
+        ) {
+            OverrideConfig first = override(spellings.get(0), "com.app.One");
+            OverrideConfig second = override(spellings.get(1), "com.app.Two");
+            String detail = "'%s[1].type' value '%s' names the same type as '%s[0].type' value '%s'";
+
+            assertOverrideRejected(
+                detail.formatted("java.overrides", second.type(), "java.overrides", first.type()),
+                List.of(first, second),
+                itemsEntry("Items", null)
+            );
+            assertOverrideRejected(
+                detail.formatted("sql[0].java.overrides", second.type(), "sql[0].java.overrides", first.type()),
+                List.of(),
+                itemsEntry("Items", "public", first, second)
+            );
+        }
+    }
+
+    /**
+     * Two entries of one package share its row type, so they must override it
+     * alike, while each of two packages has a row type of its own.
+     */
+    @Test
+    void shouldRejectOneRowOfTwoOverridesInOnePackage() throws IOException {
+        Path generatedDirectory = tempDir.resolve("generated");
+        JavaConfig java = new JavaConfig(generatedDirectory.toString(), "com.x");
+
+        Config config = new Config(
+            List.of(
+                itemsEntry("Items", "public", override("numeric", "com.app.Money")),
+                itemsEntry("Others", "public", override("numeric", "com.app.Price"))
+            ),
+            java
+        );
+
+        CompilationException exception = assertThrows(
+            CompilationException.class,
+            () -> new SqlcjCompiler().compile(config, configFile())
+        );
+
+        assertTrue(
+            exception.getMessage()
+                .endsWith(
+                    "Table 'items' differs from its definition in query group 'Items', "
+                        + "which generates the same row type ItemsRow"
+                ),
+            exception.getMessage()
+        );
+        assertFalse(Files.exists(generatedDirectory));
+    }
+
+    private void assertOverrideRejected(
+        String detail,
+        List<OverrideConfig> shared,
+        SqlConfig... entries
+    ) {
+        Path generatedDirectory = tempDir.resolve("generated");
+
+        ConfigurationException exception = assertThrows(
+            ConfigurationException.class,
+            () -> new SqlcjCompiler().compile(
+                new Config(
+                    List.of(entries),
+                    new JavaConfig(generatedDirectory.toString(), "com.x", shared)
+                ),
+                configFile()
+            )
+        );
+
+        assertEquals(
+            "Invalid configuration in %s: %s".formatted(configFile(), detail),
+            exception.getMessage()
+        );
+        assertFalse(Files.exists(generatedDirectory));
+    }
+
+    private OverrideConfig override(String type, String javaType) {
+        return new OverrideConfig(type, javaType, javaType + "Converter");
+    }
+
+    /**
+     * One entry that returns the row of a table of its own schema, which it
+     * generates into a package named after the schema when it names one.
+     */
+    private SqlConfig itemsEntry(String name, String namespace, OverrideConfig... overrides) throws IOException {
+        Path schema = Files.writeString(
+            tempDir.resolve("override-schema.sql"),
+            """
+                CREATE TYPE state AS ENUM ('open', 'closed');
+                CREATE DOMAIN amount AS NUMERIC;
+                CREATE DOMAIN place AS point;
+                CREATE TABLE items (
+                    state  state NOT NULL,
+                    price  NUMERIC(10, 2) NOT NULL,
+                    code   CHAR(3) NOT NULL,
+                    name   VARCHAR(3) NOT NULL,
+                    weight DOUBLE PRECISION
+                );
+                """
+        );
+        Path queries = Files.writeString(
+            tempDir.resolve("override-queries.sql"),
+            "-- name: ListItems :many\nSELECT * FROM items;\n"
+        );
+
+        return new SqlConfig(
+            name,
+            List.of(schema.toString()),
+            queries.toString(),
+            namespace,
+            namespace == null ? null : new SqlJavaConfig("com.x.%s_schema".formatted(namespace), List.of(overrides))
         );
     }
 

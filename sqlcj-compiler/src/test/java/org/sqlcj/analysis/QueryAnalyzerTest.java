@@ -11,15 +11,19 @@ import org.sqlcj.schema.Column;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.DomainType;
 import org.sqlcj.schema.EnumType;
+import org.sqlcj.schema.OverriddenType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.Table;
 import org.sqlcj.schema.View;
 import org.sqlcj.sql.ParsedSql;
 import org.sqlcj.sql.SqlParseException;
 import org.sqlcj.sql.SqlParser;
+import org.sqlcj.type.TypeOverride;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -22016,5 +22020,194 @@ class QueryAnalyzerTest {
             "Column not found in table profiles: nickame. Did you mean 'nickname'?",
             exception.getMessage()
         );
+    }
+
+    private static final TypeOverride TITLE = new TypeOverride("com.x.Title", "com.x.TitleConverter");
+
+    private static final TypeOverride COUNT = new TypeOverride("com.x.Count", "com.x.CountConverter");
+
+    private static final TypeOverride CODE = new TypeOverride("com.x.Code", "com.x.CodeConverter");
+
+    private static final TypeOverride FEELING = new TypeOverride("com.x.Feeling", "com.x.FeelingConverter");
+
+    private static final TypeOverride NODE = new TypeOverride("com.x.Node", "com.x.NodeConverter");
+
+    /**
+     * A schema whose {@code text}, {@code integer}, {@code bigint},
+     * {@code jsonb}, blank-padded, and {@code mood} types are overridden, while
+     * {@code varchar} is not.
+     */
+    private static final Schema overriddenSchema = new Schema(
+        List.of(
+            new Table(
+                "books",
+                List.of(
+                    new Column("id", ColumnType.UUID, false),
+                    new Column("title", ColumnType.TEXT, false),
+                    new Column("name", ColumnType.VARCHAR, false),
+                    new Column("code", ColumnType.VARCHAR, false, null, null, false, true),
+                    new Column("stock", ColumnType.INTEGER, true),
+                    new Column("mood", ColumnType.ENUM, true, null, "Mood"),
+                    new Column("tags", ColumnType.TEXT, false, null, null, true),
+                    new Column("data", ColumnType.JSONB, false)
+                ),
+                List.of()
+            )
+        ),
+        List.of(new EnumType("Mood", List.of("happy")))
+    ).withOverrides(
+        Map.of(
+            new OverriddenType(ColumnType.TEXT, null, false),
+            TITLE,
+            new OverriddenType(ColumnType.INTEGER, null, false),
+            COUNT,
+            new OverriddenType(ColumnType.BIGINT, null, false),
+            COUNT,
+            new OverriddenType(ColumnType.VARCHAR, null, true),
+            CODE,
+            new OverriddenType(ColumnType.ENUM, "mood", false),
+            FEELING,
+            new OverriddenType(ColumnType.JSONB, null, false),
+            NODE
+        )
+    );
+
+    /**
+     * Every result of an overridden type carries its override, whether a
+     * column, a cast, an expression, a set operation, a derived source, or a
+     * returned column states it.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "SELECT id, title, name, code, stock, mood, tags FROM books|null Title null Code Count Feeling Title",
+            "SELECT count(*) AS n, '{}'::jsonb AS j, array_agg(title) AS t, max(stock) AS m FROM books|Count Node Title Count",
+            "SELECT title FROM books UNION SELECT title FROM books|Title",
+            "WITH b AS (SELECT * FROM books) SELECT b.code FROM b|Code",
+            "UPDATE books SET stock = 1 RETURNING title, name, 'x'::text AS y, 1::bigint AS z|Title null Title Count",
+            "DELETE FROM books RETURNING *|null Title null Code Count Feeling Title Node"
+        }
+    )
+    void shouldCarryTheOverrideOfEachResultType(String sql, String expected) {
+        assertEquals(
+            expected,
+            overriddenModel(sql).columns()
+                .stream()
+                .map(column -> overrideName(column.override()))
+                .collect(Collectors.joining(" "))
+        );
+    }
+
+    /** An embedded row carries the overrides of its own columns. */
+    @Test
+    void shouldCarryTheOverridesOfAnEmbeddedRow() {
+        QueryModel model = overriddenModel("SELECT b.*, 1 AS one FROM books b");
+
+        assertNull(model.columns().get(0).override());
+        assertEquals(TITLE, model.columns().get(0).rowColumns().get(1).override());
+        assertEquals(COUNT, model.columns().get(1).override());
+    }
+
+    /**
+     * A parameter of an overridden type carries its override, and a cast
+     * decides it by its own type. An uncast pattern and an uncast row count are
+     * no values of the type they are bound as, so they carry none.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "title = :p|Title",
+            "title IN (:p)|Title",
+            "title = ANY(:p)|Title",
+            ":p = ANY(tags)|Title",
+            "mood = :p|Feeling",
+            "code = :p|Code",
+            "name = :p|null",
+            "name = :p::text|Title",
+            "title = :p::varchar|null",
+            "stock - :p > 1|Count",
+            "data @> :p|Node",
+            "data ->> 'a' = :p|Title",
+            "title LIKE :p|null",
+            "title ILIKE :p|null",
+            "title LIKE :p::text|Title",
+            "title ~~ :p|null",
+            "title ~ :p|null",
+            "title ~* :p|null",
+            "title !~ :p|null",
+            "title !~* :p|null",
+            "title OPERATOR(pg_catalog.~) :p|null",
+            "title ~ :p::text|Title",
+            ":p ~ title|Title",
+            "data ->> 'a' ~ :p|null",
+            "data @@ :p|null",
+            "true LIMIT :p|null",
+            "true OFFSET :p|null",
+            "true LIMIT :p::bigint|Count",
+            ":p::text IS NULL OR title = :p|Title"
+        }
+    )
+    void shouldCarryTheOverrideOfEachParameterType(String condition, String expected) {
+        QueryModel model = overriddenModel("SELECT id FROM books WHERE " + condition);
+
+        assertEquals(1, model.parameters().size());
+        assertEquals(expected, overrideName(model.parameters().get(0).override()));
+    }
+
+    /** A written value carries the override and stays as nullable as its column. */
+    @Test
+    void shouldCarryTheOverrideOfAWrittenValue() {
+        QueryModel model = overriddenModel("UPDATE books SET mood = :mood, title = :title WHERE code = :code");
+
+        assertEquals(
+            List.of(FEELING, TITLE, CODE),
+            model.parameters().stream().map(QueryParameter::override).toList()
+        );
+        assertEquals(
+            List.of(true, false, false),
+            model.parameters().stream().map(QueryParameter::nullable).toList()
+        );
+    }
+
+    /** Uses of one placeholder with different overrides are different types. */
+    @Test
+    void shouldRejectOnePlaceholderOfTwoOverrides() {
+        UnsupportedOperationException exception = assertThrows(
+            UnsupportedOperationException.class,
+            () -> overriddenModel("SELECT id FROM books WHERE title = :p OR name = :p")
+        );
+
+        assertEquals(
+            "Placeholder :p has conflicting types: Title and String",
+            exception.getMessage()
+        );
+
+        exception = assertThrows(
+            UnsupportedOperationException.class,
+            () -> overriddenModel("SELECT id FROM books WHERE mood = ANY(:p) OR code = ANY(:p)")
+        );
+
+        assertEquals(
+            "Placeholder :p has conflicting types: List<Feeling> and List<Code>",
+            exception.getMessage()
+        );
+    }
+
+    private QueryModel overriddenModel(String sql) {
+        Query query = new Query("Overridden", QueryType.MANY, sql);
+
+        if (sql.startsWith("UPDATE") && !sql.contains("RETURNING")) {
+            query = new Query("Overridden", QueryType.EXEC, sql);
+        }
+
+        return analyzer.analyze(query, PARSER.parse(sql), overriddenSchema);
+    }
+
+    private String overrideName(TypeOverride override) {
+        return override == null
+            ? "null"
+            : override.javaType().substring("com.x.".length());
     }
 }

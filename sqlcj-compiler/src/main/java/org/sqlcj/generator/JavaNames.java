@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -71,6 +72,14 @@ final class JavaNames {
     private static final String MAPPER_SUFFIX = "Mapper";
 
     private static final String ROW_MAPPER_SUFFIX = ROW_SUFFIX + MAPPER_SUFFIX;
+
+    /** The word every constant that holds a converter ends in. */
+    private static final String CONVERTER_WORD = "CONVERTER";
+
+    /** Where one word of a camel-case Java name ends and the next begins. */
+    private static final Pattern WORD_BOUNDARY = Pattern.compile(
+        "(?<=[\\p{Ll}\\p{Nd}])(?=\\p{Lu})|(?<=\\p{Lu})(?=\\p{Lu}\\p{Ll})"
+    );
 
     /** The nested builder every parameter group's record declares. */
     static final String BUILDER_TYPE_NAME = "Builder";
@@ -268,6 +277,35 @@ final class JavaNames {
                 .map(word -> word.toUpperCase(Locale.ROOT))
                 .collect(Collectors.joining("_"))
         );
+    }
+
+    /**
+     * The constant one repository holds its instance of a converter in, which is
+     * the words of the converter's simple name, upper-cased, joined with
+     * {@code _}, and ending in {@code CONVERTER}, as in
+     * {@code JSON_NODE_CONVERTER}. Every other generated member and parameter
+     * starts in lower case, so none of them hides it. A second converter of the
+     * same words is numbered.
+     */
+    static String converterConstantName(String simpleName, Collection<String> used) {
+        List<String> words = new ArrayList<>(
+            splitWords(WORD_BOUNDARY.matcher(simpleName).replaceAll("_")).stream()
+                .map(word -> word.toUpperCase(Locale.ROOT))
+                .toList()
+        );
+
+        if (words.isEmpty() || !words.get(words.size() - 1).equals(CONVERTER_WORD)) {
+            words.add(CONVERTER_WORD);
+        }
+
+        String base = String.join("_", words);
+        String constant = base;
+
+        for (int number = 2; used.contains(constant); number++) {
+            constant = base + "_" + number;
+        }
+
+        return constant;
     }
 
     String repositoryClassName() {

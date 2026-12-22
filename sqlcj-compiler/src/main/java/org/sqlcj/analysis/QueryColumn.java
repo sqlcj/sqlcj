@@ -1,6 +1,7 @@
 package org.sqlcj.analysis;
 
 import org.sqlcj.schema.ColumnType;
+import org.sqlcj.type.TypeOverride;
 
 import java.util.List;
 
@@ -20,6 +21,8 @@ import java.util.List;
  * @param rowColumns the embedded row's own columns, in schema order, each with
  *                   the nullability the schema declares for it, and empty for a
  *                   plain column
+ * @param override   the type override of the column's type, or of its element
+ *                   type for an array, and {@code null} when none applies
  */
 public record QueryColumn(
     String name,
@@ -28,8 +31,22 @@ public record QueryColumn(
     String enumType,
     boolean array,
     String rowTable,
-    List<QueryColumn> rowColumns
+    List<QueryColumn> rowColumns,
+    TypeOverride override
 ) {
+
+    /** A column no type override applies to. */
+    public QueryColumn(
+        String name,
+        ColumnType type,
+        boolean nullable,
+        String enumType,
+        boolean array,
+        String rowTable,
+        List<QueryColumn> rowColumns
+    ) {
+        this(name, type, nullable, enumType, array, rowTable, rowColumns, null);
+    }
 
     /** A column of a type whose Java type is decided by {@code type} alone. */
     public QueryColumn(String name, ColumnType type, boolean nullable) {
@@ -49,7 +66,19 @@ public record QueryColumn(
         String enumType,
         boolean array
     ) {
-        this(name, type, nullable, enumType, array, null, List.of());
+        this(name, type, nullable, enumType, array, null);
+    }
+
+    /** A plain column, which a type override may apply to. */
+    public QueryColumn(
+        String name,
+        ColumnType type,
+        boolean nullable,
+        String enumType,
+        boolean array,
+        TypeOverride override
+    ) {
+        this(name, type, nullable, enumType, array, null, List.of(), override);
     }
 
     /**

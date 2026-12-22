@@ -86,6 +86,11 @@ final class ConfigValidator {
                     "sql[%d].java.package".formatted(i),
                     configFile
                 );
+                validateOverrides(
+                    entry.java().overrides(),
+                    "sql[%d].java.overrides".formatted(i),
+                    configFile
+                );
             }
         }
     }
@@ -163,6 +168,43 @@ final class ConfigValidator {
 
         requireValue(java.out(), "java.out", configFile);
         validatePackage(java.packageName(), "java.package", configFile);
+        validateOverrides(java.overrides(), "java.overrides", configFile);
+    }
+
+    /**
+     * Requires every field of every configured type override. The type itself is
+     * read against the schema it belongs to, when the configuration is compiled.
+     */
+    private void validateOverrides(List<OverrideConfig> overrides, String field, Path configFile) {
+        for (int i = 0; i < overrides.size(); i++) {
+            OverrideConfig override = overrides.get(i);
+            String item = "%s[%d]".formatted(field, i);
+
+            if (override == null) {
+                throw invalid(configFile, "'%s' must not be null".formatted(item));
+            }
+
+            requireValue(override.type(), item + ".type", configFile);
+            validateClassName(override.javaType(), item + ".javaType", configFile);
+            validateClassName(override.converter(), item + ".converter", configFile);
+        }
+    }
+
+    /**
+     * Requires the qualified name of a class, whose nested classes are written
+     * with {@code .}. A class of the unnamed package cannot be named by a
+     * generated file, and type arguments and arrays are not supported.
+     */
+    private void validateClassName(String className, String field, Path configFile) {
+        requireValue(className, field, configFile);
+
+        if (!SourceVersion.isName(className, SOURCE_VERSION) || className.indexOf('.') < 0) {
+            throw invalid(
+                configFile,
+                "'%s' value '%s' is not a qualified Java class name"
+                    .formatted(field, className)
+            );
+        }
     }
 
     private void validatePackage(String packageName, String field, Path configFile) {

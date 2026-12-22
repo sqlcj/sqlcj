@@ -94,6 +94,7 @@ final class RepositoryMethodGenerator {
             parameter.enumType(),
             parameter.array(),
             parameter.nullable(),
+            parameter.override(),
             scope
         )
             + " "
@@ -574,7 +575,8 @@ final class RepositoryMethodGenerator {
 
     /**
      * Reports whether one bound-argument list can hold a null, which only a
-     * nullable parameter the list binds as its own value can.
+     * nullable parameter the list binds as its own value, or as the value a
+     * type override converts it to, can.
      */
     private boolean bindsNull(QueryModel query, List<String> valueNames, NameScope scope) {
         return IntStream.range(0, query.parameters().size())
@@ -583,7 +585,8 @@ final class RepositoryMethodGenerator {
                 String name = valueNames.get(index);
 
                 return parameter.nullable()
-                    && generateArgument(parameter, name, scope).equals(name);
+                    && generateArgument(parameter, name, scope)
+                        .equals(generateConverted(parameter, name, scope));
             });
     }
 
@@ -623,6 +626,10 @@ final class RepositoryMethodGenerator {
      * around the text its runtime value writes. An array parameter is wrapped
      * in the runtime's {@code SqlArray} with the element type's PostgreSQL
      * name, so that the runtime binds the list as a server array.
+     *
+     * <p>A parameter a type override applies to is converted from the
+     * application's type first, and the value it is converted to is bound the
+     * same way.
      */
     private String generateArgument(QueryParameter parameter, String name, NameScope scope) {
         if (parameter.array()) {
@@ -637,11 +644,28 @@ final class RepositoryMethodGenerator {
             return generateUntypedTextArgument(parameter, name, "format", scope);
         }
 
+        String value = generateConverted(parameter, name, scope);
+
         if (parameter.type().isUntypedText()) {
-            return "new " + scope.type(UNTYPED_TEXT) + "(" + name + ")";
+            return "new " + scope.type(UNTYPED_TEXT) + "(" + value + ")";
         }
 
-        return name;
+        return value;
+    }
+
+    /**
+     * The value of one parameter as the Java type its database type maps to,
+     * which is the argument itself where no type override applies.
+     */
+    private String generateConverted(QueryParameter parameter, String name, NameScope scope) {
+        return generator.support.convert(
+            "write",
+            name,
+            parameter.array(),
+            parameter.nullable(),
+            parameter.override(),
+            scope
+        );
     }
 
     /**
@@ -649,7 +673,8 @@ final class RepositoryMethodGenerator {
      * its Java value writes. A nullable parameter writes that text only for a
      * value, because its {@code null} is bound as a SQL {@code NULL}, while a
      * non-null one reads the value directly, so the generated body carries no
-     * test a null checker reads as always false.
+     * test a null checker reads as always false. An overridden value is
+     * converted inside that test, which leaves the conversion a non-null one.
      */
     private String generateUntypedTextArgument(
         QueryParameter parameter,
@@ -657,12 +682,14 @@ final class RepositoryMethodGenerator {
         String method,
         NameScope scope
     ) {
+        String value = generator.support.convert("write", name, false, false, parameter.override(), scope);
+
         if (!parameter.nullable()) {
-            return "new %s(%s.%s())".formatted(scope.type(UNTYPED_TEXT), name, method);
+            return "new %s(%s.%s())".formatted(scope.type(UNTYPED_TEXT), value, method);
         }
 
         return "new %s(%s == null ? null : %s.%s())"
-            .formatted(scope.type(UNTYPED_TEXT), name, name, method);
+            .formatted(scope.type(UNTYPED_TEXT), name, value, method);
     }
 
     /**
@@ -673,12 +700,14 @@ final class RepositoryMethodGenerator {
      * carries the text of its values for the same reason.
      */
     private String generateArrayArgument(QueryParameter parameter, String name, NameScope scope) {
+        String elements = generateConverted(parameter, name, scope);
+
         if (parameter.type() == ColumnType.ENUM) {
             return "%s.of(%s, %s, %s::value)"
                 .formatted(
                     scope.type(JavaCodeGenerator.SQL_ARRAY),
                     generator.support.generateStringLiteral(parameter.enumType()),
-                    name,
+                    elements,
                     scope.type(generator.enumTypeQualifiedName(parameter.enumType()))
                 );
         }
@@ -688,7 +717,7 @@ final class RepositoryMethodGenerator {
                 .formatted(
                     scope.type(JavaCodeGenerator.SQL_ARRAY),
                     generator.support.generateStringLiteral(parameter.scalarTypeName()),
-                    name,
+                    elements,
                     scope.type(JavaCodeGenerator.SQL_INTERVAL)
                 );
         }
@@ -697,7 +726,7 @@ final class RepositoryMethodGenerator {
             .formatted(
                 scope.type(JavaCodeGenerator.SQL_ARRAY),
                 generator.support.generateStringLiteral(parameter.scalarTypeName()),
-                name
+                elements
             );
     }
 

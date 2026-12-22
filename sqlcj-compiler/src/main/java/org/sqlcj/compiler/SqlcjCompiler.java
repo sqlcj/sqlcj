@@ -118,7 +118,12 @@ public final class SqlcjCompiler {
         Map<String, List<GeneratedFile>> packages;
 
         try (SqlParser sqlParser = new SqlParser()) {
-            packages = generate(sources, configFile, queryAnalysis.of(sqlParser));
+            packages = generate(
+                sources,
+                configFile,
+                new TypeOverrideResolver(config, configFile, sqlParser),
+                queryAnalysis.of(sqlParser)
+            );
         }
 
         Path outputDirectory = Path.of(config.java().out());
@@ -238,17 +243,21 @@ public final class SqlcjCompiler {
      * then header-line order, and generates nothing when any query was
      * rejected. A schema failure ends the run where it stands, because the
      * queries of its own entry cannot be analyzed without its schema; the
-     * rejections of the entries analyzed before it are reported first.
+     * rejections of the entries analyzed before it are reported first. A type
+     * override that names no type ends the run by itself, as every other
+     * failure of the configuration does.
      */
     private Map<String, List<GeneratedFile>> generate(
         List<Source> sources,
         Path configFile,
+        TypeOverrideResolver typeOverrides,
         BiFunction<Query, Schema, QueryModel> analysis
     ) {
         List<String> diagnostics = new ArrayList<>();
         List<QueryGroupModel> groups = new ArrayList<>(sources.size());
 
-        for (Source source : sources) {
+        for (int index = 0; index < sources.size(); index++) {
+            Source source = sources.get(index);
             Schema schema;
 
             try {
@@ -263,8 +272,12 @@ public final class SqlcjCompiler {
                 throw new CompilationException(diagnostics);
             }
 
+            schema = schema.withOverrides(typeOverrides.effective(index, schema));
+
             groups.add(analyze(source, schema, diagnostics, configFile, analysis));
         }
+
+        typeOverrides.requireKnown();
 
         if (!diagnostics.isEmpty()) {
             throw new CompilationException(diagnostics);

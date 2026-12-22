@@ -3,11 +3,13 @@ package org.sqlcj.analysis;
 import org.sqlcj.pgparser.nodes.Node;
 import org.sqlcj.pgparser.nodes.ParamRef;
 import org.sqlcj.pgparser.nodes.TypeCast;
+import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.ColumnTypeMapping;
 import org.sqlcj.schema.parser.SchemaNamespace;
 import org.sqlcj.sql.ScannedQuery;
 import org.sqlcj.sql.SqlTokens;
+import org.sqlcj.type.TypeOverride;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -150,6 +152,14 @@ final class Placeholders {
             schema.domains(),
             new SchemaNamespace(schema.namespace())
         );
+    }
+
+    /**
+     * The type override of one parameter's type, which is its element type for
+     * an array, and {@code null} when none applies.
+     */
+    TypeOverride override(ColumnType type, String enumType, boolean blankPadded) {
+        return schema.override(type, enumType, blankPadded);
     }
 
     /**

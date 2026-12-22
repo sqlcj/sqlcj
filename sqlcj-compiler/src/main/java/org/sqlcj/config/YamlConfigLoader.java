@@ -256,7 +256,8 @@ public class YamlConfigLoader implements ConfigLoader {
 
         JavaConfig java = new JavaConfig(
             resolvePath(config.java().out(), baseDirectory),
-            config.java().packageName()
+            config.java().packageName(),
+            config.java().overrides()
         );
 
         return new Config(config.version(), sql, java);
