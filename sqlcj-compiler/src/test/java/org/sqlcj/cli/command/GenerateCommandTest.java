@@ -2,6 +2,8 @@ package org.sqlcj.cli.command;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -319,6 +321,96 @@ class GenerateCommandTest {
     }
 
     /**
+     * One configuration generates each package its entries state, and a later
+     * run deletes the files and the manifest of a package it no longer states.
+     */
+    @Test
+    void shouldGenerateAndCleanUpThePackageOfEachEntry() throws Exception {
+        writeTwoEntries("com.x.users", "com.x.orders");
+
+        Path generated = workingDirectory.resolve("generated");
+
+        Result first = runGenerate();
+
+        assertEquals(0, first.exitCode(), first.error());
+        assertEquals(
+            List.of(
+                "com/x/orders/repositories/SecondRepository.java",
+                "com/x/orders/sqlcj-manifest.txt",
+                "com/x/users/repositories/FirstRepository.java",
+                "com/x/users/sqlcj-manifest.txt"
+            ),
+            generatedFiles(generated)
+        );
+
+        writeTwoEntries("com.x.users", "com.x.users");
+
+        Result second = runGenerate();
+
+        assertEquals(0, second.exitCode(), second.error());
+        assertEquals(
+            List.of(
+                "com/x/users/repositories/FirstRepository.java",
+                "com/x/users/repositories/SecondRepository.java",
+                "com/x/users/sqlcj-manifest.txt"
+            ),
+            generatedFiles(generated)
+        );
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "com.x.A|'sql[1].java.package' value 'com.x.A' and 'sql[0].java.package' value 'com.x.a' differ only by case",
+            "com.x.a.rows|'sql[1].java.package' value 'com.x.a.rows' must not equal or lie inside the generated subpackage 'rows' of 'sql[0].java.package' value 'com.x.a'",
+            "com.x.b, out: gen|unknown field 'sql[1].java.out'",
+            "com.class|'sql[1].java.package' value 'com.class' is not a valid Java package name"
+        }
+    )
+    void shouldFailBeforeWritingForAnInvalidPackageOfAnEntry(String second, String detail)
+        throws Exception {
+        writeTwoEntries("com.x.a", second);
+
+        Result result = runGenerate();
+
+        assertEquals(1, result.exitCode(), result.error());
+        assertEquals(
+            List.of(
+                "sqlcj: Invalid configuration in %s: %s"
+                    .formatted(workingDirectory.resolve("sqlcj.yaml"), detail)
+            ),
+            result.error().lines().toList()
+        );
+        assertFalse(Files.exists(workingDirectory.resolve("generated")));
+    }
+
+    /** Two entries over one source, each stating a package of its own. */
+    private void writeTwoEntries(String firstPackage, String secondPackage) throws IOException {
+        Files.writeString(workingDirectory.resolve("schema.sql"), SCHEMA);
+        Files.writeString(workingDirectory.resolve("queries.sql"), QUERIES);
+        Files.writeString(
+            workingDirectory.resolve("sqlcj.yaml"),
+            """
+                version: "1"
+                sql:
+                  - name: First
+                    schema: schema.sql
+                    queries: queries.sql
+                    java: { package: %s }
+                  - name: Second
+                    schema: schema.sql
+                    queries: queries.sql
+                    java: { package: %s }
+                java:
+                  package: com.x
+                  out: generated
+                """.formatted(firstPackage, secondPackage)
+        );
+    }
+
+    /**
      * One project directory holding the schema, the queries, and a
      * {@code sqlcj.yaml} that generates one package into the shared
      * {@code gen} directory beside it.
@@ -556,7 +648,7 @@ class GenerateCommandTest {
 
         assertEquals(1, result.exitCode(), result.error());
         assertTrue(result.error().contains("sqlcj: Invalid configuration"));
-        assertTrue(result.error().contains("unknown field 'output'"));
+        assertTrue(result.error().contains("unknown field 'java.output'"));
         assertFalse(result.error().contains("\tat "));
     }
 

@@ -7,9 +7,11 @@ import org.sqlcj.generator.JavaCodeGenerator;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -470,6 +472,149 @@ class GeneratedOutputManifestTest {
         } finally {
             Files.setPosixFilePermissions(stale, PosixFilePermissions.fromString("rw-------"));
         }
+    }
+
+    /**
+     * Only a manifest that names this configuration and a package it no longer
+     * generates is abandoned. One reached through a symbolic link is not
+     * looked at, and neither is a directory of that name.
+     */
+    @Test
+    void shouldFindOnlyTheAbandonedManifestsOfThisConfiguration() throws IOException {
+        Path outputDirectory = tempDir.resolve("generated");
+        Path outside = tempDir.resolve("outside");
+
+        writeManifest(outputDirectory, "com.x.kept", "../sqlcj.yaml");
+        writeManifest(outputDirectory, "com.x.old", "../sqlcj.yaml");
+        writeManifest(outputDirectory, "com.x.older", "../sqlcj.yaml");
+        writeManifest(outputDirectory, "com.x.other", "../other.yaml");
+        writeManifest(outside, "linked", "../sqlcj.yaml");
+
+        Path unowned = Files.createDirectories(outputDirectory.resolve("com/x/unowned"));
+
+        Files.writeString(
+            unowned.resolve("sqlcj-manifest.txt"),
+            "com/x/unowned/UsersRepository.java\n"
+        );
+        Files.createDirectories(outputDirectory.resolve("com/x/directory/sqlcj-manifest.txt"));
+        Files.createSymbolicLink(outputDirectory.resolve("linked"), outside.resolve("linked"));
+
+        assertEquals(
+            List.of(
+                new GeneratedOutputManifest.Abandoned(
+                    outputDirectory.resolve("com/x/old/sqlcj-manifest.txt"),
+                    List.of("com/x/old/UsersRepository.java")
+                ),
+                new GeneratedOutputManifest.Abandoned(
+                    outputDirectory.resolve("com/x/older/sqlcj-manifest.txt"),
+                    List.of("com/x/older/UsersRepository.java")
+                )
+            ),
+            manifest.findAbandoned(outputDirectory, "../sqlcj.yaml", List.of("com.x.kept"))
+        );
+    }
+
+    /** An output directory that is itself a symbolic link is searched. */
+    @Test
+    void shouldFindTheAbandonedManifestOfALinkedOutputDirectory() throws IOException {
+        Path outputDirectory = tempDir.resolve("generated");
+
+        writeManifest(tempDir.resolve("target"), "com.x", "../sqlcj.yaml");
+        Files.createSymbolicLink(outputDirectory, tempDir.resolve("target"));
+
+        assertEquals(
+            List.of(
+                new GeneratedOutputManifest.Abandoned(
+                    outputDirectory.resolve("com/x/sqlcj-manifest.txt"),
+                    List.of("com/x/UsersRepository.java")
+                )
+            ),
+            manifest.findAbandoned(outputDirectory, "../sqlcj.yaml", List.of())
+        );
+    }
+
+    /**
+     * An owner line is relative to its own output directory, so the manifest
+     * of an output directory nested in this one may read as this
+     * configuration's while it names another file.
+     */
+    @Test
+    void shouldLeaveTheManifestOfANestedOutputDirectoryAlone() throws IOException {
+        writeManifest(tempDir.resolve("module"), "com.x", "sqlcj.yaml");
+
+        assertEquals(
+            List.of(),
+            manifest.findAbandoned(tempDir, "sqlcj.yaml", List.of("com.y"))
+        );
+    }
+
+    @Test
+    void shouldFindNoAbandonedManifestWithoutAnOutputDirectory() throws IOException {
+        assertEquals(
+            List.of(),
+            manifest.findAbandoned(tempDir.resolve("generated"), "../sqlcj.yaml", List.of())
+        );
+    }
+
+    /**
+     * A directory the search cannot open and a manifest it cannot read are each
+     * reported by their own path.
+     */
+    @Test
+    void shouldReportThePathItCannotSearch() throws IOException {
+        Path outputDirectory = tempDir.resolve("generated").toAbsolutePath();
+
+        writeManifest(outputDirectory, "com.x", "../sqlcj.yaml");
+
+        assertSearchFails(
+            outputDirectory,
+            outputDirectory.resolve("com/x/sqlcj-manifest.txt"),
+            "Cannot read output manifest: %s: Permission denied"
+        );
+        assertSearchFails(
+            outputDirectory,
+            outputDirectory.toRealPath().resolve("com/x"),
+            "Cannot read output directory: %s: Permission denied"
+        );
+        assertSearchFails(
+            outputDirectory,
+            outputDirectory.toRealPath(),
+            "Cannot read output directory: %s: Permission denied"
+        );
+    }
+
+    private void assertSearchFails(Path outputDirectory, Path unreadable, String message)
+        throws IOException {
+        Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(unreadable);
+
+        Files.setPosixFilePermissions(unreadable, PosixFilePermissions.fromString("-wx------"));
+
+        try {
+            assumeFalse(
+                Files.isReadable(unreadable),
+                "requires a filesystem that enforces file permissions"
+            );
+
+            IOException failure = assertThrows(
+                IOException.class,
+                () -> manifest.findAbandoned(outputDirectory, "../sqlcj.yaml", List.of())
+            );
+
+            assertEquals(message.formatted(unreadable), failure.getMessage());
+        } finally {
+            Files.setPosixFilePermissions(unreadable, permissions);
+        }
+    }
+
+    /** The manifest of one package that lists one repository. */
+    private void writeManifest(Path outputDirectory, String packageName, String configuration)
+        throws IOException {
+        manifest.write(
+            outputDirectory,
+            packageName,
+            configuration,
+            List.of(Path.of(packageName.replace('.', '/'), "UsersRepository.java"))
+        );
     }
 
     /** One generated file, which carries the notice only sqlcj writes. */

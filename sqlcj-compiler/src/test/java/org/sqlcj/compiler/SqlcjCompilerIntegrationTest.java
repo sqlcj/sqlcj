@@ -14,6 +14,7 @@ import org.sqlcj.analysis.QueryModel;
 import org.sqlcj.config.Config;
 import org.sqlcj.config.JavaConfig;
 import org.sqlcj.config.SqlConfig;
+import org.sqlcj.config.SqlJavaConfig;
 import org.sqlcj.config.YamlConfigLoader;
 import org.sqlcj.generator.CodeGenerator;
 import org.sqlcj.generator.GeneratedFile;
@@ -51,6 +52,7 @@ import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.LocalDateTime;
@@ -3049,38 +3051,309 @@ class SqlcjCompilerIntegrationTest {
     }
 
     /**
-     * A changed package leaves the previous package's files and manifest
-     * alone, as a changed output directory does, because cleanup reads the
-     * manifest of the package it generates.
+     * A changed package deletes the previous package's generated files and its
+     * manifest, and keeps a hand-written file beside them and the package
+     * another configuration generated into the same output directory.
      */
     @Test
-    void shouldKeepThePreviousPackageOfAChangedPackage() throws IOException {
+    void shouldDeleteThePreviousPackageOfAChangedPackage() throws IOException {
         Path generatedDirectory = tempDir.resolve("generated");
 
         compileGroups(generatedDirectory, "dev.example.generated", "Users");
 
-        Path previousPackageDirectory = generatedDirectory.resolve("dev/example/generated");
+        new SqlcjCompiler().compile(
+            groupsConfig(generatedDirectory, "dev.neighbor", "Users"),
+            tempDir.resolve("neighbor.yaml")
+        );
 
-        assertTrue(Files.exists(previousPackageDirectory.resolve("repositories/UsersRepository.java")));
+        Path handWritten = generatedDirectory.resolve("dev/example/generated/Helper.java");
+
+        Files.writeString(handWritten, "// hand written\n");
 
         compileGroups(generatedDirectory, "dev.other.generated", "Users");
 
-        assertTrue(Files.exists(previousPackageDirectory.resolve("repositories/UsersRepository.java")));
-
         assertEquals(
-            MANIFEST_HEADER + "dev/example/generated/repositories/UsersRepository.java\n",
-            Files.readString(previousPackageDirectory.resolve("sqlcj-manifest.txt"))
-        );
-
-        assertTrue(
-            Files.exists(
-                generatedDirectory.resolve("dev/other/generated/repositories/UsersRepository.java")
-            )
+            Set.of(
+                "dev/example/generated/Helper.java",
+                "dev/neighbor/repositories/UsersRepository.java",
+                "dev/neighbor/sqlcj-manifest.txt",
+                "dev/other/generated/repositories/UsersRepository.java",
+                "dev/other/generated/sqlcj-manifest.txt"
+            ),
+            generatedFiles(generatedDirectory).keySet()
         );
 
         assertEquals(
             MANIFEST_HEADER + "dev/other/generated/repositories/UsersRepository.java\n",
             Files.readString(generatedDirectory.resolve("dev/other/generated/sqlcj-manifest.txt"))
+        );
+    }
+
+    /**
+     * Three entries in three packages, two of which return the row of one
+     * table, generate the files three configuration files would, each package
+     * with its own row type, except for the configuration each manifest names.
+     */
+    @Test
+    void shouldGenerateEachPackageAsAConfigurationOfItsOwnWould() throws Exception {
+        Path generatedDirectory = tempDir.resolve("generated");
+        Path separateDirectory = tempDir.resolve("separate");
+
+        SqlConfig author = stageEntry("Author", null);
+        SqlConfig library = stageEntry("Library", "com.x.library");
+        SqlConfig users = usersEntry("Users", "com.x.users");
+
+        SqlcjCompiler compiler = new SqlcjCompiler();
+
+        compiler.compile(
+            new Config(
+                List.of(author, library, users),
+                new JavaConfig(generatedDirectory.toString(), "com.x")
+            ),
+            configFile()
+        );
+
+        Map<String, SqlConfig> separate = new TreeMap<>(
+            Map.of("com.x", author, "com.x.library", library, "com.x.users", users)
+        );
+
+        for (Map.Entry<String, SqlConfig> entry : separate.entrySet()) {
+            SqlConfig sql = entry.getValue();
+
+            compiler.compile(
+                new Config(
+                    List.of(new SqlConfig(sql.name(), sql.schema(), sql.queries())),
+                    new JavaConfig(separateDirectory.toString(), entry.getKey())
+                ),
+                tempDir.resolve(entry.getKey() + ".yaml")
+            );
+        }
+
+        Map<String, String> expected = generatedSources(separateDirectory);
+
+        expected.replaceAll(
+            (path, content) -> content.replaceFirst(
+                "# config: \\.\\./com\\.x.*\\.yaml\n",
+                "# config: ../sqlcj.yaml\n"
+            )
+        );
+
+        assertEquals(expected, generatedSources(generatedDirectory));
+
+        assertEquals(
+            Set.of(
+                "com/x/sqlcj-manifest.txt",
+                "com/x/enums/StageSetting.java",
+                "com/x/repositories/AuthorRepository.java",
+                "com/x/rows/StagesRow.java",
+                "com/x/library/sqlcj-manifest.txt",
+                "com/x/library/enums/StageSetting.java",
+                "com/x/library/repositories/LibraryRepository.java",
+                "com/x/library/rows/StagesRow.java",
+                "com/x/users/sqlcj-manifest.txt",
+                "com/x/users/repositories/UsersRepository.java"
+            ),
+            expected.keySet()
+        );
+
+        assertCompilesAgainstTheRuntimeAlone(generatedDirectory, tempDir.resolve("classes"));
+    }
+
+    /**
+     * Entries of one package share its row and enum types whether each states
+     * the package or takes it from {@code java.package}, though an entry of
+     * another package stands between them.
+     */
+    @Test
+    void shouldShareTheRowsOfEntriesWithEqualPackages() throws IOException {
+        Path generatedDirectory = tempDir.resolve("generated");
+
+        new SqlcjCompiler().compile(
+            new Config(
+                List.of(
+                    stageEntry("Author", null),
+                    usersEntry("Users", "com.x.users"),
+                    stageEntry("Library", "com.x")
+                ),
+                new JavaConfig(generatedDirectory.toString(), "com.x")
+            ),
+            configFile()
+        );
+
+        assertEquals(
+            MANIFEST_HEADER + """
+                com/x/enums/StageSetting.java
+                com/x/repositories/AuthorRepository.java
+                com/x/repositories/LibraryRepository.java
+                com/x/rows/StagesRow.java
+                """,
+            Files.readString(generatedDirectory.resolve("com/x/sqlcj-manifest.txt"))
+        );
+
+        assertEquals(
+            MANIFEST_HEADER + "com/x/users/repositories/UsersRepository.java\n",
+            Files.readString(generatedDirectory.resolve("com/x/users/sqlcj-manifest.txt"))
+        );
+    }
+
+    /**
+     * Two packages may hold entries of one name that define one table
+     * differently, which one package may not.
+     */
+    @Test
+    void shouldKeepTheEntriesOfTwoPackagesApart() throws IOException {
+        Path generatedDirectory = tempDir.resolve("generated");
+        Path queries = Files.writeString(
+            tempDir.resolve("item-queries.sql"),
+            """
+                -- name: ListItems :many
+                SELECT *
+                FROM items;
+                """
+        );
+
+        List<SqlConfig> entries = new ArrayList<>();
+
+        for (String type : List.of("BIGINT", "TEXT")) {
+            String name = type.toLowerCase(Locale.ROOT);
+
+            Path schema = Files.writeString(
+                tempDir.resolve(name + ".sql"),
+                "CREATE TABLE items (id %s NOT NULL);\n".formatted(type)
+            );
+
+            entries.add(
+                new SqlConfig(
+                    "Items",
+                    List.of(schema.toString()),
+                    queries.toString(),
+                    null,
+                    new SqlJavaConfig("com.x." + name)
+                )
+            );
+        }
+
+        new SqlcjCompiler().compile(
+            new Config(entries, new JavaConfig(generatedDirectory.toString(), "com.x")),
+            configFile()
+        );
+
+        Map<String, String> sources = generatedSources(generatedDirectory);
+
+        assertTrue(sources.get("com/x/bigint/rows/ItemsRow.java").contains("Long id"));
+        assertTrue(sources.get("com/x/text/rows/ItemsRow.java").contains("String id"));
+
+        assertCompiles(generatedDirectory, tempDir.resolve("classes"));
+    }
+
+    /**
+     * A package another configuration generated, and a hand-written file in the
+     * way of one package, each refuse the whole run: no package is written and
+     * no abandoned package is cleaned up.
+     */
+    @Test
+    void shouldWriteNoPackageWhenOneIsRefused() throws IOException {
+        Path generatedDirectory = tempDir.resolve("generated");
+
+        compileGroups(generatedDirectory, "com.x.old", "Users");
+
+        new SqlcjCompiler().compile(
+            groupsConfig(generatedDirectory, "com.x.owned", "Users"),
+            tempDir.resolve("owner.yaml")
+        );
+
+        Path handWritten = generatedDirectory.resolve("com/x/taken/repositories/UsersRepository.java");
+
+        Files.createDirectories(handWritten.getParent());
+        Files.writeString(handWritten, "// hand written\n");
+
+        Map<String, byte[]> previous = generatedFiles(generatedDirectory);
+
+        for (String refused : List.of("com.x.owned", "com.x.taken")) {
+            Config config = new Config(
+                List.of(usersEntry("Users", "com.x.fresh"), usersEntry("Users", refused)),
+                new JavaConfig(generatedDirectory.toString(), "com.x")
+            );
+
+            assertThrows(
+                CompilationException.class,
+                () -> new SqlcjCompiler().compile(config, configFile())
+            );
+
+            assertGeneratedFilesAre(previous, generatedDirectory);
+        }
+    }
+
+    /**
+     * Removing the entry of a package of its own deletes that package's files
+     * and manifest and no other package's. A cleanup that fails keeps every
+     * previous manifest, so the next run finishes it.
+     */
+    @Test
+    void shouldDeleteThePackageOfARemovedEntry() throws IOException {
+        Path generatedDirectory = tempDir.resolve("generated");
+        JavaConfig java = new JavaConfig(generatedDirectory.toString(), "com.x");
+
+        SqlConfig author = stageEntry("Author", null);
+
+        new SqlcjCompiler().compile(
+            new Config(List.of(author, stageEntry("Library", "com.x.library")), java),
+            configFile()
+        );
+
+        Path manifest = generatedDirectory.resolve("com/x/library/sqlcj-manifest.txt");
+        Path stale = generatedDirectory.resolve("com/x/library/rows/StagesRow.java");
+        Config remaining = new Config(List.of(author), java);
+
+        Files.setPosixFilePermissions(stale, PosixFilePermissions.fromString("-w-------"));
+
+        if (!Files.isReadable(stale)) {
+            byte[] kept = Files.readAllBytes(manifest);
+
+            assertThrows(
+                CompilationException.class,
+                () -> new SqlcjCompiler().compile(remaining, configFile())
+            );
+
+            assertArrayEquals(kept, Files.readAllBytes(manifest));
+        }
+
+        Files.setPosixFilePermissions(stale, PosixFilePermissions.fromString("rw-------"));
+
+        new SqlcjCompiler().compile(remaining, configFile());
+
+        assertEquals(
+            Set.of(
+                "com/x/sqlcj-manifest.txt",
+                "com/x/enums/StageSetting.java",
+                "com/x/repositories/AuthorRepository.java",
+                "com/x/rows/StagesRow.java"
+            ),
+            generatedFiles(generatedDirectory).keySet()
+        );
+    }
+
+    /** One entry that returns the row of a table with an enum column. */
+    private SqlConfig stageEntry(String name, String packageName) throws IOException {
+        return new SqlConfig(
+            name,
+            List.of(stageMigrations().toString()),
+            stageRowQueries().toString(),
+            null,
+            packageName == null ? null : new SqlJavaConfig(packageName)
+        );
+    }
+
+    /** One entry over the shared users schema that states its package. */
+    private SqlConfig usersEntry(String name, String packageName) throws IOException {
+        SqlConfig entry = groupsConfig(tempDir, packageName, name).sql().get(0);
+
+        return new SqlConfig(
+            name,
+            entry.schema(),
+            entry.queries(),
+            null,
+            new SqlJavaConfig(packageName)
         );
     }
 

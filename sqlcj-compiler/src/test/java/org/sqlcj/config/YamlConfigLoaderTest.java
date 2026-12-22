@@ -3,6 +3,7 @@ package org.sqlcj.config;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -333,7 +334,7 @@ class YamlConfigLoaderTest {
               indent: 2
             """);
 
-        assertInvalid(configFile, "unknown field 'indent'");
+        assertInvalid(configFile, "unknown field 'java.indent'");
     }
 
     @Test
@@ -684,6 +685,152 @@ class YamlConfigLoaderTest {
             "'java.package' value 'dev.class.generated' "
                 + "is not a valid Java package name"
         );
+    }
+
+    /**
+     * An entry generates into the package it states, and into
+     * {@code java.package} when it states none, an empty {@code java} block
+     * included.
+     */
+    @Test
+    void shouldResolveThePackageOfEachEntry() throws IOException {
+        Config config = configLoader.load(
+            writePackages("com.x", "package: com.x.orders", null, "")
+        );
+
+        assertEquals(
+            List.of("com.x.orders", "com.x", "com.x"),
+            config.sql().stream().map(config::packageName).toList()
+        );
+        assertNull(config.sql().get(1).java());
+        assertNull(config.sql().get(2).java());
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "{}|'sql[1].java.package' is required",
+            "{ package: }|'sql[1].java.package' is required",
+            "{ package: \" \" }|'sql[1].java.package' must not be blank",
+            "{ package: com.class.x }|'sql[1].java.package' value 'com.class.x' is not a valid Java package name",
+            "{ package: com.y, out: gen }|unknown field 'sql[1].java.out'"
+        },
+        quoteCharacter = '`'
+    )
+    void shouldRejectAnInvalidJavaBlockOfAnEntry(String java, String detail) throws IOException {
+        assertInvalid(writePackages("com.x", null, java), detail);
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        {
+            "indent, indent",
+            "sql, sql[0].indent"
+        }
+    )
+    void shouldNameAnUnknownFieldByItsFullPath(String block, String path) throws IOException {
+        Path configFile = write(
+            """
+                version: "1"
+                %ssql:
+                  - name: Users
+                    schema: schema.sql
+                    queries: queries.sql
+                %sjava:
+                  package: dev.example.generated
+                  out: generated
+                """.formatted(
+                block.equals("indent") ? "indent: 2\n" : "",
+                block.equals("sql") ? "    indent: 2\n" : ""
+            )
+        );
+
+        assertInvalid(configFile, "unknown field '%s'".formatted(path));
+    }
+
+    /** The configuration's own package is required though no entry uses it. */
+    @Test
+    void shouldRequireTheJavaPackageEveryEntryReplaces() throws IOException {
+        assertInvalid(
+            writePackages("", "package: com.x", "package: com.y"),
+            "'java.package' is required"
+        );
+    }
+
+    /**
+     * Two packages are compared ignoring case, whichever of the two entries
+     * comes first and whether each states its package or takes the default.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        nullValues = "none",
+        quoteCharacter = '`',
+        value = {
+            "none|com.X|'sql[1].java.package' value 'com.X' and 'java.package' value 'com.x' differ only by case",
+            "com.a|com.A|'sql[1].java.package' value 'com.A' and 'sql[0].java.package' value 'com.a' differ only by case",
+            "none|com.x.repositories|'sql[1].java.package' value 'com.x.repositories' must not equal or lie inside the generated subpackage 'repositories' of 'java.package' value 'com.x'",
+            "none|com.X.Rows.a|'sql[1].java.package' value 'com.X.Rows.a' must not equal or lie inside the generated subpackage 'rows' of 'java.package' value 'com.x'",
+            "com.x.enums.a|none|'sql[0].java.package' value 'com.x.enums.a' must not equal or lie inside the generated subpackage 'enums' of 'java.package' value 'com.x'",
+            "com.a.enums|com.a|'sql[0].java.package' value 'com.a.enums' must not equal or lie inside the generated subpackage 'enums' of 'sql[1].java.package' value 'com.a'"
+        }
+    )
+    void shouldRejectOverlappingPackages(String first, String second, String detail)
+        throws IOException {
+        assertInvalid(writePackages("com.x", stated(first), stated(second)), detail);
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        nullValues = "none",
+        value = {
+            "none, com.x",
+            "none, com.x.orders",
+            "none, com.x.rowsets",
+            "com.y, com.y"
+        }
+    )
+    void shouldAcceptPackagesThatDoNotOverlap(String first, String second) throws IOException {
+        Path configFile = writePackages("com.x", stated(first), stated(second));
+
+        assertEquals(2, configLoader.load(configFile).sql().size());
+    }
+
+    /** A {@code java.package} no entry generates into overlaps nothing. */
+    @Test
+    void shouldNotCompareTheJavaPackageEveryEntryReplaces() throws IOException {
+        Path configFile = writePackages("com.x.rows", "package: com.x", "package: com.X.orders");
+
+        assertEquals(2, configLoader.load(configFile).sql().size());
+    }
+
+    private String stated(String packageName) {
+        return packageName == null ? null : "package: " + packageName;
+    }
+
+    /**
+     * One entry per given {@code java} block, {@code null} for an entry without
+     * one, beside the configuration's own package.
+     */
+    private Path writePackages(String packageName, String... javaBlocks) throws IOException {
+        StringBuilder content = new StringBuilder("version: \"1\"\nsql:\n");
+
+        for (String java : javaBlocks) {
+            content.append("  - name: Users\n")
+                .append("    schema: schema.sql\n")
+                .append("    queries: queries.sql\n");
+
+            if (java != null) {
+                content.append("    java: ")
+                    .append(java.startsWith("package") ? "{ " + java + " }" : java)
+                    .append('\n');
+            }
+        }
+
+        content.append("java:\n  package: ").append(packageName).append("\n  out: generated\n");
+
+        return write(content.toString());
     }
 
     private void assertInvalid(Path configFile, String detail) {

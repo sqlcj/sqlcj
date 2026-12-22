@@ -69,7 +69,7 @@ public class YamlConfigLoader implements ConfigLoader {
         } catch (UnrecognizedPropertyException e) {
             throw new ConfigurationException(
                 "Invalid configuration in %s: unknown field '%s'"
-                    .formatted(configFile, e.getPropertyName()),
+                    .formatted(configFile, propertyPath(e)),
                 e
             );
         } catch (MismatchedInputException e) {
@@ -248,7 +248,8 @@ public class YamlConfigLoader implements ConfigLoader {
                     entry.name(),
                     resolvePaths(entry.schema(), baseDirectory),
                     resolvePath(entry.queries(), baseDirectory),
-                    entry.namespace()
+                    entry.namespace(),
+                    entry.java()
                 )
             )
             .toList();

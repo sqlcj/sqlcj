@@ -1,7 +1,9 @@
 package org.sqlcj.io;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
@@ -9,21 +11,24 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 /**
- * Records the generated files of one package of one successful run and deletes
- * the files a previous run of that package recorded that this run did not
- * produce.
+ * Records the generated files of each package of one successful run and deletes
+ * the files a previous run of the same configuration recorded that this run did
+ * not produce, those of a package it no longer generates included.
  *
  * <p>One manifest governs one {@code java.package} inside one {@code java.out}
- * and sits in the directory of that package, so configurations with different
- * packages may share an output directory. It begins with a notice that says
- * sqlcj owns it, followed by the line that names the configuration file owning
- * the package, and then one generated file path per line, relative to the
- * output directory with {@code /} between its name elements, so a manifest
- * written on one filesystem reads the same on another.
+ * and sits in the directory of that package, so one configuration may generate
+ * several packages, and configurations with different packages may share an
+ * output directory. It begins with a notice that says sqlcj owns it, followed
+ * by the line that names the configuration file owning the package, and then
+ * one generated file path per line, relative to the output directory with
+ * {@code /} between its name elements, so a manifest written on one filesystem
+ * reads the same on another.
  *
  * <p>A manifest is read by the same rule whichever sqlcj wrote it: the owning
  * configuration is the first {@code # config: } line before the first entry,
@@ -63,6 +68,13 @@ public final class GeneratedOutputManifest {
     }
 
     /**
+     * The manifest of a package its configuration no longer generates, and the
+     * entries it holds.
+     */
+    public record Abandoned(Path path, List<String> entries) {
+    }
+
+    /**
      * The owning configuration one manifest records: the configuration file's
      * path relative to the output directory, with {@code /} between its name
      * elements, so an output directory generated on another machine names the
@@ -91,26 +103,86 @@ public final class GeneratedOutputManifest {
             return Optional.empty();
         }
 
-        List<String> lines;
+        Optional<Contents> contents = contents(manifestPath);
 
-        try {
-            lines = Files.readAllLines(manifestPath, StandardCharsets.UTF_8);
-        } catch (IOException e) {
+        if (contents.isEmpty()) {
             throw new IOException(
-                "Cannot read output manifest: %s: %s"
-                    .formatted(manifestPath, FileSystemReason.of(e)),
-                e
+                ("Edited output manifest: %s: no '%s' line comes before its first entry; "
+                    + "restore it, or delete it together with the files it lists")
+                    .formatted(manifestPath, CONFIGURATION_PREFIX)
             );
         }
 
-        return Optional.of(contents(manifestPath, lines));
+        return contents;
     }
 
     /**
-     * Deletes every generated file the previous manifest listed that this run
-     * did not produce, and nothing else. An entry that does not name a regular
-     * file inside the output directory, or that names a file without the
-     * generated-code notice, is left alone.
+     * The manifests {@code configuration} wrote below the output directory for
+     * packages other than {@code generatedPackages}, in path order. A manifest
+     * that names another configuration, or none, is left out, and no symbolic
+     * link below the output directory is followed.
+     *
+     * <p>An owner line is relative to the output directory its manifest was
+     * written for, so a manifest none of whose entries lie in its own package
+     * directory belongs to an output directory nested in this one. It names
+     * another configuration file however alike the two lines read, and is left
+     * out too.
+     */
+    public List<Abandoned> findAbandoned(
+        Path outputDirectory,
+        String configuration,
+        Collection<String> generatedPackages
+    ) throws IOException {
+        if (!Files.exists(outputDirectory)) {
+            return List.of();
+        }
+
+        List<Path> generated = generatedPackages.stream()
+            .map(packageName -> manifestPath(outputDirectory, packageName))
+            .toList();
+
+        List<Abandoned> abandoned = new ArrayList<>();
+
+        for (Path manifestPath : manifestPaths(outputDirectory)) {
+            if (generated.contains(manifestPath)) {
+                continue;
+            }
+
+            Optional<Contents> contents = contents(manifestPath);
+
+            if (contents.isEmpty() || !contents.get().configuration().equals(configuration)) {
+                continue;
+            }
+
+            List<String> entries = contents.get().entries();
+            String prefix = entry(outputDirectory.relativize(manifestPath.getParent())) + "/";
+
+            if (entries.isEmpty() || entries.stream().anyMatch(entry -> entry.startsWith(prefix))) {
+                abandoned.add(new Abandoned(manifestPath, entries));
+            }
+        }
+
+        return abandoned;
+    }
+
+    /** Deletes the manifest of a package whose listed files are cleaned up. */
+    public void delete(Abandoned abandoned) throws IOException {
+        try {
+            Files.deleteIfExists(abandoned.path());
+        } catch (IOException e) {
+            throw new IOException(
+                "Cannot delete output manifest: %s: %s"
+                    .formatted(abandoned.path(), FileSystemReason.of(e)),
+                e
+            );
+        }
+    }
+
+    /**
+     * Deletes every generated file a previous manifest listed that this run
+     * did not produce in any of its packages, and nothing else. An entry that
+     * does not name a regular file inside the output directory, or that names a
+     * file without the generated-code notice, is left alone.
      */
     public void deleteStale(
         Path outputDirectory,
@@ -171,13 +243,60 @@ public final class GeneratedOutputManifest {
     }
 
     /**
+     * Every manifest below the output directory, in path order, following no
+     * symbolic link but the output directory itself.
+     */
+    private List<Path> manifestPaths(Path outputDirectory) throws IOException {
+        try {
+            Path root = outputDirectory.toRealPath();
+
+            try (Stream<Path> paths = Files.walk(root)) {
+                return paths
+                    .filter(path -> path.endsWith(FILE_NAME))
+                    .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+                    .map(path -> outputDirectory.resolve(root.relativize(path)))
+                    .sorted()
+                    .toList();
+            }
+        } catch (UncheckedIOException e) {
+            throw walkFailure(outputDirectory, e.getCause());
+        } catch (IOException e) {
+            throw walkFailure(outputDirectory, e);
+        }
+    }
+
+    /** The failure of searching the output directory, at the path it failed on. */
+    private IOException walkFailure(Path outputDirectory, IOException e) {
+        String path = e instanceof FileSystemException failure && failure.getFile() != null
+            ? failure.getFile()
+            : outputDirectory.toString();
+
+        return new IOException(
+            "Cannot read output directory: %s: %s".formatted(path, FileSystemReason.of(e)),
+            e
+        );
+    }
+
+    /**
      * The contents one manifest states: the owning configuration, which is the
      * first {@code # config: } line before the first entry, and every line that
      * is neither that line nor another line beginning {@code #}, in order. No
      * generated path begins with {@code #}, because every entry begins with a
-     * package name.
+     * package name. A manifest without an owner line states nothing.
      */
-    private Contents contents(Path manifestPath, List<String> lines) throws IOException {
+    private Optional<Contents> contents(Path manifestPath) throws IOException {
+        List<String> lines;
+
+        try {
+            lines = Files.readAllLines(manifestPath, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IOException(
+                "Cannot read output manifest: %s: %s"
+                    .formatted(manifestPath, FileSystemReason.of(e)),
+                e
+            );
+        }
+
         String configuration = null;
         List<String> entries = new ArrayList<>();
 
@@ -197,15 +316,9 @@ public final class GeneratedOutputManifest {
             entries.add(line);
         }
 
-        if (configuration == null) {
-            throw new IOException(
-                ("Edited output manifest: %s: no '%s' line comes before its first entry; "
-                    + "restore it, or delete it together with the files it lists")
-                    .formatted(manifestPath, CONFIGURATION_PREFIX)
-            );
-        }
-
-        return new Contents(configuration, List.copyOf(entries));
+        return configuration == null
+            ? Optional.empty()
+            : Optional.of(new Contents(configuration, List.copyOf(entries)));
     }
 
     /**

@@ -26,10 +26,12 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
@@ -88,16 +90,23 @@ public final class SqlcjCompiler {
      * a failure in a later source cannot leave a mixture of previously
      * generated and newly generated output.
      *
-     * <p>The manifest of the previous run of this package is read before the
-     * first write, and the files it lists that this run did not produce are
-     * deleted before the new manifest replaces it, so a failed write or cleanup
-     * keeps the previous manifest for the next run. A manifest a reader edited
-     * past its owner line is reported instead, before anything is written.
+     * <p>Entries whose packages are equal generate one package, and every
+     * package generates as a configuration file of its own would, with its own
+     * generator and its own manifest.
      *
-     * <p>Both ownership checks run before the first write: a package another
-     * configuration file generated is never regenerated, and a file at a
-     * generated path is overwritten only when it carries the generated-code
-     * notice, whether or not the previous manifest lists it.
+     * <p>The manifest of the previous run of every package is read before the
+     * first write, and so is the manifest of every package this configuration
+     * generated before and no longer does. The files they list that this run
+     * did not produce in any package are deleted, and the manifests of the
+     * packages no longer generated after them, before the new manifests are
+     * written, so a failed write or cleanup keeps the previous manifests for
+     * the next run. A manifest a reader edited past its owner line is reported
+     * instead, before anything is written.
+     *
+     * <p>Both ownership checks run over every package before the first write: a
+     * package another configuration file generated is never regenerated, and a
+     * file at a generated path is overwritten only when it carries the
+     * generated-code notice, whether or not the previous manifest lists it.
      *
      * <p>One SQL parser reads every query and every view query of the run and
      * is closed when the run ends or fails, so no parser of PostgreSQL's
@@ -106,47 +115,67 @@ public final class SqlcjCompiler {
     public void compile(Config config, Path configFile) {
         List<Source> sources = sourceLoader.load(config);
 
-        String packageName = config.java().packageName();
-
-        CodeGenerator codeGenerator = codeGenerators.apply(packageName);
-
-        List<GeneratedFile> files;
+        Map<String, List<GeneratedFile>> packages;
 
         try (SqlParser sqlParser = new SqlParser()) {
-            files = generate(
-                sources,
-                codeGenerator,
-                packageName,
-                configFile,
-                queryAnalysis.of(sqlParser)
-            );
+            packages = generate(sources, configFile, queryAnalysis.of(sqlParser));
         }
 
         Path outputDirectory = Path.of(config.java().out());
 
         String configuration = generatedOutputManifest.configuration(outputDirectory, configFile);
 
-        Optional<GeneratedOutputManifest.Contents> previous = readManifest(outputDirectory, packageName);
+        List<String> previousEntries = new ArrayList<>();
 
-        checkOwner(previous, outputDirectory, packageName, configuration);
+        for (String packageName : packages.keySet()) {
+            Optional<GeneratedOutputManifest.Contents> previous = readManifest(outputDirectory, packageName);
+
+            checkOwner(previous, outputDirectory, packageName, configuration);
+
+            previous.ifPresent(contents -> previousEntries.addAll(contents.entries()));
+        }
+
+        List<GeneratedFile> files = packages.values()
+            .stream()
+            .flatMap(List::stream)
+            .toList();
 
         checkHandWritten(files, outputDirectory);
 
-        List<String> previousEntries = previous
-            .map(GeneratedOutputManifest.Contents::entries)
-            .orElse(List.of());
+        List<GeneratedOutputManifest.Abandoned> abandoned = findAbandoned(
+            outputDirectory,
+            configuration,
+            packages.keySet()
+        );
+
+        for (GeneratedOutputManifest.Abandoned manifest : abandoned) {
+            previousEntries.addAll(manifest.entries());
+        }
 
         for (GeneratedFile file : files) {
             write(file, outputDirectory);
         }
 
-        List<Path> generatedPaths = files.stream()
+        deleteStale(outputDirectory, previousEntries, paths(files));
+
+        for (GeneratedOutputManifest.Abandoned manifest : abandoned) {
+            deleteManifest(manifest);
+        }
+
+        packages.forEach(
+            (packageName, packageFiles) -> writeManifest(
+                outputDirectory,
+                packageName,
+                configuration,
+                paths(packageFiles)
+            )
+        );
+    }
+
+    private List<Path> paths(List<GeneratedFile> files) {
+        return files.stream()
             .map(GeneratedFile::path)
             .toList();
-
-        deleteStale(outputDirectory, previousEntries, generatedPaths);
-
-        writeManifest(outputDirectory, packageName, configuration, generatedPaths);
     }
 
     /**
@@ -176,10 +205,11 @@ public final class SqlcjCompiler {
     }
 
     /**
-     * Rejects the first generated path, in generation order, that holds a file
-     * sqlcj did not write, as every other pre-write check stops at its first
-     * failure. The previous manifest's entries do not excuse a path, so an
-     * entry a reader added by hand cannot cost a hand-written file.
+     * Rejects the first generated path, in generation order of each package in
+     * turn, that holds a file sqlcj did not write, as every other pre-write
+     * check stops at its first failure. The previous manifest's entries do not
+     * excuse a path, so an entry a reader added by hand cannot cost a
+     * hand-written file.
      */
     private void checkHandWritten(List<GeneratedFile> files, Path outputDirectory) {
         for (GeneratedFile file : files) {
@@ -196,8 +226,12 @@ public final class SqlcjCompiler {
     }
 
     /**
-     * Generates one repository per configured query group, followed by the row
-     * records and the enum types those groups share.
+     * The files of each package, in generation order and keyed by the package's
+     * name, in the order the entries first state the packages.
+     *
+     * <p>Generates one repository per configured query group, in configuration
+     * order and with the generator of its package, followed by the row records
+     * and the enum types the groups of each package share.
      *
      * <p>Every entry is analyzed before any is generated, so that one run
      * reports every rejected query of every entry, in configuration order and
@@ -206,10 +240,8 @@ public final class SqlcjCompiler {
      * queries of its own entry cannot be analyzed without its schema; the
      * rejections of the entries analyzed before it are reported first.
      */
-    private List<GeneratedFile> generate(
+    private Map<String, List<GeneratedFile>> generate(
         List<Source> sources,
-        CodeGenerator codeGenerator,
-        String packageName,
         Path configFile,
         BiFunction<Query, Schema, QueryModel> analysis
     ) {
@@ -238,22 +270,28 @@ public final class SqlcjCompiler {
             throw new CompilationException(diagnostics);
         }
 
-        List<GeneratedFile> files = new ArrayList<>();
+        Map<String, CodeGenerator> generators = new LinkedHashMap<>();
+        Map<String, List<GeneratedFile>> packages = new LinkedHashMap<>();
         Map<String, GeneratedRepository> generatedRepositories = new HashMap<>();
 
         for (int index = 0; index < sources.size(); index++) {
             Source source = sources.get(index);
 
+            CodeGenerator codeGenerator = generators.computeIfAbsent(source.packageName(), codeGenerators);
+
             GeneratedFile file = generateRepository(source, groups.get(index), codeGenerator);
 
             checkGeneratedPath(source, file, generatedRepositories);
 
-            files.add(file);
+            packages.computeIfAbsent(source.packageName(), name -> new ArrayList<>()).add(file);
         }
 
-        files.addAll(generateShared(codeGenerator, packageName));
+        generators.forEach(
+            (packageName, codeGenerator) -> packages.get(packageName)
+                .addAll(generateShared(codeGenerator, packageName))
+        );
 
-        return files;
+        return packages;
     }
 
     /**
@@ -639,6 +677,30 @@ public final class SqlcjCompiler {
     ) {
         try {
             return generatedOutputManifest.read(outputDirectory, packageName);
+        } catch (IOException e) {
+            throw new CompilationException(e.getMessage(), e);
+        }
+    }
+
+    private List<GeneratedOutputManifest.Abandoned> findAbandoned(
+        Path outputDirectory,
+        String configuration,
+        Set<String> generatedPackages
+    ) {
+        try {
+            return generatedOutputManifest.findAbandoned(
+                outputDirectory,
+                configuration,
+                generatedPackages
+            );
+        } catch (IOException e) {
+            throw new CompilationException(e.getMessage(), e);
+        }
+    }
+
+    private void deleteManifest(GeneratedOutputManifest.Abandoned manifest) {
+        try {
+            generatedOutputManifest.delete(manifest);
         } catch (IOException e) {
             throw new CompilationException(e.getMessage(), e);
         }

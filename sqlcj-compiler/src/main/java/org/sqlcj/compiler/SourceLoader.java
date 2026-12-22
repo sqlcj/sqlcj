@@ -56,6 +56,7 @@ public final class SourceLoader {
                     sqlConfig.namespace() == null
                         ? Schema.PUBLIC_NAMESPACE
                         : sqlConfig.namespace(),
+                    config.packageName(sqlConfig),
                     schemaFiles,
                     queriesPath,
                     parsed.queries(),
