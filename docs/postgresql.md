@@ -234,10 +234,19 @@ else. Notably:
   database as written, an unbound `:name` included, and is no part of the
   contract,
 - a source that is not a table of the entry's schema, a `WITH` name in scope, a
-  subquery, or an `unnest` of arrays is rejected, every other set-returning
-  function, such as `FROM generate_series(1, 3)` or
-  `FROM jsonb_array_elements(:doc::jsonb)`, included, as are `ROWS FROM (...)`
-  and `WITH ORDINALITY`,
+  subquery, or a call of `unnest`, `generate_series`, `jsonb_array_elements`, or
+  `jsonb_array_elements_text` is rejected, every other set-returning function,
+  such as `FROM jsonb_each(:doc::jsonb)`, included, as are `ROWS FROM (...)` and
+  `WITH ORDINALITY`,
+- a `generate_series` source is read over `integer`, `bigint`, or `numeric`
+  bounds with an optional step, and over `timestamp` or `timestamptz` bounds with
+  an `interval` step, and is non-null; one over `date`, `real`,
+  `double precision`, or only `smallint` arguments, or with a time-zone argument,
+  is rejected,
+- a `jsonb_array_elements` source is a non-null `jsonb` and a
+  `jsonb_array_elements_text` one a nullable `text`, each named `value` unless a
+  column list renames it, so an element is read as `t.value` rather than as `t`;
+  a `json` argument is rejected until it is cast to `jsonb`,
 - a placeholder whose type no clause, cast, or typed occurrence states is
   rejected rather than left untyped, such as `ORDER BY $1`,
 - `DISTINCT`, `GROUP BY`, `HAVING`, predicate forms outside the listed ones, and

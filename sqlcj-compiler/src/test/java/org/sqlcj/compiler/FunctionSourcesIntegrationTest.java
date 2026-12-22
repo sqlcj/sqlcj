@@ -28,6 +28,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.RecordComponent;
 import java.lang.reflect.Type;
+import java.math.BigDecimal;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
@@ -38,6 +39,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.Statement;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -52,12 +56,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * Proves that an {@code unnest} of one or more arrays is a query source: the
- * fixture's queries generate a repository that compiles, each element column's
- * Java type and nullness is asserted, the driver reports for each result column
- * the type sqlcj analyzed, every query runs against a migrated PostgreSQL 16
- * database, and each element column reads {@code null} from a {@code NULL}
- * element of its array or from a row a join null-extends.
+ * Proves that an {@code unnest} of one or more arrays, a
+ * {@code generate_series}, a {@code jsonb_array_elements}, and a
+ * {@code jsonb_array_elements_text} are query sources: the fixture's queries
+ * generate a repository that compiles, each source column's Java type and
+ * nullness is asserted, the driver reports for each result column the type sqlcj
+ * analyzed, every query runs against a migrated PostgreSQL 16 database, and each
+ * nullable column reads {@code null} from a {@code NULL} element of its array,
+ * from a JSON {@code null}, or from a row a join null-extends.
  *
  * <p>It covers the forms the source is written in: a cast placeholder and a
  * column argument, one array and several, an alias alone and an alias with a
@@ -65,7 +71,9 @@ import static org.junit.jupiter.api.Assertions.fail;
  * forms, a {@code CROSS JOIN LATERAL} and a {@code LEFT JOIN LATERAL}, the
  * {@code WITH}-body and subquery positions, a wildcard over a delimited column
  * list that keeps its upper-case letters, and the {@code INSERT ... SELECT},
- * {@code UPDATE ... FROM}, and {@code DELETE ... USING} positions of a write.
+ * {@code UPDATE ... FROM}, and {@code DELETE ... USING} positions of a write. A
+ * series is read of each type it has, and a JSON array from a cast placeholder,
+ * a column, and an element of a document.
  *
  * <p>The whole class is skipped when Docker is unavailable, so that
  * {@code mvn test} stays runnable without Docker. Setting
@@ -104,7 +112,18 @@ class FunctionSourcesIntegrationTest {
     private static final List<Long> WRITTEN_IDS = List.of(3L);
 
     /** The writes of the fixture, which return no result, in query order. */
-    private static final List<String> WRITES = List.of("CopyItems", "RenameItems", "DeleteItems");
+    private static final List<String> WRITES = List.of(
+        "CopyItems",
+        "RenameItems",
+        "DeleteItems",
+        "CopySchedules"
+    );
+
+    /** The last bound of the zoned series. */
+    private static final OffsetDateTime LAST_DAY = OffsetDateTime.parse("2026-01-02T00:00:00Z");
+
+    /** The JSON array the text query expands, whose last element is a JSON null. */
+    private static final String WORDS = "[\"one\", 2, null]";
 
     /**
      * The result of each query of the fixture: its component name in Java, the
@@ -115,7 +134,7 @@ class FunctionSourcesIntegrationTest {
 
     /**
      * The parameters each query of the fixture binds, in logical order, with
-     * the array every test binds at each of them.
+     * the value every test binds at each of them.
      */
     private static final Map<String, List<ExpectedParameter>> EXPECTED_PARAMETERS = expectedParameters();
 
@@ -143,11 +162,10 @@ class FunctionSourcesIntegrationTest {
 
     /**
      * Applies the fixture's schema to a real PostgreSQL 16 server, writes the
-     * two rows the queries read — one of full arrays, whose text, integer,
-     * enum, varchar, and blank-padded arrays each end in a {@code NULL}
-     * element, and one whose every nullable array is {@code NULL} — and
-     * generates and compiles the repository of the fixture's
-     * queries.
+     * two rows of each table the queries read — one of full arrays, whose text,
+     * integer, enum, varchar, blank-padded, and JSON arrays each end in a null
+     * element, and one whose every nullable column is {@code NULL} — and
+     * generates and compiles the repository of the fixture's queries.
      */
     @BeforeAll
     static void migrateAndGenerate() throws Exception {
@@ -194,6 +212,19 @@ class FunctionSourcesIntegrationTest {
             assertEquals(2, insert.executeUpdate());
         }
 
+        try (
+            Connection connection = dataSource.getConnection();
+            PreparedStatement insert = connection.prepareStatement(
+                """
+                    INSERT INTO schedules (id, first_slot, last_slot, opens, closes, entries, notes)
+                    VALUES (1, 1, 2, '2026-01-01 09:00', '2026-01-02 09:00',
+                            '{"items": [{"name": "a"}, null]}', '["kept", null]'),
+                           (2, 1, NULL, '2026-01-05 09:00', NULL, '{}', NULL)"""
+            )
+        ) {
+            assertEquals(2, insert.executeUpdate());
+        }
+
         Path generatedDirectory = tempDir.resolve("generated");
 
         generate(generatedDirectory);
@@ -209,9 +240,9 @@ class FunctionSourcesIntegrationTest {
     }
 
     /**
-     * Every element column carries the Java type of its array's element and is
-     * nullable, because an element may be {@code NULL}, and a single non-null
-     * column is returned as its own value rather than as a record.
+     * Every source column carries the Java type and the nullness sqlcj analyzed
+     * for it, and a single non-null column is returned as its own value rather
+     * than as a record.
      */
     @Test
     void shouldGenerateTheAnalyzedJavaTypeAndNullnessOfEachResult() throws Exception {
@@ -251,7 +282,7 @@ class FunctionSourcesIntegrationTest {
 
     /**
      * PostgreSQL 16 reports for each result column of each query the type sqlcj
-     * analyzed, so no element column states a type the database does not return.
+     * analyzed, so no source column states a type the database does not return.
      */
     @Test
     void shouldReadTheAnalyzedTypeFromPostgresForEachResultColumn() throws Exception {
@@ -385,7 +416,123 @@ class FunctionSourcesIntegrationTest {
     }
 
     /**
-     * Every write of the fixture runs through the generated repository and
+     * Every {@code generate_series} query of the fixture runs through the
+     * generated repository: a series reads its numbers or its times, no row at
+     * all for a {@code NULL} bound, and {@code null} for a row a
+     * {@code LEFT JOIN LATERAL} null-extends.
+     */
+    @Test
+    void shouldExecuteEachSeriesQuery() throws Exception {
+        try (URLClassLoader classLoader = classLoader()) {
+            Object repository = newRepository(classLoader);
+
+            assertEquals(
+                List.of(2, 3, 4),
+                invoke(repository, "listIntegerSeries", 2, 4),
+                "cast placeholders bind the bounds"
+            );
+
+            assertEquals(
+                List.of(1L, 3L, 5L),
+                invoke(repository, "listBigintSeries"),
+                "a bigint step widens the series"
+            );
+
+            assertEquals(
+                List.of(new BigDecimal("1"), new BigDecimal("1.5"), new BigDecimal("2.0")),
+                invoke(repository, "listNumericSeries"),
+                "a numeric step widens the series"
+            );
+
+            assertEquals(
+                List.of(LocalDateTime.of(2026, 1, 1, 9, 0), LocalDateTime.of(2026, 1, 2, 9, 0)),
+                invoke(repository, "listTimestampSeries"),
+                "a series of columns reads no row for the NULL bound"
+            );
+
+            assertEquals(
+                List.of(
+                    Instant.parse("2026-01-01T00:00:00Z"),
+                    Instant.parse("2026-01-02T00:00:00Z")
+                ),
+                ((List<?>) invoke(repository, "listZonedSeries", LAST_DAY)).stream()
+                    .map(day -> ((OffsetDateTime) day).toInstant())
+                    .toList(),
+                "a literal bound takes the type of the other one"
+            );
+
+            assertEquals(
+                Arrays.asList(1, 2, null),
+                column(invoke(repository, "listOptionalSlots"), "slot"),
+                "a LEFT JOIN LATERAL reads null for the row whose bound is NULL"
+            );
+        }
+    }
+
+    /**
+     * Every JSON array query of the fixture runs through the generated
+     * repository. A JSON {@code null} element is the text {@code null} of a
+     * {@code jsonb} value from {@code jsonb_array_elements}, which is not the
+     * {@code null} a null-extended row reads, and {@code null} from
+     * {@code jsonb_array_elements_text}.
+     */
+    @Test
+    void shouldExecuteEachJsonArrayQuery() throws Exception {
+        try (URLClassLoader classLoader = classLoader()) {
+            Object repository = newRepository(classLoader);
+
+            assertEquals(
+                List.of("null", "{\"name\": \"a\"}"),
+                invoke(repository, "listScheduleEntries"),
+                "a JSON null element is a jsonb value of its own"
+            );
+
+            assertEquals(
+                Arrays.asList("null", "\"kept\"", null),
+                column(invoke(repository, "listOptionalNotes"), "note"),
+                "a LEFT JOIN LATERAL reads null for the row whose array is NULL"
+            );
+
+            assertEquals(
+                Arrays.asList("2", "one", null),
+                column(invoke(repository, "listGivenWords", WORDS), "value"),
+                "a JSON null element reads null as text"
+            );
+        }
+    }
+
+    /**
+     * The {@code INSERT ... SELECT} of a series runs through the generated
+     * repository and inserts one row per number, which are deleted again, so
+     * that every other test reads the rows it did before.
+     */
+    @Test
+    void shouldExecuteTheSeriesWrite() throws Exception {
+        try (URLClassLoader classLoader = classLoader()) {
+            assertEquals(3, invoke(newRepository(classLoader), "copySchedules", 11L, 13L));
+        }
+
+        try (
+            Connection connection = dataSource.getConnection();
+            Statement delete = connection.createStatement()
+        ) {
+            assertEquals(3, delete.executeUpdate("DELETE FROM schedules WHERE id BETWEEN 11 AND 13"));
+        }
+    }
+
+    /** One component of every row a generated read returned, {@code null} included. */
+    private List<@Nullable Object> column(Object rows, String componentName) throws Exception {
+        List<@Nullable Object> values = new ArrayList<>();
+
+        for (Object row : (List<?>) rows) {
+            values.add(component(row, componentName));
+        }
+
+        return values;
+    }
+
+    /**
+     * Every write of the fixture that reads an {@code unnest} runs through the generated repository and
      * reads the rows its array expands: an {@code INSERT ... SELECT} inserts one
      * row per element, an {@code UPDATE ... FROM} changes the rows the elements
      * match, and a {@code DELETE ... USING} deletes them again, which leaves the
@@ -445,9 +592,8 @@ class FunctionSourcesIntegrationTest {
     }
 
     /**
-     * Every parameter of the fixture is one whole list bound as one server
-     * array, which is the Java type a cast array placeholder states wherever it
-     * stands.
+     * Every parameter of the fixture has the Java type its cast states: one
+     * whole list bound as one server array, or one value.
      */
     @Test
     void shouldGenerateTheAnalyzedJavaTypeOfEachParameter() throws Exception {
@@ -527,31 +673,62 @@ class FunctionSourcesIntegrationTest {
             )
         );
 
+        results.put("ListIntegerSeries", List.of(valueColumn("n", "Integer", "int4")));
+
+        results.put("ListBigintSeries", List.of(valueColumn("s", "Long", "int8")));
+
+        results.put("ListNumericSeries", List.of(valueColumn("amount", "BigDecimal", "numeric")));
+
+        results.put(
+            "ListTimestampSeries",
+            List.of(valueColumn("day", "LocalDateTime", "timestamp"))
+        );
+
+        results.put(
+            "ListZonedSeries",
+            List.of(valueColumn("day", "OffsetDateTime", "timestamptz"))
+        );
+
+        results.put("ListOptionalSlots", List.of(identityColumn(), integerColumn("slot")));
+
+        results.put("ListScheduleEntries", List.of(valueColumn("value", "String", "jsonb")));
+
+        results.put(
+            "ListOptionalNotes",
+            List.of(identityColumn(), new ExpectedColumn("note", "String", true, "note", "jsonb"))
+        );
+
+        results.put("ListGivenWords", List.of(textColumn("value")));
+
         return results;
     }
 
     /**
-     * One expected element column of a {@code text} array, whose alias is its
-     * own name and which is nullable as every element column is.
+     * One expected nullable {@code text} column, whose alias is its own name.
      */
     private static ExpectedColumn textColumn(String name) {
         return new ExpectedColumn(name, "String", true, name, "text");
     }
 
-    /** One expected element column of an {@code integer} array. */
+    /** One expected nullable {@code integer} column. */
     private static ExpectedColumn integerColumn(String name) {
         return new ExpectedColumn(name, "Integer", true, name, "int4");
     }
 
-    /** The expected {@code id} column of the row an unnest source reads with. */
+    /** One expected non-null column, whose alias is its own name. */
+    private static ExpectedColumn valueColumn(String name, String javaType, String postgresType) {
+        return new ExpectedColumn(name, javaType, false, name, postgresType);
+    }
+
+    /** The expected {@code id} column of the row a function source reads with. */
     private static ExpectedColumn identityColumn() {
         return new ExpectedColumn("id", "Long", false, "id", "int8");
     }
 
     /**
      * The parameters of each query of the fixture that binds one, in logical
-     * order: the Java type the generated method declares and the array every
-     * test binds there.
+     * order: the Java type the generated method declares and the value every test
+     * binds there.
      */
     private static Map<String, List<ExpectedParameter>> expectedParameters() {
         Map<String, List<ExpectedParameter>> parameters = new LinkedHashMap<>();
@@ -570,6 +747,23 @@ class FunctionSourcesIntegrationTest {
         parameters.put("CopyItems", List.of(ids));
         parameters.put("RenameItems", List.of(ids));
         parameters.put("DeleteItems", List.of(ids));
+
+        parameters.put(
+            "ListIntegerSeries",
+            List.of(ExpectedParameter.value("Integer", 2), ExpectedParameter.value("Integer", 4))
+        );
+
+        parameters.put(
+            "ListZonedSeries",
+            List.of(ExpectedParameter.value("OffsetDateTime", LAST_DAY))
+        );
+
+        parameters.put("ListGivenWords", List.of(ExpectedParameter.value("String", WORDS)));
+
+        parameters.put(
+            "CopySchedules",
+            List.of(ExpectedParameter.value("Long", 11L), ExpectedParameter.value("Long", 13L))
+        );
 
         return parameters;
     }
@@ -592,7 +786,7 @@ class FunctionSourcesIntegrationTest {
      * The result columns PostgreSQL returns for one statement, each as its
      * label and the type name the driver reports, read by executing the
      * statement with each of its parameters bound as the runtime binds it,
-     * which is one server array per list.
+     * which is one server array per list and one value otherwise.
      */
     private List<String> postgresColumns(
         Connection connection,
@@ -614,9 +808,11 @@ class FunctionSourcesIntegrationTest {
             for (int parameter = 1; parameter <= parameters.size(); parameter++) {
                 ExpectedParameter bound = parameters.get(parameter - 1);
 
-                statement.setArray(
+                statement.setObject(
                     parameter,
-                    connection.createArrayOf(bound.elementType(), bound.elements())
+                    bound.elementType() == null
+                        ? bound.elements()[0]
+                        : connection.createArrayOf(bound.elementType(), bound.elements())
                 );
             }
 
@@ -856,8 +1052,18 @@ class FunctionSourcesIntegrationTest {
     /**
      * One expected parameter: the Java type the generated method declares for
      * it, and the server array every test of this fixture binds at it, as its
-     * PostgreSQL element type and its elements.
+     * PostgreSQL element type and its elements, or the one value it binds, which
+     * has no element type.
      */
-    private record ExpectedParameter(String javaType, String elementType, Object[] elements) {
+    private record ExpectedParameter(
+        String javaType,
+        @Nullable String elementType,
+        Object[] elements
+    ) {
+
+        /** One parameter that binds one value rather than an array. */
+        static ExpectedParameter value(String javaType, Object value) {
+            return new ExpectedParameter(javaType, null, new Object[] { value });
+        }
     }
 }

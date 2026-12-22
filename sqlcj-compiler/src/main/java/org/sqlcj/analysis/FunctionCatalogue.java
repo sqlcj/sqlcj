@@ -114,6 +114,13 @@ final class FunctionCatalogue {
         ColumnType.DOUBLE_PRECISION
     );
 
+    /** The common types a numeric {@code generate_series} is defined for. */
+    private static final Set<ColumnType> SERIES_TYPES = Set.of(
+        ColumnType.INTEGER,
+        ColumnType.BIGINT,
+        ColumnType.DECIMAL
+    );
+
     /**
      * The scalar numeric families PostgreSQL 16 compares across without
      * converting either operand, so a {@code nullif} of two types of one family
@@ -333,6 +340,65 @@ final class FunctionCatalogue {
             };
             default -> null;
         };
+    }
+
+    /**
+     * The type of the series one {@code generate_series} source generates, and
+     * {@code null} for arguments that make none sqlcj reads. A series is read as
+     * a source alone, so no call map holds it and a projected call of it states
+     * no result here.
+     *
+     * <p>A numeric series has two bounds and an optional step, and the common
+     * type of all of them, so a {@code smallint} beside a wider argument widens
+     * while {@code smallint} arguments alone, which PostgreSQL 16 finds
+     * ambiguous, make no series. Every other series is one of time.
+     */
+    ColumnType seriesType(List<Argument> arguments) {
+        if (arguments.size() < 2 || arguments.size() > 3) {
+            return null;
+        }
+
+        ResultType common = commonType(arguments, null);
+
+        if (common != null && !common.array() && SERIES_TYPES.contains(common.type())) {
+            return common.type();
+        }
+
+        return arguments.size() == 3
+            ? timeSeriesType(arguments.subList(0, 2), arguments.get(2))
+            : null;
+    }
+
+    /**
+     * The type of the series two time bounds and their step generate, which is
+     * a {@code timestamptz} where either bound is one and a {@code timestamp}
+     * otherwise. An untyped literal takes the type its position states, but one
+     * bound at least has to state its own, and the step is an {@code interval}.
+     */
+    private ColumnType timeSeriesType(List<Argument> bounds, Argument step) {
+        if (step.kind() != Kind.LITERAL && scalarType(step) != ColumnType.INTERVAL) {
+            return null;
+        }
+
+        ColumnType series = null;
+
+        for (Argument bound : bounds) {
+            if (bound.kind() == Kind.LITERAL) {
+                continue;
+            }
+
+            ColumnType type = scalarType(bound);
+
+            if (type == ColumnType.TIMESTAMP_WITH_TIME_ZONE) {
+                series = type;
+            } else if (type != ColumnType.TIMESTAMP) {
+                return null;
+            } else if (series == null) {
+                series = type;
+            }
+        }
+
+        return series;
     }
 
     /** Reports whether one name is a window call that reads a shifted row. */
