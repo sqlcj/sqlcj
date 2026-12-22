@@ -21,3 +21,22 @@ CREATE TABLE items
     codes  varchar(8)[],
     pads   char(4)[]
 );
+
+-- The source the generate_series and JSON array queries read: the bounds of an
+-- integer series and of a timestamp one, and one document whose array stands
+-- under a key beside one that is an array itself.
+--
+-- One row holds both bounds and arrays that each end in a JSON null, and the
+-- other holds NULL for every nullable column, so a series or an array of it
+-- reads no row at all.
+
+CREATE TABLE schedules
+(
+    id         bigint    NOT NULL PRIMARY KEY,
+    first_slot integer   NOT NULL,
+    last_slot  integer,
+    opens      timestamp NOT NULL,
+    closes     timestamp,
+    entries    jsonb     NOT NULL,
+    notes      jsonb
+);

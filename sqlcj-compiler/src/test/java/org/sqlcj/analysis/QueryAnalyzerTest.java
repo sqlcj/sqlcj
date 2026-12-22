@@ -17321,43 +17321,274 @@ class QueryAnalyzerTest {
     }
 
     /**
+     * A numeric {@code generate_series} source is one column of the common type
+     * PostgreSQL resolves its bounds and its step to, which is never
+     * {@code NULL}, because a {@code NULL} argument generates no row at all. An
+     * untyped literal takes the type the other arguments state.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "generate_series(1, 3)|INTEGER",
+            "generate_series(:first::integer, :last::integer, 2)|INTEGER",
+            "generate_series(items.score, items.rating)|INTEGER",
+            "generate_series(1::bigint, :last::bigint)|BIGINT",
+            "generate_series(1, items.id)|BIGINT",
+            "generate_series(1, 3, 1::bigint)|BIGINT",
+            "generate_series(1::numeric, 3::numeric)|DECIMAL",
+            "generate_series(1, 2.5)|DECIMAL",
+            "generate_series(1, 2, 0.5)|DECIMAL",
+            "generate_series(1::smallint, 3)|INTEGER",
+            "generate_series(1::smallint, 3::smallint, 1)|INTEGER",
+            "generate_series('1', 3)|INTEGER",
+            "generate_series(1, NULL, '1')|INTEGER"
+        }
+    )
+    void shouldTypeANumericSeriesSource(String call, ColumnType type) {
+        assertEquals(
+            List.of(new QueryColumn("n", type, false)),
+            expressionColumns("SELECT g.n FROM items, " + call + " AS g(n)")
+        );
+    }
+
+    /**
+     * A {@code generate_series} source of time is a {@code timestamptz} where
+     * either bound is one and a {@code timestamp} otherwise, and an untyped
+     * literal is read at a bound beside a typed one and at the step.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "generate_series(:a::timestamp, :b::timestamp, interval '1 day')|TIMESTAMP",
+            "generate_series(:a::timestamp, :b::timestamp, '1 day')|TIMESTAMP",
+            "generate_series('2026-01-01', :b::timestamp, :step::interval)|TIMESTAMP",
+            "generate_series(:a::timestamp, '2026-01-02', '1 day')|TIMESTAMP",
+            "generate_series(items.at_zoned, now(), interval '1 day')|TIMESTAMP_WITH_TIME_ZONE",
+            "generate_series('2026-01-01', now(), '1 day')|TIMESTAMP_WITH_TIME_ZONE",
+            "generate_series(:a::timestamp, now(), '1 day')|TIMESTAMP_WITH_TIME_ZONE",
+            "generate_series(now(), :b::timestamp, '1 day')|TIMESTAMP_WITH_TIME_ZONE"
+        }
+    )
+    void shouldTypeATimeSeriesSource(String call, ColumnType type) {
+        assertEquals(
+            List.of(new QueryColumn("day", type, false)),
+            expressionColumns("SELECT g.day FROM items, " + call + " AS g(day)")
+        );
+    }
+
+    /**
+     * A {@code jsonb_array_elements} source is one non-null {@code jsonb}
+     * column and a {@code jsonb_array_elements_text} source one nullable
+     * {@code text} column, because a JSON {@code null} element is a
+     * {@code jsonb} value of its own but no {@code text}. Each is named
+     * {@code value} whatever its argument is: a column, a cast placeholder, an
+     * untyped literal, and an expression sqlcj states no type of alike.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "items.document",
+            "extra",
+            ":doc::jsonb",
+            "'[1, null]'",
+            "document -> 'items'"
+        }
+    )
+    void shouldTypeAJsonArraySource(String argument) {
+        assertEquals(
+            List.of(new QueryColumn("value", ColumnType.JSONB, false)),
+            expressionColumns(
+                "SELECT e.value FROM items, jsonb_array_elements(" + argument + ") AS e"
+            )
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("value", ColumnType.TEXT, true)),
+            expressionColumns(
+                "SELECT e.value FROM items, jsonb_array_elements_text(" + argument + ") AS e"
+            )
+        );
+    }
+
+    /**
+     * A series source without a column list is named after its alias, and a JSON
+     * array source is not. A column list renames either, a wildcard expands
+     * either, a {@code LEFT} join null-extends either, and a write reads it as a
+     * read does.
+     */
+    @Test
+    void shouldReadASeriesOrJsonArraySourceAsAnyFunctionSource() {
+        assertEquals(
+            List.of(new QueryColumn("n", ColumnType.INTEGER, false)),
+            expressionColumns("SELECT n.n FROM generate_series(1, 3) AS n"),
+            "a series without a column list is named after the alias"
+        );
+
+        assertEquals(
+            List.of(
+                new QueryColumn("element", ColumnType.JSONB, false),
+                new QueryColumn("word", ColumnType.TEXT, true)
+            ),
+            expressionColumns(
+                "SELECT e.element, w.word FROM items,"
+                    + " jsonb_array_elements(document) AS e(element),"
+                    + " jsonb_array_elements_text(document) AS w(word)"
+            ),
+            "a column list renames the declared column"
+        );
+
+        QueryModel wildcard = expressionModel(
+            "SELECT * FROM generate_series(1, 3) AS n, jsonb_array_elements('[1]') AS e"
+        );
+
+        assertEquals(
+            List.of(
+                new QueryColumn("n", ColumnType.INTEGER, false),
+                new QueryColumn("value", ColumnType.JSONB, false)
+            ),
+            wildcard.columns(),
+            "a wildcard expands each source's column"
+        );
+
+        assertEquals(
+            List.of(
+                new QueryColumn("n", ColumnType.INTEGER, true),
+                new QueryColumn("value", ColumnType.JSONB, true)
+            ),
+            expressionColumns(
+                "SELECT n.n, e.value FROM items"
+                    + " LEFT JOIN LATERAL generate_series(1, items.rating) AS n ON TRUE"
+                    + " LEFT JOIN LATERAL jsonb_array_elements(items.extra) AS e ON TRUE"
+            ),
+            "a LEFT join null-extends each source"
+        );
+
+        assertEquals(
+            List.of(
+                new QueryParameter(1, "first", ColumnType.BIGINT),
+                new QueryParameter(2, "last", ColumnType.BIGINT)
+            ),
+            writeParameters(
+                "INSERT INTO users (id)"
+                    + " SELECT s.id FROM generate_series(:first::bigint, :last::bigint) AS s(id)"
+            ),
+            "an INSERT ... SELECT reads the source"
+        );
+    }
+
+    /**
+     * A series or JSON array source whose argument states no type its function
+     * takes names the first such argument and its cast, and the forms every
+     * function source rejects are rejected here too. A direct column of an
+     * unmapped type is rejected as a selected column of it is.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "generate_series(1, :last) AS t"
+                + "|Cannot infer the type of :last in generate_series(1, :last); state it with a"
+                + " cast, such as (:last)::<type>",
+            "generate_series(now() - interval '7 days', :b, '1 day') AS t"
+                + "|Cannot infer the type of now() - interval '7 days' in"
+                + " generate_series(now() - interval '7 days', :b, '1 day'); state it with a"
+                + " cast, such as (now() - interval '7 days')::<type>",
+            "generate_series(1, docs) AS t|Column 'docs' has unsupported type JSONB[]",
+            "jsonb_array_elements(:doc) AS t"
+                + "|Cannot infer the type of :doc in jsonb_array_elements(:doc); state it with a"
+                + " cast, such as (:doc)::jsonb",
+            "jsonb_array_elements(payload) AS t"
+                + "|Cannot infer the type of payload in jsonb_array_elements(payload); state it"
+                + " with a cast, such as (payload)::jsonb",
+            "jsonb_array_elements_text(label) AS t"
+                + "|Cannot infer the type of label in jsonb_array_elements_text(label); state it"
+                + " with a cast, such as (label)::jsonb",
+            "jsonb_array_elements(docs) AS t|Column 'docs' has unsupported type JSONB[]",
+            "generate_series(1, 3)"
+                + "|A function source requires an alias, such as generate_series(...) AS t(value).",
+            "generate_series(1, 3) WITH ORDINALITY AS t"
+                + "|generate_series(...) WITH ORDINALITY is not supported.",
+            "jsonb_array_elements(document) AS t(a jsonb)"
+                + "|A column definition list on jsonb_array_elements(...) is not supported; name"
+                + " its columns without types, such as AS t(a, b).",
+            "jsonb_array_elements(document) AS t(a, b)"
+                + "|The column list of t names 2 columns, but jsonb_array_elements(...) returns"
+                + " only 1."
+        }
+    )
+    void shouldRejectASeriesOrJsonArraySourceOutsideTheSubset(String source, String message) {
+        assertEquals(message, expressionRejection("SELECT 1 AS one FROM items, " + source));
+    }
+
+    /**
+     * A {@code generate_series} whose arguments each state a type or are
+     * untyped literals, but make no series sqlcj reads, quotes the call and
+     * names the series it reads: {@code date} bounds, {@code smallint} or
+     * {@code real} ones alone, no typed argument at all, too few or too many
+     * arguments, and a series of time without an {@code interval} step.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "generate_series(at_day, at_day, '1 day')",
+            "generate_series(at_day, at_zoned, '1 day')",
+            "generate_series(1::smallint, 3::smallint)",
+            "generate_series(1::real, 3)",
+            "generate_series('1', '3')",
+            "generate_series('2026-01-01', '2026-01-02', interval '1 day')",
+            "generate_series(1)",
+            "generate_series(now(), now(), '1 day', 'UTC')",
+            "generate_series(now(), now())",
+            "generate_series(now(), now(), 1)",
+            "generate_series(1, now(), '1 day')",
+            "generate_series(ranks, ranks)"
+        }
+    )
+    void shouldRejectASeriesOfOtherArguments(String call) {
+        assertEquals(
+            call
+                + " is not a series sqlcj reads; a series has integer, bigint, or numeric bounds"
+                + " and an optional step, or timestamp or timestamptz bounds and an interval"
+                + " step; state such a type with a cast, such as 1::bigint or"
+                + " '2026-01-01'::timestamptz.",
+            expressionRejection("SELECT g.g FROM items, " + call + " AS g")
+        );
+    }
+
+    /**
      * A source that calls a function sqlcj does not read states the function,
-     * that sqlcj does not model that source, and the advice that function has,
+     * that sqlcj does not model that source, and what a source may be instead,
      * in every position a source is resolved: a read's {@code FROM}, a
      * {@code LATERAL} call, and an {@code UPDATE ... FROM}. The name is the
-     * query's own, qualifier included.
-     *
-     * <p>The advice follows the name the diagnostic states, compared ignoring
-     * case: {@code generate_series} names the recursive {@code WITH} query that
-     * writes the series, and every other function, a qualified name such as
-     * {@code pg_catalog.generate_series} and an {@code unnest} written in a form
-     * this subset does not read included, names only what a source may be.
+     * query's own, qualifier included. A function sqlcj reads that is written
+     * qualified or in a form this subset does not read is such a source too.
      */
     @ParameterizedTest
     @CsvSource(
         delimiter = '|',
         value = {
-            "MANY|SELECT g.n FROM generate_series(1, 3) AS g(n)|generate_series|series",
-            "MANY|SELECT g.n FROM users, LATERAL GENERATE_SERIES(1, 3) AS g(n)"
-                + "|GENERATE_SERIES|series",
             "MANY|SELECT g.n FROM pg_catalog.generate_series(1, 3) AS g(n)"
-                + "|pg_catalog.generate_series|sources",
-            "MANY|SELECT j.id FROM jsonb_each(:doc::jsonb) AS j(id)|jsonb_each|sources",
+                + "|pg_catalog.generate_series",
+            "MANY|SELECT g.n FROM users, LATERAL GENERATE_SERIES(DISTINCT 1, 3) AS g(n)"
+                + "|GENERATE_SERIES",
+            "MANY|SELECT j.id FROM jsonb_each(:doc::jsonb) AS j(id)|jsonb_each",
+            "MANY|SELECT j.id FROM jsonb_array_elements(:a::jsonb, :b::jsonb) AS j(id)"
+                + "|jsonb_array_elements",
             "EXEC|UPDATE users SET name = :name FROM jsonb_each(:doc::jsonb) AS j(id)"
-                + " WHERE users.id = j.id|jsonb_each|sources",
-            "MANY|SELECT u.id FROM unnest(DISTINCT :ids::bigint[]) AS u(id)|unnest|sources",
-            "MANY|SELECT u.id FROM unnest(VARIADIC :ids::bigint[]) AS u(id)|unnest|sources",
+                + " WHERE users.id = j.id|jsonb_each",
+            "MANY|SELECT u.id FROM unnest(DISTINCT :ids::bigint[]) AS u(id)|unnest",
+            "MANY|SELECT u.id FROM unnest(VARIADIC :ids::bigint[]) AS u(id)|unnest",
             "MANY|SELECT u.id FROM pg_catalog.unnest(:ids::bigint[]) AS u(id)"
-                + "|pg_catalog.unnest|sources",
-            "MANY|SELECT u.id FROM unnest(ids => :ids::bigint[]) AS u(id)|unnest|sources"
+                + "|pg_catalog.unnest",
+            "MANY|SELECT u.id FROM unnest(ids => :ids::bigint[]) AS u(id)|unnest"
         }
     )
-    void shouldRejectAFunctionSource(
-        QueryType type,
-        String sql,
-        String function,
-        String advice
-    ) {
+    void shouldRejectAFunctionSource(QueryType type, String sql, String function) {
         Query query = new Query("ReadRows", type, sql);
         ParsedSql parsedSql = PARSER.parse(sql);
 
@@ -17367,49 +17598,11 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "%s(...) is a function source, which sqlcj does not model; ".formatted(function)
-                + switch (advice) {
-                    case "series" -> "write the series as a recursive WITH query, such as"
-                        + " WITH RECURSIVE series (n) AS (SELECT 1::integer UNION ALL"
-                        + " SELECT (n + 1)::integer FROM series WHERE n < 10)"
-                        + " SELECT n FROM series.";
-                    case "sources" -> "a source must be a table, a view, a WITH query,"
-                        + " a subquery, or an unnest(...) call.";
-                    default -> throw new IllegalArgumentException(advice);
-                },
+            function
+                + "(...) is a function source, which sqlcj does not model; a source must be a"
+                + " table, a view, a WITH query, a subquery, or a call of unnest,"
+                + " generate_series, jsonb_array_elements, or jsonb_array_elements_text.",
             exception.getMessage()
-        );
-    }
-
-    /**
-     * The recursive {@code WITH} query the {@code generate_series} rejection
-     * names is a query sqlcj reads: the example is taken from the diagnostic
-     * itself, so the advice stays the form that works, and its one result
-     * column is the {@code integer} both terms state.
-     */
-    @Test
-    void shouldAnalyzeTheSeriesTheFunctionSourceRejectionNames() {
-        String rejected = "SELECT g.n FROM generate_series(1, 3) AS g(n)";
-        Query rejectedQuery = new Query("ListSeries", QueryType.MANY, rejected);
-        ParsedSql rejectedSql = PARSER.parse(rejected);
-
-        String message = assertThrows(
-            UnsupportedOperationException.class,
-            () -> analyzer.analyze(rejectedQuery, rejectedSql, joinSchema)
-        )
-            .getMessage();
-
-        String example = message.substring(message.indexOf("such as ") + "such as ".length());
-        String sql = example.substring(0, example.length() - 1);
-
-        assertEquals(
-            List.of(new QueryColumn("n", ColumnType.INTEGER, true)),
-            analyzer.analyze(
-                new Query("ListSeries", QueryType.MANY, sql),
-                PARSER.parse(sql),
-                joinSchema
-            )
-                .columns()
         );
     }
 

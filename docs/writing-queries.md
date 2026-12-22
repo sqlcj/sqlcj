@@ -82,6 +82,22 @@ A read may use:
   `unnest(:ids::bigint[], :titles::text[]) AS t(id, title)`; its arguments read
   the sources written before it with or without `LATERAL`, and one array without
   a column list takes the alias as its column name;
+- a `FROM` item that calls `generate_series`, `jsonb_array_elements`, or
+  `jsonb_array_elements_text`, written under the same alias rules, such as
+  `generate_series(:first::integer, :last::integer) AS s(n)`:
+  - a `generate_series` is one non-null column, named by the alias without a
+    column list. Over `integer`, `bigint`, or `numeric` bounds, with an optional
+    step, it is the widest type of its arguments. Over `timestamp` or
+    `timestamptz` bounds with an `interval` step it is `timestamptz` where either
+    bound is, and `timestamp` otherwise. An untyped literal such as `'1 day'` may
+    stand beside a typed bound, and `date` bounds need a cast;
+  - a `jsonb_array_elements` is one non-null `jsonb` column, a JSON `null`
+    element included, and a `jsonb_array_elements_text` one nullable `text`
+    column, which reads a JSON `null` as `null`. Each takes one `jsonb` argument,
+    and a `json` one needs a cast. The column is named `value` whatever the alias
+    is, so an element is read as `t.value`, or under the name a column list gives
+    it, as in `jsonb_array_elements(doc -> 'items') AS t(item)`, and never as `t`
+    itself;
 - a projection of direct columns, of `*` or `qualifier.*`, of a literal and of a
   boolean expression under an alias, which need no cast — a number, a string,
   `true`, and `false`, and `=`, `<>`, `<`, `>`, `<=`, `>=`, the

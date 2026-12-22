@@ -156,28 +156,14 @@ final class SourceResolver {
         instead.""";
 
     /**
-     * The rejection of a source that calls {@code generate_series}, which names
-     * the function as the query writes it. sqlcj models no function source at
-     * all, so the named fix is the recursive {@code WITH} query that produces
-     * the same series: both of its terms state {@code integer}, which
-     * PostgreSQL requires of a recursive term and sqlcj reads the column's type
-     * from, and its bounds are literals, so the example analyzes and runs as
-     * the diagnostic writes it.
-     */
-    private static final String SERIES_FUNCTION_SOURCE_REJECTION = """
-        %s(...) is a function source, which sqlcj does not model; write the series as a \
-        recursive WITH query, such as WITH RECURSIVE series (n) AS (SELECT 1::integer UNION ALL \
-        SELECT (n + 1)::integer FROM series WHERE n < 10) SELECT n FROM series.""";
-
-    /**
-     * The rejection of a source that calls any other function, which names the
-     * function as the query writes it. sqlcj models the {@code unnest} source
-     * alone, and the rejection above names the fix {@code generate_series} has,
-     * so this one states only what a source may be instead.
+     * The rejection of a source that calls a function sqlcj does not read, or
+     * one it reads in a form it does not, which names the function as the query
+     * writes it and states what a source may be instead.
      */
     private static final String UNMODELED_FUNCTION_SOURCE_REJECTION = """
         %s(...) is a function source, which sqlcj does not model; a source must be a table, a \
-        view, a WITH query, a subquery, or an unnest(...) call.""";
+        view, a WITH query, a subquery, or a call of unnest, generate_series, \
+        jsonb_array_elements, or jsonb_array_elements_text.""";
 
     /**
      * The rejection of a source written as {@code ROWS FROM (...)}, whatever
@@ -219,19 +205,43 @@ final class SourceResolver {
 
     /**
      * The rejection of an argument of a modeled function source that states no
-     * array, an uncast placeholder included: the argument as the query writes
-     * it, the call it stands in, and the cast of that argument that would state
-     * its element type.
+     * type the function takes, an uncast placeholder included: the argument as
+     * the query writes it, the call it stands in, and the cast of that argument
+     * that would state its type.
      */
     private static final String FUNCTION_SOURCE_ARGUMENT_REJECTION = """
-        Cannot infer the type of %s in %s; state it with a cast, such as %s::<type>[]""";
+        Cannot infer the type of %s in %s; state it with a cast, such as %s::%s""";
 
     /**
-     * The one function sqlcj reads as a source, as PostgreSQL stores its name,
-     * which is also the name PostgreSQL gives every column of an {@code unnest}
-     * of several arrays.
+     * The rejection of a {@code generate_series} call whose arguments make none
+     * of the series sqlcj reads, which quotes the call as the query writes it.
+     */
+    private static final String SERIES_ARGUMENTS_REJECTION = """
+        %s is not a series sqlcj reads; a series has integer, bigint, or numeric bounds and an \
+        optional step, or timestamp or timestamptz bounds and an interval step; state such a \
+        type with a cast, such as 1::bigint or '2026-01-01'::timestamptz.""";
+
+    /**
+     * The function that expands arrays, as PostgreSQL stores its name, which is
+     * also the name PostgreSQL gives every column of an {@code unnest} of
+     * several arrays.
      */
     private static final String UNNEST_FUNCTION = "unnest";
+
+    /** The function that generates a series, as PostgreSQL stores its name. */
+    private static final String SERIES_FUNCTION = "generate_series";
+
+    /** The function that expands a JSON array into {@code jsonb} elements. */
+    private static final String JSONB_ELEMENTS_FUNCTION = "jsonb_array_elements";
+
+    /** The function that expands a JSON array into {@code text} elements. */
+    private static final String JSONB_TEXT_ELEMENTS_FUNCTION = "jsonb_array_elements_text";
+
+    /**
+     * The name PostgreSQL gives the one column of either JSON array function,
+     * which declares it, so the source's alias does not name it.
+     */
+    private static final String JSONB_ELEMENT_COLUMN = "value";
 
     /** The rejection of a source of a write's {@code FROM} or {@code USING}. */
     private static final String WRITE_SOURCE_REJECTION = "Only table sources are supported.";
@@ -265,20 +275,6 @@ final class SourceResolver {
     }
 
     /**
-     * The rejection one unmodeled function source states, which follows the
-     * function the diagnostic names: {@code generate_series} names the fix it
-     * has, and every other function, a qualified or quoted name and an
-     * {@code unnest} written in a form this subset does not read included,
-     * states what a source may be instead.
-     */
-    private String functionSourceRejection(FuncCall function) {
-        return switch (analyzer.builtinFunction(function)) {
-            case "generate_series" -> SERIES_FUNCTION_SOURCE_REJECTION;
-            default -> UNMODELED_FUNCTION_SOURCE_REJECTION;
-        };
-    }
-
-    /**
      * Resolves one query source: a subquery in the clause, a source that names
      * a common table expression in scope, which reads that expression rather
      * than the schema table of the same name as PostgreSQL resolves it, a
@@ -291,10 +287,10 @@ final class SourceResolver {
      * is analyzed with no enclosing level at all.
      *
      * <p>Every source position reaches this method, so a source that calls a
-     * function is read here: an {@code unnest} of one or more arrays is the
-     * derived source its elements state, and every other function source is
-     * rejected naming the function and the fix that function has. Every other
-     * source outside the subset keeps the rejection its clause states.
+     * function is read here: a call of one of the functions sqlcj reads is the
+     * derived source its result states, and every other function source is
+     * rejected naming the function. Every other source outside the subset keeps
+     * the rejection its clause states.
      */
     private Source resolveSource(
         Node fromItem,
@@ -354,18 +350,19 @@ final class SourceResolver {
     }
 
     /**
-     * Resolves one source that calls a function, which is the derived source an
-     * {@code unnest} of one or more arrays exposes and a rejection for every
-     * other function source.
+     * Resolves one source that calls a function, which is the derived source a
+     * call of {@code unnest}, {@code generate_series},
+     * {@code jsonb_array_elements}, or {@code jsonb_array_elements_text} exposes
+     * and a rejection for every other function source.
      *
      * <p>Every fact is read from the tree rather than from the written text: a
      * {@code ROWS FROM} list, which reads several functions side by side, is
      * rejected whatever it calls, and every other source states the one call it
      * makes. A call this subset does not read as a source — another function, a
-     * qualified or quoted name, and an {@code unnest} written with no argument,
-     * a named argument, {@code DISTINCT}, {@code ORDER BY}, {@code FILTER},
+     * qualified name, and a modeled function written with no argument, a named
+     * argument, {@code DISTINCT}, {@code ORDER BY}, {@code FILTER},
      * {@code WITHIN GROUP}, {@code OVER}, {@code *}, or {@code VARIADIC} —
-     * keeps the rejection that names the fix it has. {@code WITH ORDINALITY}
+     * states what a source may be instead. {@code WITH ORDINALITY}
      * and a column definition list, which state columns the call does not
      * return, and a missing alias, which is the only name the columns can be
      * read through, are each rejected on their own.
@@ -383,9 +380,9 @@ final class SourceResolver {
         FuncCall function = firstFunction(tableFunction);
         String written = writtenFunctionName(analysis, function);
 
-        if (!readsArrays(tableFunction, function)) {
+        if (!readsFunction(tableFunction, function)) {
             throw new UnsupportedOperationException(
-                functionSourceRejection(function).formatted(written)
+                UNMODELED_FUNCTION_SOURCE_REJECTION.formatted(written)
             );
         }
 
@@ -409,17 +406,17 @@ final class SourceResolver {
             );
         }
 
-        return toUnnestSource(alias, function, written, analysis, nullable, lateral);
+        return toCalledSource(alias, function, written, analysis, nullable, lateral);
     }
 
     /**
-     * Reports whether one function source calls the {@code unnest} of arrays
-     * sqlcj reads: PostgreSQL's own one-part {@code unnest}, which the tree
-     * reports as the name it stores the function under, written as the single
-     * call of its source with at least one positional argument and with none of
-     * the forms that change what the call expands.
+     * Reports whether one function source calls a function sqlcj reads:
+     * PostgreSQL's own one-part name, which the tree reports as the name it
+     * stores the function under, written as the single call of its source with
+     * at least one positional argument, and exactly one for a JSON array
+     * function, and with none of the forms that change what the call expands.
      */
-    private boolean readsArrays(RangeFunction tableFunction, FuncCall function) {
+    private boolean readsFunction(RangeFunction tableFunction, FuncCall function) {
         List<Node> called = tableFunction.functions();
 
         if (
@@ -431,8 +428,15 @@ final class SourceResolver {
             return false;
         }
 
-        return analyzer.builtinFunction(function).equals(UNNEST_FUNCTION)
-            && !function.args().isEmpty()
+        int arguments = function.args().size();
+
+        boolean modeled = switch (analyzer.builtinFunction(function)) {
+            case UNNEST_FUNCTION, SERIES_FUNCTION -> arguments > 0;
+            case JSONB_ELEMENTS_FUNCTION, JSONB_TEXT_ELEMENTS_FUNCTION -> arguments == 1;
+            default -> false;
+        };
+
+        return modeled
             && function.args().stream().noneMatch(NamedArgExpr.class::isInstance)
             && !function.aggDistinct()
             && function.aggOrder().isEmpty()
@@ -444,16 +448,16 @@ final class SourceResolver {
     }
 
     /**
-     * Resolves one {@code unnest} source into the derived source its arrays'
-     * elements expose, under the alias it is written with, which is also the
-     * name a qualified reference and a wildcard read it through, as a subquery
-     * source's alias is.
+     * Resolves one modeled function source into the derived source its call
+     * exposes, under the alias it is written with, which is also the name a
+     * qualified reference and a wildcard read it through, as a subquery source's
+     * alias is.
      *
-     * <p>Its columns are the element column of each argument, in the order the
-     * call writes them, named as PostgreSQL names them: the alias itself for an
-     * {@code unnest} of one array, and the function's own name for each array of
-     * an {@code unnest} of several, which a column list on the alias then
-     * renames by position as it renames a {@code WITH} item's columns. A list
+     * <p>Its columns are named as PostgreSQL names them: the alias itself for a
+     * {@code generate_series} and an {@code unnest} of one array, the function's
+     * own name for each array of an {@code unnest} of several, and {@code value}
+     * for a JSON array function. A column list on the alias then renames them by
+     * position as it renames a {@code WITH} item's columns. A list
      * longer than the columns names a column the call does not return, and two
      * columns of one name, which an {@code unnest} of several arrays writes
      * without a column list, make every reference to that name ambiguous, so
@@ -463,7 +467,7 @@ final class SourceResolver {
      * each is handed on delimited, with its own quotes doubled, and keeps that
      * spelling as the column's name and the name the statement reads it under.
      */
-    private Source toUnnestSource(
+    private Source toCalledSource(
         Alias alias,
         FuncCall function,
         String written,
@@ -482,10 +486,154 @@ final class SourceResolver {
                     .stream()
                     .map(storedName -> '"' + storedName.replace("\"", "\"\"") + '"')
                     .toList(),
-                unnestColumns(function, name, analysis, lateral),
+                calledColumns(function, name, analysis, lateral),
                 written + "(...)"
             ),
             nullable
+        );
+    }
+
+    /**
+     * The columns one modeled function source exposes, each named as PostgreSQL
+     * names it before a column list renames it.
+     */
+    private List<org.sqlcj.schema.Column> calledColumns(
+        FuncCall function,
+        String name,
+        Analysis analysis,
+        Scope lateral
+    ) {
+        return switch (analyzer.builtinFunction(function)) {
+            case SERIES_FUNCTION -> List.of(seriesColumn(function, name, analysis, lateral));
+            case JSONB_ELEMENTS_FUNCTION -> List.of(
+                jsonbElementColumn(function, ColumnType.JSONB, false, analysis, lateral)
+            );
+            case JSONB_TEXT_ELEMENTS_FUNCTION -> List.of(
+                jsonbElementColumn(function, ColumnType.TEXT, true, analysis, lateral)
+            );
+            default -> unnestColumns(function, name, analysis, lateral);
+        };
+    }
+
+    /**
+     * The one column a {@code generate_series} source exposes, which has the
+     * type PostgreSQL resolves the call's arguments to and is never {@code NULL},
+     * because a {@code NULL} argument generates no row at all.
+     *
+     * <p>An argument that states no type, an uncast placeholder included, is
+     * rejected naming the cast that would state it, the first such argument
+     * first, and arguments whose types make no series sqlcj reads are rejected
+     * naming the series it does.
+     */
+    private org.sqlcj.schema.Column seriesColumn(
+        FuncCall function,
+        String name,
+        Analysis analysis,
+        Scope lateral
+    ) {
+        List<FunctionCatalogue.Argument> arguments = new ArrayList<>();
+
+        for (Node argument : function.args()) {
+            FunctionCatalogue.Argument fact = calledArgument(argument, analysis, lateral);
+
+            if (
+                fact.kind() == FunctionCatalogue.Kind.UNTYPED
+                    || fact.kind() == FunctionCatalogue.Kind.PLACEHOLDER
+            ) {
+                throw untypedArgument(argument, function, "<type>", analysis);
+            }
+
+            arguments.add(fact);
+        }
+
+        ColumnType type = analyzer.functionCatalogue.seriesType(arguments);
+
+        if (type == null) {
+            throw new UnsupportedOperationException(
+                SERIES_ARGUMENTS_REJECTION.formatted(
+                    analysis.parsedSql().scanned().writtenGroup(function)
+                )
+            );
+        }
+
+        return new org.sqlcj.schema.Column(name, type, false);
+    }
+
+    /**
+     * The one column a JSON array function exposes, whose type and nullness the
+     * function itself states: a JSON {@code null} element is a {@code jsonb}
+     * value of its own, but {@code NULL} once it is read as {@code text}.
+     *
+     * <p>The result never depends on the argument, so an untyped literal and an
+     * argument of no known type, such as {@code doc -> 'items'}, reach the
+     * database as written. An uncast placeholder, which no function source
+     * types, and an argument of a type other than {@code jsonb} are rejected
+     * naming the cast.
+     */
+    private org.sqlcj.schema.Column jsonbElementColumn(
+        FuncCall function,
+        ColumnType type,
+        boolean nullable,
+        Analysis analysis,
+        Scope lateral
+    ) {
+        Node argument = function.args().get(0);
+        FunctionCatalogue.Argument document = calledArgument(argument, analysis, lateral);
+
+        boolean accepted = switch (document.kind()) {
+            case TYPED -> document.type().type() == ColumnType.JSONB && !document.type().array();
+            case PLACEHOLDER -> false;
+            case LITERAL, UNTYPED -> true;
+        };
+
+        if (!accepted) {
+            throw untypedArgument(argument, function, "jsonb", analysis);
+        }
+
+        return new org.sqlcj.schema.Column(JSONB_ELEMENT_COLUMN, type, nullable);
+    }
+
+    /**
+     * The facts one argument of a modeled function source states, which are the
+     * facts a catalogue call's argument states, resolved against the level a
+     * {@code LATERAL} source reads, which is the level PostgreSQL reads a
+     * function source's argument in whether or not the query writes
+     * {@code LATERAL}. A direct column the schema recorded without a mapped type
+     * is rejected as a selected column of it is.
+     */
+    private FunctionCatalogue.Argument calledArgument(
+        Node argument,
+        Analysis analysis,
+        Scope lateral
+    ) {
+        ColumnRef column = directColumn(argument);
+
+        if (column != null) {
+            requireSupportedType(resolveColumn(column, lateral).column());
+        }
+
+        return analyzer.projectionResolver.argumentFact(argument, analysis, lateral);
+    }
+
+    /**
+     * The rejection of one argument that states no type its function source
+     * takes, naming the cast to {@code type} that would state one.
+     */
+    private UnsupportedOperationException untypedArgument(
+        Node argument,
+        FuncCall function,
+        String type,
+        Analysis analysis
+    ) {
+        ScannedQuery scanned = analysis.parsedSql().scanned();
+
+        return new UnsupportedOperationException(
+            FUNCTION_SOURCE_ARGUMENT_REJECTION.formatted(
+                scanned.writtenGroup(argument),
+                scanned.writtenGroup(function),
+                analyzer.projectionResolver.castOperand(argument, scanned),
+                type
+            )
         );
     }
 
@@ -526,15 +674,10 @@ final class SourceResolver {
      * blank-padded spelling included, and is always nullable, because an element
      * of the array may be {@code NULL}.
      *
-     * <p>The argument states the facts a catalogue call's argument states,
-     * resolved against the level a {@code LATERAL} source reads, which is the
-     * level PostgreSQL reads a function source's argument in whether or not the
-     * query writes {@code LATERAL}. So a column of a source written before it, a
-     * cast, and a typed nested call each state their own type, and a reference
-     * no source has is rejected there. An argument that states no array at all,
-     * an uncast placeholder included, is rejected naming the cast that would
-     * state its element type, and a direct column the schema recorded without a
-     * mapped type is rejected as a selected column of it is.
+     * <p>A column of a source written before it, a cast, and a typed nested call
+     * each state their own type. An argument that states no array at all, an
+     * uncast placeholder included, is rejected naming the cast that would state
+     * its element type.
      */
     private org.sqlcj.schema.Column unnestColumn(
         Node argument,
@@ -543,28 +686,10 @@ final class SourceResolver {
         Analysis analysis,
         Scope lateral
     ) {
-        ColumnRef column = directColumn(argument);
-
-        if (column != null) {
-            requireSupportedType(resolveColumn(column, lateral).column());
-        }
-
-        FunctionCatalogue.Argument element = analyzer.projectionResolver.argumentFact(
-            argument,
-            analysis,
-            lateral
-        );
+        FunctionCatalogue.Argument element = calledArgument(argument, analysis, lateral);
 
         if (element.kind() != FunctionCatalogue.Kind.TYPED || !element.type().array()) {
-            ScannedQuery scanned = analysis.parsedSql().scanned();
-
-            throw new UnsupportedOperationException(
-                FUNCTION_SOURCE_ARGUMENT_REJECTION.formatted(
-                    scanned.writtenGroup(argument),
-                    scanned.writtenGroup(function),
-                    analyzer.projectionResolver.castOperand(argument, scanned)
-                )
-            );
+            throw untypedArgument(argument, function, "<type>[]", analysis);
         }
 
         return new org.sqlcj.schema.Column(
