@@ -13,6 +13,9 @@
 -- a literal step included, and the JSON array queries write both functions over
 -- a cast placeholder, a column, and the element of a document. A LEFT JOIN
 -- LATERAL null-extends each, and an INSERT ... SELECT writes one row per number.
+--
+-- The last query is the bulk insert: one statement that writes one row per
+-- position of two parallel arrays, each bound from a named cast placeholder.
 
 -- name: ListGivenTags :many
 SELECT t.tag
@@ -173,3 +176,8 @@ SELECT n.id,
 FROM generate_series($1::bigint, $2::bigint) AS n(id),
      schedules s
 WHERE s.id = 2;
+
+-- name: InsertProjects :exec
+INSERT INTO projects (account_id, title)
+SELECT *
+FROM unnest(:accountIds::uuid[], :titles::text[]) AS t(account_id, title);

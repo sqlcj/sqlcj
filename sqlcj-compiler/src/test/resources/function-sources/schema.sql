@@ -40,3 +40,13 @@ CREATE TABLE schedules
     entries    jsonb     NOT NULL,
     notes      jsonb
 );
+
+-- The table the bulk insert writes, which no other query reads: a generated
+-- identity beside the two columns the parallel arrays fill, each NOT NULL.
+
+CREATE TABLE projects
+(
+    id         bigserial PRIMARY KEY,
+    account_id uuid NOT NULL,
+    title      text NOT NULL
+);
