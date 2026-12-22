@@ -22,6 +22,7 @@ import org.testcontainers.utility.MountableFile;
 import javax.sql.DataSource;
 import javax.tools.JavaCompiler;
 import javax.tools.ToolProvider;
+import java.lang.reflect.AnnotatedParameterizedType;
 import java.lang.reflect.AnnotatedType;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
@@ -47,10 +48,12 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -73,7 +76,8 @@ import static org.junit.jupiter.api.Assertions.fail;
  * list that keeps its upper-case letters, and the {@code INSERT ... SELECT},
  * {@code UPDATE ... FROM}, and {@code DELETE ... USING} positions of a write. A
  * series is read of each type it has, and a JSON array from a cast placeholder,
- * a column, and an element of a document.
+ * a column, and an element of a document. A bulk insert writes one row per
+ * position of two parallel lists in one execution.
  *
  * <p>The whole class is skipped when Docker is unavailable, so that
  * {@code mvn test} stays runnable without Docker. Setting
@@ -116,8 +120,19 @@ class FunctionSourcesIntegrationTest {
         "CopyItems",
         "RenameItems",
         "DeleteItems",
-        "CopySchedules"
+        "CopySchedules",
+        "InsertProjects"
     );
+
+    /** The account of each project the bulk insert writes. */
+    private static final List<UUID> ACCOUNT_IDS = List.of(
+        UUID.fromString("00000000-0000-0000-0000-000000000003"),
+        UUID.fromString("00000000-0000-0000-0000-000000000001"),
+        UUID.fromString("00000000-0000-0000-0000-000000000002")
+    );
+
+    /** The title of each of those projects, at the position of its account. */
+    private static final List<String> TITLES = List.of("Atlas", "Borealis", "Cygnus");
 
     /** The last bound of the zoned series. */
     private static final OffsetDateTime LAST_DAY = OffsetDateTime.parse("2026-01-02T00:00:00Z");
@@ -520,6 +535,62 @@ class FunctionSourcesIntegrationTest {
         }
     }
 
+    /**
+     * The bulk insert takes one list per column, of that column's element type
+     * and each element nullable, and one call writes one row per position of the
+     * lists, which holds the account id and the title of that position.
+     */
+    @Test
+    void shouldInsertEveryRowOfParallelListsInOneExecution() throws Exception {
+        try (URLClassLoader classLoader = classLoader()) {
+            Object repository = newRepository(classLoader);
+            AnnotatedType[] parameters = method(repository, "insertProjects")
+                .getAnnotatedParameterTypes();
+
+            assertEquals(2, parameters.length);
+            assertNullableElements(UUID.class, parameters[0]);
+            assertNullableElements(String.class, parameters[1]);
+
+            assertEquals(
+                ACCOUNT_IDS.size(),
+                invoke(repository, "insertProjects", ACCOUNT_IDS, TITLES),
+                "one execution returns the count of every inserted row"
+            );
+        }
+
+        List<String> projects = new ArrayList<>();
+
+        try (
+            Connection connection = dataSource.getConnection();
+            Statement select = connection.createStatement();
+            ResultSet rows = select.executeQuery("SELECT account_id, title FROM projects ORDER BY title")
+        ) {
+            while (rows.next()) {
+                projects.add(rows.getObject(1, UUID.class) + " " + rows.getString(2));
+            }
+        }
+
+        assertEquals(
+            List.of(
+                ACCOUNT_IDS.get(0) + " " + TITLES.get(0),
+                ACCOUNT_IDS.get(1) + " " + TITLES.get(1),
+                ACCOUNT_IDS.get(2) + " " + TITLES.get(2)
+            ),
+            projects,
+            "each title stands beside its own account id"
+        );
+    }
+
+    /** Asserts that one parameter is a list of nullable elements of one type. */
+    private void assertNullableElements(Class<?> elementType, AnnotatedType parameter) {
+        AnnotatedParameterizedType list = assertInstanceOf(AnnotatedParameterizedType.class, parameter);
+        AnnotatedType element = list.getAnnotatedActualTypeArguments()[0];
+
+        assertEquals(List.class, ((ParameterizedType) list.getType()).getRawType());
+        assertEquals(elementType, element.getType());
+        assertNotNull(element.getAnnotation(Nullable.class), "the element type is nullable");
+    }
+
     /** One component of every row a generated read returned, {@code null} included. */
     private List<@Nullable Object> column(Object rows, String componentName) throws Exception {
         List<@Nullable Object> values = new ArrayList<>();
@@ -763,6 +834,14 @@ class FunctionSourcesIntegrationTest {
         parameters.put(
             "CopySchedules",
             List.of(ExpectedParameter.value("Long", 11L), ExpectedParameter.value("Long", 13L))
+        );
+
+        parameters.put(
+            "InsertProjects",
+            List.of(
+                new ExpectedParameter("List", "uuid", ACCOUNT_IDS.toArray()),
+                new ExpectedParameter("List", "text", TITLES.toArray())
+            )
         );
 
         return parameters;
