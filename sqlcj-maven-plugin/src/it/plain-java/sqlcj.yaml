@@ -3,6 +3,16 @@ sql:
   - name: Author
     schema: sql/migrations
     queries: sql/queries.sql
+  - name: Author
+    schema: sql/migrations
+    queries: sql/catalog.sql
+    java:
+      package: com.example.app.catalog.adapter.persistence
+  - name: Book
+    schema: sql/migrations
+    queries: sql/lending.sql
+    java:
+      package: com.example.app.lending.adapter.persistence
 java:
   package: com.example.app.db
   out: target/generated-sources/sqlcj

@@ -122,7 +122,7 @@ binds version 3.1, which ignores `maven.compiler.release`.
 
 ## 3. `sqlcj.yaml`
 
-The configuration has nine fields, all of them here:
+The configuration has eleven fields, all of them here:
 
 ```yaml
 # The configuration contract version. The one accepted value is "1".
@@ -137,6 +137,10 @@ sql:
     queries: sql/queries.sql
     # The one PostgreSQL schema the entry models. Optional; "public" by default.
     namespace: public
+    java:
+      # The package this entry generates into. Optional; the top-level
+      # java.package by default.
+      package: com.example.app.db
 # Where and under which package the Java is generated.
 java:
   # The root package. The generated types go into its repositories, rows,
