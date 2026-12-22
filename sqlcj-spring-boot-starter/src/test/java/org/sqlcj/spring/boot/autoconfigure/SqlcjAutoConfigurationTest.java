@@ -226,6 +226,34 @@ class SqlcjAutoConfigurationTest {
         });
     }
 
+    /**
+     * One configuration may generate equally named repositories into several
+     * packages, and neither replaces the other's bean.
+     */
+    @Test
+    void registersEquallyNamedRepositoriesOfTwoPackagesOverTheOneExecutor() {
+        runner.withUserConfiguration(RepositoryPackageConfiguration.class).run(context -> {
+            QueryExecutor executor = context.getBean(QueryExecutor.class);
+            assertArrayEquals(
+                new String[] { "org.sqlcj.spring.boot.autoconfigure.repositories.NotesRepository" },
+                context.getBeanNamesForType(NotesRepository.class)
+            );
+            assertArrayEquals(
+                new String[] { "org.sqlcj.spring.boot.autoconfigure.repositories.archive.NotesRepository" },
+                context.getBeanNamesForType(
+                    org.sqlcj.spring.boot.autoconfigure.repositories.archive.NotesRepository.class
+                )
+            );
+            assertSame(executor, context.getBean(NotesRepository.class).executor());
+            assertSame(
+                executor,
+                context.getBean(
+                    org.sqlcj.spring.boot.autoconfigure.repositories.archive.NotesRepository.class
+                ).executor()
+            );
+        });
+    }
+
     @Test
     void registersNoUnmarkedRepository() {
         runner.withUserConfiguration(RepositoryPackageConfiguration.class)

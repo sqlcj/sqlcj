@@ -2,6 +2,8 @@ package com.example.app;
 
 import com.example.app.db.repositories.AuthorRepository;
 import com.example.app.db.rows.AuthorsRow;
+import com.example.app.lending.adapter.persistence.repositories.BookRepository;
+import com.example.app.lending.adapter.persistence.rows.BooksRow;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -24,9 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Runs the repository the sqlcj Maven plugin generated from this project's
- * {@code sqlcj.yaml} against PostgreSQL, through the staged runtime's
- * {@link JdbcQueryExecutor}.
+ * Runs the repositories of the three packages the sqlcj Maven plugin generated
+ * from this project's {@code sqlcj.yaml} against PostgreSQL, through the staged
+ * runtime's {@link JdbcQueryExecutor}.
  */
 class AuthorRepositoryTest {
 
@@ -74,11 +76,14 @@ class AuthorRepositoryTest {
     /**
      * Inserts an author, reads it back with {@code :one}, {@code :many}, and
      * {@code :optional} queries, updates it with an {@code :exec} query, and
-     * reads a missing id as an empty result.
+     * reads a missing id as an empty result. The equally named repository of
+     * the catalog package then reads that author through its own row record,
+     * and the lending package's repository reads a book.
      */
     @Test
     void shouldRunTheGeneratedRepositoryAgainstPostgres() {
-        AuthorRepository authors = new AuthorRepository(new JdbcQueryExecutor(dataSource));
+        JdbcQueryExecutor executor = new JdbcQueryExecutor(dataSource);
+        AuthorRepository authors = new AuthorRepository(executor);
 
         AuthorsRow created = authors.createAuthor("Ada Lovelace", "First programmer");
 
@@ -105,6 +110,21 @@ class AuthorRepositoryTest {
 
         assertEquals(1, authors.updateAuthorBio(created.id(), "Mathematician"));
         assertEquals("Mathematician", authors.getAuthor(created.id()).bio());
+
+        List<com.example.app.catalog.adapter.persistence.rows.AuthorsRow> cataloged =
+            new com.example.app.catalog.adapter.persistence.repositories.AuthorRepository(executor)
+                .listAuthors();
+
+        assertEquals(1, cataloged.size());
+        assertEquals(created.id(), cataloged.get(0).id());
+        assertEquals("Ada Lovelace", cataloged.get(0).name());
+
+        assertEquals(1, authors.createBook(created.id(), "Note G"));
+
+        List<BooksRow> books = new BookRepository(executor).listBooks();
+
+        assertEquals(1, books.size());
+        assertEquals("Note G", books.get(0).title());
     }
 
     /** Reads the version of a migration named {@code V<version>__<description>.sql}. */

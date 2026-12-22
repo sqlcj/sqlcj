@@ -47,14 +47,25 @@ if (jspecify.size() != 1) {
     fail("the runtime classpath holds ${jspecify.size()} JSpecify artifacts instead of 1: ${classpath}")
 }
 
-// The plugin generated the repository.
-File repository = new File(
-    basedir,
-    'target/generated-sources/sqlcj/com/example/app/db/repositories/AuthorRepository.java'
-)
+// The plugin generated each package's repository, row record, and manifest.
+File generatedSources = new File(basedir, 'target/generated-sources/sqlcj')
 
-if (!repository.isFile()) {
-    fail("the plugin generated no repository at ${repository}")
+[
+    'com/example/app/db/repositories/AuthorRepository.java',
+    'com/example/app/db/rows/AuthorsRow.java',
+    'com/example/app/db/sqlcj-manifest.txt',
+    'com/example/app/catalog/adapter/persistence/repositories/AuthorRepository.java',
+    'com/example/app/catalog/adapter/persistence/rows/AuthorsRow.java',
+    'com/example/app/catalog/adapter/persistence/sqlcj-manifest.txt',
+    'com/example/app/lending/adapter/persistence/repositories/BookRepository.java',
+    'com/example/app/lending/adapter/persistence/rows/BooksRow.java',
+    'com/example/app/lending/adapter/persistence/sqlcj-manifest.txt'
+].each { path ->
+    File generated = new File(generatedSources, path)
+
+    if (!generated.isFile()) {
+        fail("the plugin generated no file at ${generated}")
+    }
 }
 
 // The tests ran, and none failed, errored, or was skipped.

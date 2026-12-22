@@ -211,6 +211,79 @@ class SqlcjPluginFunctionalTest {
         );
     }
 
+    /**
+     * One configuration of three packages, two of which return the same
+     * table's row, is one module's sources. An entry with a package of its own
+     * is an input like any other, and removing it leaves nothing of it behind.
+     */
+    @Test
+    void shouldGenerateCompileAndCleanUpSeveralPackages() throws Exception {
+        String catalog = "com/example/app/catalog/adapter/persistence/";
+        String reporting = "com/example/app/reporting/adapter/persistence/";
+        String catalogEntry = """
+              - name: Author
+                schema: sql/migrations
+                queries: sql/catalog.sql
+                java:
+                  package: com.example.app.catalog.adapter.persistence
+            """;
+        String configuration = """
+            version: "1"
+            sql:
+              - name: Author
+                schema: sql/migrations
+                queries: sql/queries.sql
+            %s  - name: AuthorCount
+                schema: sql/migrations
+                queries: sql/reporting.sql
+                java:
+                  package: com.example.app.reporting.adapter.persistence
+            java:
+              package: com.example.app.db
+              out: build/generated-sources/sqlcj
+            """;
+
+        write("settings.gradle.kts", "rootProject.name = \"sqlcj-several-packages\"\n");
+        write("build.gradle.kts", buildScript());
+        write("sqlcj.yaml", configuration.formatted(catalogEntry));
+        copy("V1__create_authors.sql", "sql/migrations/V1__create_authors.sql");
+        copy("queries.sql", "sql/queries.sql");
+        copy("queries.sql", "sql/catalog.sql");
+        write(
+            "sql/reporting.sql",
+            """
+                -- name: CountAuthors :one
+                SELECT COUNT(*) AS total
+                FROM authors;
+                """
+        );
+
+        BuildResult generated = build("build");
+
+        assertEquals(TaskOutcome.SUCCESS, outcome(generated));
+        assertPackage(true, "com/example/app/db/", "repositories/AuthorRepository", "rows/AuthorsRow");
+        assertPackage(true, catalog, "repositories/AuthorRepository", "rows/AuthorsRow");
+        assertPackage(true, reporting, "repositories/AuthorCountRepository");
+
+        assertEquals(TaskOutcome.UP_TO_DATE, outcome(build("build")));
+
+        copy("queries-with-count.sql", "sql/catalog.sql");
+
+        assertEquals(TaskOutcome.SUCCESS, outcome(build("build")));
+        assertTrue(
+            Files.readString(
+                project.resolve(OUTPUT_DIRECTORY).resolve(catalog + "repositories/AuthorRepository.java")
+            ).contains("countAuthors(")
+        );
+
+        write("sqlcj.yaml", configuration.formatted(""));
+
+        assertEquals(TaskOutcome.SUCCESS, outcome(build("build")));
+        assertPackage(false, catalog, "repositories/AuthorRepository", "rows/AuthorsRow");
+        assertPackage(true, "com/example/app/db/", "repositories/AuthorRepository", "rows/AuthorsRow");
+        assertPackage(true, reporting, "repositories/AuthorCountRepository");
+    }
+
     @Test
     void shouldFailOnConflictingConfigurationFiles() throws Exception {
         write("settings.gradle.kts", "rootProject.name = \"sqlcj-conflicting-configuration\"\n");
@@ -317,6 +390,25 @@ class SqlcjPluginFunctionalTest {
             Files.exists(project.resolve(OUTPUT_DIRECTORY).resolve(REPOSITORY)),
             failed.getOutput()
         );
+    }
+
+    /**
+     * Asserts that a package's manifest, and the source and the class of each
+     * of its types, all exist or are all absent.
+     */
+    private void assertPackage(boolean exists, String directory, String... types) {
+        Path sources = project.resolve(OUTPUT_DIRECTORY).resolve(directory);
+        Path classes = project.resolve("build/classes/java/main").resolve(directory);
+        List<Path> files = new ArrayList<>(List.of(sources.resolve("sqlcj-manifest.txt")));
+
+        for (String type : types) {
+            files.add(sources.resolve(type + ".java"));
+            files.add(classes.resolve(type + ".class"));
+        }
+
+        for (Path file : files) {
+            assertEquals(exists, Files.isRegularFile(file), file.toString());
+        }
     }
 
     /** A project that applies the plugin and resolves the matching runtime. */
