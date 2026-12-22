@@ -77,12 +77,21 @@ public final class QueryAnalyzer {
         call as text, such as %s::text AS %s""";
 
     /**
-     * The rejection of a column list that names more columns than its
-     * {@code SELECT} returns, so the names past the last returned column rename
-     * no column at all.
+     * The rejection of a column list that names more columns than the derived
+     * source returns, so the names past the last returned column rename no
+     * column at all. The source the columns come from is named as the form it
+     * is: a derived source's own {@code SELECT}, or the call a function source
+     * writes.
      */
     private static final String DERIVED_SOURCE_COLUMN_LIST_COUNT_REJECTION = """
-        The column list of %s names %d columns, but its SELECT returns only %d.""";
+        The column list of %s names %d columns, but %s returns only %d.""";
+
+    /**
+     * The source a derived source's columns come from, as the column-list
+     * rejection of a {@code WITH} item, a view, and a subquery source names it,
+     * which is that source's own query.
+     */
+    private static final String DERIVED_SOURCE_SELECT = "its SELECT";
 
     /**
      * The rejection of a read of a recursive {@code WITH} clause outside its
@@ -1149,6 +1158,21 @@ public final class QueryAnalyzer {
         List<String> declaredNames,
         List<org.sqlcj.schema.Column> columns
     ) {
+        return renamedDerivedColumns(name, declaredNames, columns, DERIVED_SOURCE_SELECT);
+    }
+
+    /**
+     * The same columns under the names a column list gives them, where
+     * {@code returns} is the source the columns come from as a rejection of a
+     * too-long list names it: a derived source's own {@code SELECT}, and the
+     * call a function source writes.
+     */
+    List<org.sqlcj.schema.Column> renamedDerivedColumns(
+        String name,
+        List<String> declaredNames,
+        List<org.sqlcj.schema.Column> columns,
+        String returns
+    ) {
         if (declaredNames.isEmpty()) {
             return columns;
         }
@@ -1158,6 +1182,7 @@ public final class QueryAnalyzer {
                 DERIVED_SOURCE_COLUMN_LIST_COUNT_REJECTION.formatted(
                     name,
                     declaredNames.size(),
+                    returns,
                     columns.size()
                 )
             );
@@ -1193,7 +1218,7 @@ public final class QueryAnalyzer {
      * name it stores, which is the name a wildcard of the source reads the
      * column under and the name the generated component takes.
      */
-    private List<String> declaredColumnListNames(List<Node> columnList) {
+    List<String> declaredColumnListNames(List<Node> columnList) {
         return columnList.stream()
             .filter(StringValue.class::isInstance)
             .map(name -> ((StringValue) name).sval())

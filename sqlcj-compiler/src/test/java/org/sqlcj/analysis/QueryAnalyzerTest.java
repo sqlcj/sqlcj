@@ -16954,44 +16954,402 @@ class QueryAnalyzerTest {
     }
 
     /**
-     * A source that calls a function states the function, that sqlcj does not
-     * model a function source, and the advice that function has, in every
-     * position a source is resolved: a read's {@code FROM}, a join, a
-     * {@code LATERAL} call, a {@code ROWS FROM} list, which names its first
-     * function, an {@code INSERT ... SELECT}, and an {@code UPDATE ... FROM}.
-     * The name is the query's own, qualifier included.
+     * An {@code unnest} source of one array is a derived source of one column,
+     * which carries that array's element type, its enum type and its
+     * blank-padded spelling included, and is always nullable, because an element
+     * of the array may be {@code NULL}.
+     *
+     * <p>The argument states its array as a catalogue call's argument states its
+     * type: a column of a source written before it, a cast of a placeholder or
+     * of a literal, and a typed nested call alike. Without a column list the one
+     * column takes the name PostgreSQL gives it, which is the source's own
+     * alias.
+     */
+    @Test
+    void shouldTypeAnUnnestSource() {
+        assertEquals(
+            List.of(new QueryColumn("tag", ColumnType.TEXT, true)),
+            expressionColumns("SELECT t.tag FROM items, unnest(tags) AS t(tag)"),
+            "a text array column expands a text element"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("rank", ColumnType.INTEGER, true)),
+            expressionColumns("SELECT t.rank FROM items, unnest(ranks) AS t(rank)"),
+            "an integer array column expands an integer element"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("state", ColumnType.ENUM, true, "item_status")),
+            expressionColumns("SELECT t.state FROM items, unnest(states) AS t(state)"),
+            "an enum array keeps its declared enum type"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("tag", ColumnType.TEXT, true)),
+            expressionColumns("SELECT t.tag FROM unnest(:tags::text[]) AS t(tag)"),
+            "a cast placeholder states its own element type"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("code", ColumnType.VARCHAR, true)),
+            expressionColumns("SELECT t.code FROM unnest('{a,b}'::varchar(8)[]) AS t(code)"),
+            "a cast literal states its own element type"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("tag", ColumnType.TEXT, true)),
+            expressionColumns(
+                "SELECT t.tag FROM items, unnest(coalesce(labels, tags)) AS t(tag)"
+            ),
+            "a nested catalogue call states the array it returns"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("t", ColumnType.TEXT, true)),
+            expressionColumns("SELECT t.t FROM items, unnest(tags) AS t"),
+            "one array without a column list is named after the alias"
+        );
+
+        assertEquals(
+            "Set operation column pad has types bpchar and bytea;"
+                + " cast it to one type in every branch, such as pad::bpchar",
+            expressionRejection(
+                "SELECT t.pad FROM items, unnest(pads) AS t(pad)"
+                    + " UNION SELECT avatar FROM items"
+            ),
+            "the element keeps the blank-padded spelling of its own array"
+        );
+    }
+
+    /**
+     * An {@code unnest} of several arrays has one column per array, in the order
+     * the call writes them, each of its own array's element type. PostgreSQL
+     * names every one of them after the function, so a column list on the alias
+     * renames them by position and the positions past a shorter list keep that
+     * name.
+     */
+    @Test
+    void shouldTypeAnUnnestSourceOfSeveralArrays() {
+        assertEquals(
+            List.of(
+                new QueryColumn("tag", ColumnType.TEXT, true),
+                new QueryColumn("rank", ColumnType.INTEGER, true)
+            ),
+            expressionColumns(
+                "SELECT t.tag, t.rank FROM items, unnest(tags, ranks) AS t(tag, rank)"
+            ),
+            "a column list names every column of the source"
+        );
+
+        assertEquals(
+            List.of(
+                new QueryColumn("tag", ColumnType.TEXT, true),
+                new QueryColumn("unnest", ColumnType.INTEGER, true)
+            ),
+            expressionColumns(
+                "SELECT t.tag, t.unnest FROM items, unnest(tags, ranks) AS t(tag)"
+            ),
+            "a shorter column list leaves the later columns named after the function"
+        );
+    }
+
+    /**
+     * An {@code unnest} source reads the sources written before it in its own
+     * clause, which is how PostgreSQL scopes a function source whether or not
+     * the query writes {@code LATERAL}, and a join that null-extends it reads it
+     * as rows that may be absent. A {@code RIGHT} join reads the sources before
+     * it as rows that may be absent instead, so its own joined source sees none
+     * of them.
+     */
+    @Test
+    void shouldReadTheSourcesBeforeAnUnnestSource() {
+        assertEquals(
+            List.of(new QueryColumn("tag", ColumnType.TEXT, true)),
+            expressionColumns("SELECT t.tag FROM items, unnest(items.tags) AS t(tag)"),
+            "a comma-separated source reads the source before it"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("tag", ColumnType.TEXT, true)),
+            expressionColumns("SELECT t.tag FROM items, LATERAL unnest(items.tags) AS t(tag)"),
+            "an explicit LATERAL reads the same sources"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("tag", ColumnType.TEXT, true)),
+            expressionColumns(
+                "SELECT t.tag FROM items CROSS JOIN LATERAL unnest(items.tags) AS t(tag)"
+            ),
+            "a CROSS JOIN LATERAL reads the left side of its join"
+        );
+
+        assertEquals(
+            List.of(
+                new QueryColumn("id", ColumnType.BIGINT, false),
+                new QueryColumn("tag", ColumnType.TEXT, true)
+            ),
+            expressionColumns(
+                "SELECT items.id, t.tag"
+                    + " FROM items LEFT JOIN LATERAL unnest(items.labels) AS t(tag) ON TRUE"
+            ),
+            "a LEFT JOIN LATERAL reads the left side and null-extends the source"
+        );
+
+        assertEquals(
+            List.of(
+                new QueryColumn("id", ColumnType.BIGINT, false),
+                new QueryColumn("tag", ColumnType.TEXT, true)
+            ),
+            expressionColumns(
+                "SELECT items.id, t.tag"
+                    + " FROM items JOIN unnest(:tags::text[]) AS t(tag) ON t.tag = items.label"
+            ),
+            "an inner join reads the source"
+        );
+
+        assertEquals(
+            List.of(
+                new QueryColumn("id", ColumnType.BIGINT, true),
+                new QueryColumn("tag", ColumnType.TEXT, true)
+            ),
+            expressionColumns(
+                "SELECT items.id, t.tag"
+                    + " FROM items RIGHT JOIN unnest(:tags::text[]) AS t(tag)"
+                    + " ON t.tag = items.label"
+            ),
+            "a RIGHT join reads the source and null-extends the sources before it"
+        );
+
+        assertEquals(
+            "Unknown source qualifier in query: items",
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> expressionColumns(
+                    "SELECT t.tag FROM items RIGHT JOIN unnest(items.labels) AS t(tag) ON TRUE"
+                )
+            )
+                .getMessage(),
+            "a RIGHT join leaves the sources before it out of its own source's scope"
+        );
+    }
+
+    /**
+     * A wildcard expands an {@code unnest} source's columns in their own order,
+     * flat rather than as an embedded row, as it expands any derived source, and
+     * {@code qualifier.*} reads it through the alias it is exposed under.
+     */
+    @Test
+    void shouldExpandAWildcardOfAnUnnestSource() {
+        assertEquals(
+            List.of(
+                new QueryColumn("tag", ColumnType.TEXT, true),
+                new QueryColumn("rank", ColumnType.INTEGER, true)
+            ),
+            expressionColumns(
+                "SELECT * FROM unnest(:tags::text[], :ranks::integer[]) AS t(tag, rank)"
+            ),
+            "a bare wildcard expands the source's columns"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("tag", ColumnType.TEXT, true)),
+            expressionColumns("SELECT t.* FROM items, unnest(tags) AS t(tag)"),
+            "a qualified wildcard reads the source under its alias"
+        );
+    }
+
+    /**
+     * A wildcard over an {@code unnest} source reads each column a delimited
+     * column list names under the spelling PostgreSQL stores, so a letter the
+     * list keeps upper case is never folded, and an undelimited name is read
+     * folded as before.
+     */
+    @Test
+    void shouldExpandAWildcardOfAnUnnestSourceUnderItsStoredColumnNames() {
+        QueryModel bare = expressionModel("SELECT * FROM unnest(:tags::text[]) AS t(\"Tag\")");
+
+        assertEquals(List.of(new QueryColumn("Tag", ColumnType.TEXT, true)), bare.columns());
+        assertEquals(
+            "SELECT \"t\".\"Tag\" FROM unnest(?::text[]) AS t(\"Tag\")",
+            bare.executableSql()
+        );
+
+        QueryModel qualified = expressionModel(
+            "SELECT t.* FROM unnest(:ids::bigint[], :ls::text[]) AS t(\"userId\", \"Name\")"
+        );
+
+        assertEquals(
+            List.of(
+                new QueryColumn("userId", ColumnType.BIGINT, true),
+                new QueryColumn("Name", ColumnType.TEXT, true)
+            ),
+            qualified.columns()
+        );
+        assertEquals(
+            "SELECT \"t\".\"userId\", \"t\".\"Name\""
+                + " FROM unnest(?::bigint[], ?::text[]) AS t(\"userId\", \"Name\")",
+            qualified.executableSql()
+        );
+
+        assertEquals(
+            "SELECT \"t\".\"x\" FROM unnest(?::text[]) AS T(X)",
+            expressionModel("SELECT * FROM unnest(:tags::text[]) AS T(X)").executableSql(),
+            "an undelimited name is read folded"
+        );
+    }
+
+    /**
+     * An {@code unnest} source is read wherever a source is resolved: a
+     * {@code WITH} body, a subquery, an {@code INSERT ... SELECT}, and the
+     * {@code FROM} of an {@code UPDATE} and the {@code USING} of a
+     * {@code DELETE}.
+     */
+    @Test
+    void shouldReadAnUnnestSourceInEverySourcePosition() {
+        assertEquals(
+            List.of(new QueryColumn("tag", ColumnType.TEXT, true)),
+            expressionColumns(
+                "WITH listed AS (SELECT t.tag FROM unnest(:tags::text[]) AS t(tag))"
+                    + " SELECT tag FROM listed"
+            ),
+            "a WITH body reads the source"
+        );
+
+        assertEquals(
+            List.of(new QueryColumn("tag", ColumnType.TEXT, true)),
+            expressionColumns(
+                "SELECT d.tag FROM (SELECT t.tag FROM unnest(:tags::text[]) AS t(tag)) d"
+            ),
+            "a subquery source reads the source"
+        );
+
+        List<QueryParameter> boundList = List.of(
+            new QueryParameter(1, "ids", ColumnType.BIGINT, null, true)
+        );
+
+        assertEquals(
+            boundList,
+            writeParameters(
+                "INSERT INTO users (id) SELECT t.id FROM unnest(:ids::bigint[]) AS t(id)"
+            ),
+            "an INSERT ... SELECT reads the source"
+        );
+
+        assertEquals(
+            boundList,
+            writeParameters(
+                "UPDATE users SET name = 'x' FROM unnest(:ids::bigint[]) AS t(id)"
+                    + " WHERE users.id = t.id"
+            ),
+            "an UPDATE ... FROM reads the source"
+        );
+
+        assertEquals(
+            boundList,
+            writeParameters(
+                "DELETE FROM users USING unnest(:ids::bigint[]) AS t(id) WHERE users.id = t.id"
+            ),
+            "a DELETE ... USING reads the source"
+        );
+    }
+
+    /** The parameters one write of the join schema analyzes, in logical order. */
+    private List<QueryParameter> writeParameters(String sql) {
+        return analyzer.analyze(
+            new Query("ChangeUsers", QueryType.EXEC, sql),
+            PARSER.parse(sql),
+            joinSchema
+        )
+            .parameters();
+    }
+
+    /**
+     * Every {@code unnest} source this subset does not read states what it does
+     * not read and the fix where one exists: a source without the alias its
+     * columns are read through, a {@code ROWS FROM} list whatever it calls,
+     * {@code WITH ORDINALITY} and a column definition list, which each state
+     * columns the call does not return, an argument that states no array, an
+     * uncast placeholder and an uncast array literal included, a column list
+     * longer than the arrays, and two columns of one name, which an
+     * {@code unnest} of several arrays writes without a column list. An element
+     * type the schema maps no Java type for is rejected as a selected column of
+     * it is.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "SELECT t.tag FROM unnest(:tags::text[])"
+                + "|A function source requires an alias, such as unnest(...) AS t(value).",
+            "SELECT t.tag FROM ROWS FROM (unnest(:tags::text[])) AS t(tag)"
+                + "|ROWS FROM (...) is not supported; write each function as a source of its"
+                + " own, or read arrays side by side with unnest(a, b, ...).",
+            "SELECT t.n FROM ROWS FROM (generate_series(1, 3), unnest(:tags::text[]))"
+                + " AS t(n, tag)"
+                + "|ROWS FROM (...) is not supported; write each function as a source of its"
+                + " own, or read arrays side by side with unnest(a, b, ...).",
+            "SELECT t.tag FROM unnest(:tags::text[]) WITH ORDINALITY AS t(tag, n)"
+                + "|unnest(...) WITH ORDINALITY is not supported.",
+            "SELECT t.tag FROM unnest(:tags::text[]) AS t(tag text)"
+                + "|A column definition list on unnest(...) is not supported; name its columns"
+                + " without types, such as AS t(a, b).",
+            "SELECT t.tag FROM unnest(:tags) AS t(tag)"
+                + "|Cannot infer the type of :tags in unnest(:tags); state it with a cast,"
+                + " such as (:tags)::<type>[]",
+            "SELECT t.tag FROM items, unnest(label) AS t(tag)"
+                + "|Cannot infer the type of label in unnest(label); state it with a cast,"
+                + " such as (label)::<type>[]",
+            "SELECT t.tag FROM unnest(ARRAY['a']) AS t(tag)"
+                + "|Cannot infer the type of ARRAY['a'] in unnest(ARRAY['a']); state it with a"
+                + " cast, such as (ARRAY['a'])::<type>[]",
+            "SELECT t.tag FROM items, unnest(tags, label) AS t(tag, named)"
+                + "|Cannot infer the type of label in unnest(tags, label); state it with a"
+                + " cast, such as (label)::<type>[]",
+            "SELECT t.tag FROM unnest(:tags::text[]) AS t(tag, extra)"
+                + "|The column list of t names 2 columns, but unnest(...) returns only 1.",
+            "SELECT t.unnest FROM unnest(:tags::text[], :ranks::integer[]) AS t"
+                + "|Derived source t has more than one column named unnest; give each a"
+                + " distinct alias.",
+            "SELECT t.doc FROM items, unnest(docs) AS t(doc)"
+                + "|Column 'docs' has unsupported type JSONB[]"
+        }
+    )
+    void shouldRejectAnUnnestSourceOutsideTheSubset(String sql, String message) {
+        assertEquals(message, expressionRejection(sql));
+    }
+
+    /**
+     * A source that calls a function sqlcj does not read states the function,
+     * that sqlcj does not model that source, and the advice that function has,
+     * in every position a source is resolved: a read's {@code FROM}, a
+     * {@code LATERAL} call, and an {@code UPDATE ... FROM}. The name is the
+     * query's own, qualifier included.
      *
      * <p>The advice follows the name the diagnostic states, compared ignoring
-     * case: {@code unnest} names the two shapes a set of rows is written in,
-     * {@code generate_series} names the recursive {@code WITH} query that
+     * case: {@code generate_series} names the recursive {@code WITH} query that
      * writes the series, and every other function, a qualified name such as
-     * {@code pg_catalog.generate_series} included, names only what a source may
-     * be.
+     * {@code pg_catalog.generate_series} and an {@code unnest} written in a form
+     * this subset does not read included, names only what a source may be.
      */
     @ParameterizedTest
     @CsvSource(
         delimiter = '|',
         value = {
-            "MANY|SELECT u.id FROM unnest(:ids::bigint[]) AS u(id)|unnest|rows",
-            "MANY|SELECT u.id FROM users JOIN unnest(:ids::bigint[]) AS u(id)"
-                + " ON u.id = users.id|unnest|rows",
-            "MANY|SELECT u.id FROM users, LATERAL unnest(:ids::bigint[]) AS u(id)|unnest|rows",
-            "MANY|SELECT u.id FROM ROWS FROM (unnest(:ids::bigint[]), unnest(:names::text[]))"
-                + " AS u(id, name)|unnest|rows",
-            "EXEC|INSERT INTO users (id) SELECT u.id FROM unnest(:ids::bigint[]) AS u(id)"
-                + "|unnest|rows",
-            "EXEC|UPDATE users SET name = :name FROM unnest(:ids::bigint[]) AS u(id)"
-                + " WHERE users.id = u.id|unnest|rows",
             "MANY|SELECT g.n FROM generate_series(1, 3) AS g(n)|generate_series|series",
             "MANY|SELECT g.n FROM users, LATERAL GENERATE_SERIES(1, 3) AS g(n)"
                 + "|GENERATE_SERIES|series",
-            "MANY|SELECT u.n FROM ROWS FROM (generate_series(1, 3), unnest(:ids::bigint[]))"
-                + " AS u(n, id)|generate_series|series",
             "MANY|SELECT g.n FROM pg_catalog.generate_series(1, 3) AS g(n)"
                 + "|pg_catalog.generate_series|sources",
             "MANY|SELECT j.id FROM jsonb_each(:doc::jsonb) AS j(id)|jsonb_each|sources",
             "EXEC|UPDATE users SET name = :name FROM jsonb_each(:doc::jsonb) AS j(id)"
-                + " WHERE users.id = j.id|jsonb_each|sources"
+                + " WHERE users.id = j.id|jsonb_each|sources",
+            "MANY|SELECT u.id FROM unnest(DISTINCT :ids::bigint[]) AS u(id)|unnest|sources",
+            "MANY|SELECT u.id FROM unnest(VARIADIC :ids::bigint[]) AS u(id)|unnest|sources",
+            "MANY|SELECT u.id FROM pg_catalog.unnest(:ids::bigint[]) AS u(id)"
+                + "|pg_catalog.unnest|sources",
+            "MANY|SELECT u.id FROM unnest(ids => :ids::bigint[]) AS u(id)|unnest|sources"
         }
     )
     void shouldRejectAFunctionSource(
@@ -17011,14 +17369,12 @@ class QueryAnalyzerTest {
         assertEquals(
             "%s(...) is a function source, which sqlcj does not model; ".formatted(function)
                 + switch (advice) {
-                    case "rows" -> "insert many rows with a :batchexec INSERT ... VALUES query,"
-                        + " or match a list with id = ANY(:ids).";
                     case "series" -> "write the series as a recursive WITH query, such as"
                         + " WITH RECURSIVE series (n) AS (SELECT 1::integer UNION ALL"
                         + " SELECT (n + 1)::integer FROM series WHERE n < 10)"
                         + " SELECT n FROM series.";
                     case "sources" -> "a source must be a table, a view, a WITH query,"
-                        + " or a subquery.";
+                        + " a subquery, or an unnest(...) call.";
                     default -> throw new IllegalArgumentException(advice);
                 },
             exception.getMessage()

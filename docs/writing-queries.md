@@ -76,6 +76,12 @@ A read may use:
   scope, or a subquery, each optionally aliased and optionally `LATERAL`, and
   `INNER`, `LEFT`, `RIGHT`, `FULL`, and `CROSS` joins of them; a `SELECT` may
   also omit `FROM`;
+- a `FROM` item that is an `unnest` of one or more arrays, which is one column
+  per array of that array's element type, each always nullable, written under a
+  required alias and an optional column list, such as
+  `unnest(:ids::bigint[], :titles::text[]) AS t(id, title)`; its arguments read
+  the sources written before it with or without `LATERAL`, and one array without
+  a column list takes the alias as its column name;
 - a projection of direct columns, of `*` or `qualifier.*`, of a literal and of a
   boolean expression under an alias, which need no cast — a number, a string,
   `true`, and `false`, and `=`, `<>`, `<`, `>`, `<=`, `>=`, the

@@ -233,9 +233,11 @@ else. Notably:
   anything written after it is neither analyzed nor rejected: it reaches the
   database as written, an unbound `:name` included, and is no part of the
   contract,
-- a source that is not a table of the entry's schema, a `WITH` name in scope, or
-  a subquery is rejected, a set-returning function such as
-  `FROM unnest(:ids::bigint[])` included,
+- a source that is not a table of the entry's schema, a `WITH` name in scope, a
+  subquery, or an `unnest` of arrays is rejected, every other set-returning
+  function, such as `FROM generate_series(1, 3)` or
+  `FROM jsonb_array_elements(:doc::jsonb)`, included, as are `ROWS FROM (...)`
+  and `WITH ORDINALITY`,
 - a placeholder whose type no clause, cast, or typed occurrence states is
   rejected rather than left untyped, such as `ORDER BY $1`,
 - `DISTINCT`, `GROUP BY`, `HAVING`, predicate forms outside the listed ones, and
