@@ -152,12 +152,12 @@ PostgreSQL, so no existing configuration breaks.
 
 sqlcj accepts a documented subset of PostgreSQL, so a rejected query is not
 always a defect. First check
-[what is unsupported](docs/postgresql.md#what-is-unsupported). If the query uses
-nothing listed there, open an issue with the rejected query form from the
-[issue chooser](https://github.com/sqlcj/sqlcj/issues/new/choose). It asks for
-the sqlcj version, how sqlcj runs, the PostgreSQL version, `sqlcj.yaml`, the
-relevant schema statements, the query, and the diagnostic, which is what makes a
-report reproducible.
+[what is unsupported](docs/reference/supported-sql.md#what-is-unsupported). If
+the query uses nothing listed there, open an issue with the rejected query form
+from the [issue chooser](https://github.com/sqlcj/sqlcj/issues/new/choose). It
+asks for the sqlcj version, how sqlcj runs, the PostgreSQL version,
+`sqlcj.yaml`, the relevant schema statements, the query, and the diagnostic,
+which is what makes a report reproducible.
 
 ## Security
 
