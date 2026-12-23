@@ -475,6 +475,40 @@ class GeneratedOutputManifestTest {
     }
 
     /**
+     * Stale files are found before anything is written, so a generated path may
+     * be absent, and a file listed twice is found once.
+     */
+    @Test
+    void shouldFindStaleFilesWhileAGeneratedPathIsAbsent() throws IOException {
+        Path outputDirectory = tempDir.resolve("generated");
+
+        Path stale = write(outputDirectory, "generated/OrdersRepository.java");
+        Path takenOver = outputDirectory.resolve("generated/Helper.java");
+
+        Files.writeString(takenOver, "// hand written now\n");
+
+        write(outputDirectory, "generated/UsersRepository.java");
+
+        List<Path> found = manifest.findStale(
+            outputDirectory,
+            List.of(
+                "generated/OrdersRepository.java",
+                "generated/Helper.java",
+                "generated/UsersRepository.java",
+                "generated/MissingRepository.java",
+                "generated/OrdersRepository.java"
+            ),
+            List.of(
+                Path.of("generated", "PeopleRepository.java"),
+                Path.of("generated", "UsersRepository.java")
+            )
+        );
+
+        assertEquals(List.of(stale), found);
+        assertTrue(Files.exists(stale));
+    }
+
+    /**
      * Only a manifest that names this configuration and a package it no longer
      * generates is abandoned. One reached through a symbolic link is not
      * looked at, and neither is a directory of that name.

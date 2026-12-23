@@ -1,5 +1,7 @@
 package org.sqlcj.io;
 
+import org.sqlcj.generator.GeneratedFile;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -7,12 +9,15 @@ import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Stream;
 
@@ -179,6 +184,35 @@ public final class GeneratedOutputManifest {
     }
 
     /**
+     * The files {@link #deleteStale} would delete once this run's files are
+     * written, each once and in the order they are listed. Nothing needs to be
+     * written yet, so a generated path may still be absent.
+     */
+    public List<Path> findStale(
+        Path outputDirectory,
+        List<String> previousEntries,
+        List<Path> generatedPaths
+    ) throws IOException {
+        List<String> producedEntries = entries(generatedPaths);
+        Map<Path, Path> stale = new LinkedHashMap<>();
+
+        for (String previousEntry : previousEntries) {
+            Optional<Path> file = staleFile(
+                outputDirectory,
+                previousEntry,
+                producedEntries,
+                generatedPaths
+            );
+
+            if (file.isPresent()) {
+                stale.putIfAbsent(realPath(file.get()), file.get());
+            }
+        }
+
+        return List.copyOf(stale.values());
+    }
+
+    /**
      * Deletes every generated file a previous manifest listed that this run
      * did not produce in any of its packages, and nothing else. An entry that
      * does not name a regular file inside the output directory, or that names a
@@ -192,26 +226,29 @@ public final class GeneratedOutputManifest {
         List<String> producedEntries = entries(generatedPaths);
 
         for (String previousEntry : previousEntries) {
-            if (producedEntries.contains(previousEntry)) {
-                continue;
-            }
+            Optional<Path> file = staleFile(
+                outputDirectory,
+                previousEntry,
+                producedEntries,
+                generatedPaths
+            );
 
-            deleteStaleEntry(outputDirectory, previousEntry, generatedPaths);
+            if (file.isPresent()) {
+                deleteStaleFile(file.get());
+            }
         }
     }
 
     /**
-     * Records the notice, the owning configuration, and the generated paths of
-     * one successful run of one package, one entry per line.
+     * The manifest of one successful run of one package, which records the
+     * notice, the owning configuration, and the generated paths, one entry per
+     * line.
      */
-    public void write(
-        Path outputDirectory,
+    public GeneratedFile render(
         String packageName,
         String configuration,
         List<Path> generatedPaths
-    ) throws IOException {
-        Path manifestPath = manifestPath(outputDirectory, packageName);
-
+    ) {
         StringBuilder content = new StringBuilder()
             .append(NOTICE)
             .append(CONFIGURATION_PREFIX)
@@ -223,12 +260,25 @@ public final class GeneratedOutputManifest {
             .sorted()
             .forEach(entry -> content.append(entry).append('\n'));
 
+        return new GeneratedFile(manifestPath(packageName), content.toString());
+    }
+
+    /** Writes the manifest of one successful run of one package. */
+    public void write(
+        Path outputDirectory,
+        String packageName,
+        String configuration,
+        List<Path> generatedPaths
+    ) throws IOException {
+        GeneratedFile manifest = render(packageName, configuration, generatedPaths);
+        Path manifestPath = outputDirectory.resolve(manifest.path());
+
         try {
             Files.createDirectories(manifestPath.getParent());
 
             Files.writeString(
                 manifestPath,
-                content,
+                manifest.content(),
                 StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE,
                 StandardOpenOption.TRUNCATE_EXISTING
@@ -322,41 +372,65 @@ public final class GeneratedOutputManifest {
     }
 
     /**
-     * Deletes one stale entry, skipping an entry that does not name a regular
-     * file inside the output directory, an entry that names a file this run
-     * wrote, which a rename differing only by case produces on a
-     * case-insensitive filesystem, and an entry that names a file without the
-     * generated-code notice, which sqlcj did not write.
+     * The file one listed entry names when it is stale, which an entry this run
+     * produces is not. Nor is an entry that does not name a regular file inside
+     * the output directory, an entry that names a file this run generates,
+     * which a rename differing only by case produces on a case-insensitive
+     * filesystem, or an entry that names a file without the generated-code
+     * notice, which sqlcj did not write.
      */
-    private void deleteStaleEntry(
+    private Optional<Path> staleFile(
         Path outputDirectory,
         String entry,
+        List<String> producedEntries,
         List<Path> generatedPaths
     ) throws IOException {
+        if (producedEntries.contains(entry)) {
+            return Optional.empty();
+        }
+
         Path relativePath = relativePath(entry);
 
         if (relativePath == null) {
-            return;
+            return Optional.empty();
         }
 
         Path file = outputDirectory.resolve(relativePath);
 
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-            return;
+            return Optional.empty();
         }
 
         try {
             if (isGenerated(file, outputDirectory, generatedPaths)) {
-                return;
+                return Optional.empty();
             }
         } catch (IOException e) {
             throw staleFailure(file, e);
         }
 
-        if (!GeneratedNotice.begins(file)) {
-            return;
-        }
+        return GeneratedNotice.begins(file)
+            ? Optional.of(file)
+            : Optional.empty();
+    }
 
+    /**
+     * The one path of a file that two entries may name differently, by case or
+     * through a linked directory.
+     */
+    private Path realPath(Path file) throws IOException {
+        try {
+            return file.toRealPath();
+        } catch (IOException e) {
+            throw new IOException(
+                "Cannot read existing output file: %s: %s"
+                    .formatted(file, FileSystemReason.of(e)),
+                e
+            );
+        }
+    }
+
+    private void deleteStaleFile(Path file) throws IOException {
         try {
             Files.delete(file);
         } catch (IOException e) {
@@ -406,14 +480,22 @@ public final class GeneratedOutputManifest {
         return path;
     }
 
+    /**
+     * Reports whether one existing file is a file this run generates. A
+     * generated path that is still absent names no existing file.
+     */
     private boolean isGenerated(
         Path file,
         Path outputDirectory,
         List<Path> generatedPaths
     ) throws IOException {
         for (Path generatedPath : generatedPaths) {
-            if (Files.isSameFile(file, outputDirectory.resolve(generatedPath))) {
-                return true;
+            try {
+                if (Files.isSameFile(file, outputDirectory.resolve(generatedPath))) {
+                    return true;
+                }
+            } catch (NoSuchFileException e) {
+                continue;
             }
         }
 
@@ -447,10 +529,14 @@ public final class GeneratedOutputManifest {
 
     /** The manifest of one package, inside that package's own directory. */
     private Path manifestPath(Path outputDirectory, String packageName) {
+        return outputDirectory.resolve(manifestPath(packageName));
+    }
+
+    /** The manifest of one package, relative to the output directory. */
+    private Path manifestPath(String packageName) {
         String[] segments = packageName.split("\\.");
 
-        return outputDirectory
-            .resolve(Path.of(segments[0], Arrays.copyOfRange(segments, 1, segments.length)))
+        return Path.of(segments[0], Arrays.copyOfRange(segments, 1, segments.length))
             .resolve(FILE_NAME);
     }
 }
