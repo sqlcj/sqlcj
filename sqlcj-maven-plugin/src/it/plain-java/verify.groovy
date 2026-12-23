@@ -59,7 +59,10 @@ File generatedSources = new File(basedir, 'target/generated-sources/sqlcj')
     'com/example/app/catalog/adapter/persistence/sqlcj-manifest.txt',
     'com/example/app/lending/adapter/persistence/repositories/BookRepository.java',
     'com/example/app/lending/adapter/persistence/rows/BooksRow.java',
-    'com/example/app/lending/adapter/persistence/sqlcj-manifest.txt'
+    'com/example/app/lending/adapter/persistence/sqlcj-manifest.txt',
+    'com/example/app/overrides/repositories/LibraryRepository.java',
+    'com/example/app/overrides/rows/BooksRow.java',
+    'com/example/app/overrides/sqlcj-manifest.txt'
 ].each { path ->
     File generated = new File(generatedSources, path)
 
@@ -72,6 +75,10 @@ File generatedSources = new File(basedir, 'target/generated-sources/sqlcj')
 File reportsDirectory = new File(basedir, 'target/surefire-reports')
 List<File> reports = (reportsDirectory.listFiles() ?: [] as File[]).findAll {
     it.name.startsWith('TEST-') && it.name.endsWith('.xml')
+}
+
+if (!reports.any { it.name == 'TEST-com.example.app.TypeOverrideTest.xml' }) {
+    fail("the type override test left no report in ${reportsDirectory}")
 }
 
 int tests = 0

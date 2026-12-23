@@ -145,7 +145,7 @@ jobs:
       # The Maven plugin check's project is an invoker project, whose '@...@'
       # tokens the invoker normally fills, so the copy outside the checkout
       # takes the reactor's values here instead. Compiling is as far as it
-      # goes: the project's one test needs PostgreSQL.
+      # goes: the project's tests need PostgreSQL.
       - name: Generate and compile through the Maven plugin
         run: |
           project="${PLATFORM_WORK}/plain-java"
@@ -157,7 +157,8 @@ jobs:
             junit.version \
             testcontainers.version \
             postgresql.version \
-            commons-compress.version
+            commons-compress.version \
+            jackson.version
           do
             escaped=$(printf '%s' "${property}" | sed 's:\.:\\.:g')
             value=$(sed -n "s:.*<${escaped}>\(.*\)</${escaped}>.*:\1:p" pom.xml)
