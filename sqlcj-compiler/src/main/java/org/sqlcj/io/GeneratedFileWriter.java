@@ -4,8 +4,10 @@ import org.sqlcj.generator.GeneratedFile;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Optional;
 
 public final class GeneratedFileWriter {
 
@@ -23,6 +25,23 @@ public final class GeneratedFileWriter {
         }
 
         return GeneratedNotice.begins(outputFile);
+    }
+
+    /** The bytes that stand at one generated file's path, or nothing when it is absent. */
+    public Optional<byte[]> existing(GeneratedFile file, Path outputDirectory) throws IOException {
+        Path outputFile = outputDirectory.resolve(file.path());
+
+        try {
+            return Optional.of(Files.readAllBytes(outputFile));
+        } catch (NoSuchFileException e) {
+            return Optional.empty();
+        } catch (IOException e) {
+            throw new IOException(
+                "Cannot read existing output file: %s: %s"
+                    .formatted(outputFile, FileSystemReason.of(e)),
+                e
+            );
+        }
     }
 
     public void write(GeneratedFile file, Path outputDirectory) throws IOException {

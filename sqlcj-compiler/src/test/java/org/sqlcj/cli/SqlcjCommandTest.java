@@ -83,6 +83,8 @@ class SqlcjCommandTest {
         assertTrue(usage.contains("Commands:"), usage);
         assertTrue(usage.contains("version"), usage);
         assertTrue(usage.contains("generate"), usage);
+        assertTrue(usage.contains("check"), usage);
+        assertTrue(usage.contains("diff"), usage);
         assertFalse(usage.contains("-V"), usage);
     }
 
@@ -104,6 +106,22 @@ class SqlcjCommandTest {
             try (Stream<Path> entries = Files.list(workingDirectory)) {
                 assertEquals(List.of(), entries.toList());
             }
+        }
+    }
+
+    @Test
+    void shouldPrintCheckAndDiffUsageForTheHelpOption() throws Exception {
+        for (String command : List.of("check", "diff")) {
+            Result result = run(command, "--help");
+
+            assertEquals(0, result.exitCode(), result.error());
+            assertEquals("", result.error());
+
+            String usage = result.output();
+
+            assertTrue(usage.startsWith("Usage: sqlcj " + command), usage);
+            assertTrue(usage.contains("--config=<path>"), usage);
+            assertTrue(usage.contains("-h, --help"), usage);
         }
     }
 

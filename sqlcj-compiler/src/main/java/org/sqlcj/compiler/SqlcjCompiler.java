@@ -22,8 +22,10 @@ import org.sqlcj.sql.SqlParseException;
 import org.sqlcj.sql.SqlParser;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -86,33 +88,120 @@ public final class SqlcjCompiler {
     }
 
     /**
-     * Compiles every configured entry before any generated file is written, so
-     * a failure in a later source cannot leave a mixture of previously
-     * generated and newly generated output.
+     * Generates every package of one configuration.
+     *
+     * <p>Every check of {@link #prepare} runs before the first write. The files
+     * the previous manifests list that this run did not produce in any package
+     * are then deleted, and the manifests of the packages no longer generated
+     * after them, before the new manifests are written, so a failed write or
+     * cleanup keeps the previous manifests for the next run.
+     */
+    public void compile(Config config, Path configFile) {
+        Output output = prepare(config, configFile);
+        Path outputDirectory = output.directory();
+        List<GeneratedFile> files = output.files();
+
+        for (GeneratedFile file : files) {
+            write(file, outputDirectory);
+        }
+
+        deleteStale(outputDirectory, output.previousEntries(), paths(files));
+
+        for (GeneratedOutputManifest.Abandoned manifest : output.abandoned()) {
+            deleteManifest(manifest);
+        }
+
+        output.packages()
+            .forEach(
+                (packageName, packageFiles) -> writeManifest(
+                    outputDirectory,
+                    packageName,
+                    output.configuration(),
+                    paths(packageFiles)
+                )
+            );
+    }
+
+    /**
+     * Reports what {@link #compile} would report before its first write, and
+     * writes nothing.
+     */
+    public void check(Config config, Path configFile) {
+        prepare(config, configFile);
+    }
+
+    /**
+     * The files {@link #compile} would add, change, or remove, the manifests
+     * included, sorted by path, and none exactly when it would leave the output
+     * directory as it is. Fails as {@link #check} does, and writes nothing.
+     */
+    public List<StaleFile> diff(Config config, Path configFile) {
+        Output output = prepare(config, configFile);
+        Path outputDirectory = output.directory();
+
+        List<GeneratedFile> files = output.files();
+        List<GeneratedFile> written = new ArrayList<>(files);
+
+        output.packages()
+            .forEach(
+                (packageName, packageFiles) -> written.add(
+                    generatedOutputManifest.render(
+                        packageName,
+                        output.configuration(),
+                        paths(packageFiles)
+                    )
+                )
+            );
+
+        List<StaleFile> stale = new ArrayList<>();
+
+        for (GeneratedFile file : written) {
+            Optional<byte[]> existing = existing(file, outputDirectory);
+
+            if (existing.isEmpty()) {
+                stale.add(new StaleFile(StaleFile.Change.ADDED, outputDirectory.resolve(file.path())));
+            } else if (!Arrays.equals(existing.get(), file.content().getBytes(StandardCharsets.UTF_8))) {
+                stale.add(new StaleFile(StaleFile.Change.CHANGED, outputDirectory.resolve(file.path())));
+            }
+        }
+
+        for (Path file : findStale(outputDirectory, output.previousEntries(), paths(files))) {
+            stale.add(new StaleFile(StaleFile.Change.REMOVED, file));
+        }
+
+        for (GeneratedOutputManifest.Abandoned manifest : output.abandoned()) {
+            stale.add(new StaleFile(StaleFile.Change.REMOVED, manifest.path()));
+        }
+
+        stale.sort(Comparator.comparing(StaleFile::path));
+
+        return List.copyOf(stale);
+    }
+
+    /**
+     * Compiles every configured entry and makes every check of the output
+     * directory, and writes nothing, so a failure in a later source cannot
+     * leave a mixture of previously generated and newly generated output.
      *
      * <p>Entries whose packages are equal generate one package, and every
      * package generates as a configuration file of its own would, with its own
      * generator and its own manifest.
      *
-     * <p>The manifest of the previous run of every package is read before the
-     * first write, and so is the manifest of every package this configuration
-     * generated before and no longer does. The files they list that this run
-     * did not produce in any package are deleted, and the manifests of the
-     * packages no longer generated after them, before the new manifests are
-     * written, so a failed write or cleanup keeps the previous manifests for
-     * the next run. A manifest a reader edited past its owner line is reported
-     * instead, before anything is written.
+     * <p>The manifest of the previous run of every package is read, and so is
+     * the manifest of every package this configuration generated before and no
+     * longer does. A manifest a reader edited past its owner line is reported
+     * instead.
      *
-     * <p>Both ownership checks run over every package before the first write: a
-     * package another configuration file generated is never regenerated, and a
-     * file at a generated path is overwritten only when it carries the
-     * generated-code notice, whether or not the previous manifest lists it.
+     * <p>Both ownership checks run over every package: a package another
+     * configuration file generated is never regenerated, and a file at a
+     * generated path is overwritten only when it carries the generated-code
+     * notice, whether or not the previous manifest lists it.
      *
      * <p>One SQL parser reads every query and every view query of the run and
      * is closed when the run ends or fails, so no parser of PostgreSQL's
      * grammar, and no thread of it, outlives a run.
      */
-    public void compile(Config config, Path configFile) {
+    private Output prepare(Config config, Path configFile) {
         List<Source> sources = sourceLoader.load(config);
 
         Map<String, List<GeneratedFile>> packages;
@@ -140,12 +229,7 @@ public final class SqlcjCompiler {
             previous.ifPresent(contents -> previousEntries.addAll(contents.entries()));
         }
 
-        List<GeneratedFile> files = packages.values()
-            .stream()
-            .flatMap(List::stream)
-            .toList();
-
-        checkHandWritten(files, outputDirectory);
+        checkHandWritten(files(packages), outputDirectory);
 
         List<GeneratedOutputManifest.Abandoned> abandoned = findAbandoned(
             outputDirectory,
@@ -157,24 +241,15 @@ public final class SqlcjCompiler {
             previousEntries.addAll(manifest.entries());
         }
 
-        for (GeneratedFile file : files) {
-            write(file, outputDirectory);
-        }
+        return new Output(outputDirectory, configuration, packages, previousEntries, abandoned);
+    }
 
-        deleteStale(outputDirectory, previousEntries, paths(files));
-
-        for (GeneratedOutputManifest.Abandoned manifest : abandoned) {
-            deleteManifest(manifest);
-        }
-
-        packages.forEach(
-            (packageName, packageFiles) -> writeManifest(
-                outputDirectory,
-                packageName,
-                configuration,
-                paths(packageFiles)
-            )
-        );
+    /** The files of every package, in the order of the packages. */
+    private static List<GeneratedFile> files(Map<String, List<GeneratedFile>> packages) {
+        return packages.values()
+            .stream()
+            .flatMap(List::stream)
+            .toList();
     }
 
     private List<Path> paths(List<GeneratedFile> files) {
@@ -676,6 +751,14 @@ public final class SqlcjCompiler {
         }
     }
 
+    private Optional<byte[]> existing(GeneratedFile file, Path outputDirectory) {
+        try {
+            return generatedFileWriter.existing(file, outputDirectory);
+        } catch (IOException e) {
+            throw new CompilationException(e.getMessage(), e);
+        }
+    }
+
     private boolean isReplaceable(GeneratedFile file, Path outputDirectory) {
         try {
             return generatedFileWriter.isReplaceable(file, outputDirectory);
@@ -714,6 +797,18 @@ public final class SqlcjCompiler {
     private void deleteManifest(GeneratedOutputManifest.Abandoned manifest) {
         try {
             generatedOutputManifest.delete(manifest);
+        } catch (IOException e) {
+            throw new CompilationException(e.getMessage(), e);
+        }
+    }
+
+    private List<Path> findStale(
+        Path outputDirectory,
+        List<String> previousEntries,
+        List<Path> generatedPaths
+    ) {
+        try {
+            return generatedOutputManifest.findStale(outputDirectory, previousEntries, generatedPaths);
         } catch (IOException e) {
             throw new CompilationException(e.getMessage(), e);
         }
@@ -762,6 +857,24 @@ public final class SqlcjCompiler {
          * read through {@code sqlParser}.
          */
         BiFunction<Query, Schema, QueryModel> of(SqlParser sqlParser);
+    }
+
+    /**
+     * What one run is about to write: the files of each package, the entries
+     * the previous manifests list, and the manifests of the packages no longer
+     * generated.
+     */
+    private record Output(
+        Path directory,
+        String configuration,
+        Map<String, List<GeneratedFile>> packages,
+        List<String> previousEntries,
+        List<GeneratedOutputManifest.Abandoned> abandoned
+    ) {
+
+        List<GeneratedFile> files() {
+            return SqlcjCompiler.files(packages);
+        }
     }
 
     private record GeneratedRepository(String groupName, Path path) {
