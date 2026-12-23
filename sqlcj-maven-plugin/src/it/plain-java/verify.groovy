@@ -71,6 +71,28 @@ File generatedSources = new File(basedir, 'target/generated-sources/sqlcj')
     }
 }
 
+// 'sqlcj:diff' listed every file of the configuration nothing generates, and
+// wrote none of them.
+File neverGenerated = new File(basedir, 'target/never-generated')
+List<String> logLines = buildLog.readLines()
+
+[
+    'com/example/app/never/enums/BookFormat.java',
+    'com/example/app/never/repositories/BookRepository.java',
+    'com/example/app/never/rows/BooksRow.java',
+    'com/example/app/never/sqlcj-manifest.txt'
+].each { path ->
+    String line = "added ${new File(neverGenerated, path)}"
+
+    if (!logLines.any { it.endsWith(line) }) {
+        fail("build.log does not hold '${line}'")
+    }
+}
+
+if (neverGenerated.exists()) {
+    fail("sqlcj:diff wrote ${neverGenerated}")
+}
+
 // The tests ran, and none failed, errored, or was skipped.
 File reportsDirectory = new File(basedir, 'target/surefire-reports')
 List<File> reports = (reportsDirectory.listFiles() ?: [] as File[]).findAll {

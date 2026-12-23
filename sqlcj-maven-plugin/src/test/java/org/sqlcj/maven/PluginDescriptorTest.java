@@ -7,13 +7,14 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.xpath.XPath;
 import javax.xml.xpath.XPathFactory;
 import java.io.InputStream;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * Reads the plugin descriptor the build generates and checks the contract a
- * Maven project relies on: the goal, its default phase, its thread safety, the
+ * Maven project relies on: each goal, its default phase, its thread safety, the
  * dependencies it resolves, its user-settable properties, the version it reads
  * from the descriptor itself, and the oldest Maven it supports.
  */
@@ -42,6 +43,27 @@ class PluginDescriptorTest {
         assertEquals("${sqlcj.skip}", text(descriptor, MOJO + "/configuration/skip"));
         assertEquals("java.io.File", text(descriptor, MOJO + "/parameters/parameter[name='configFile']/type"));
         assertEquals("boolean", text(descriptor, MOJO + "/parameters/parameter[name='skip']/type"));
+    }
+
+    /**
+     * Neither goal runs unless a project asks for it, and a direct run needs
+     * no resolved dependencies.
+     */
+    @Test
+    void shouldDeclareTheCheckAndDiffGoalsWithoutAPhase() throws Exception {
+        Document descriptor = descriptor();
+
+        for (String goal : List.of("check", "diff")) {
+            String mojo = "/plugin/mojos/mojo[goal='%s']".formatted(goal);
+
+            assertEquals("1", text(descriptor, "count(" + mojo + ")"));
+            assertEquals("0", text(descriptor, "count(" + mojo + "/phase)"));
+            assertEquals("true", text(descriptor, mojo + "/threadSafe"));
+            assertEquals("", text(descriptor, mojo + "/requiresDependencyResolution"));
+            assertEquals("", text(descriptor, mojo + "/requiresDependencyCollection"));
+            assertEquals("${sqlcj.config}", text(descriptor, mojo + "/configuration/configFile"));
+            assertEquals("${sqlcj.skip}", text(descriptor, mojo + "/configuration/skip"));
+        }
     }
 
     /**
