@@ -2,7 +2,8 @@
 
 Use this page to look up the classes that the generated code runs on: executors,
 transactions, and exceptions. They are in `sqlcj-runtime`, in the package
-`org.sqlcj.runtime`.
+`org.sqlcj.runtime`. The last section is about the
+[Spring Boot starter](#spring-boot-starter).
 
 ## Executors
 
@@ -41,7 +42,8 @@ UsersRow user = transactions.inTransaction(transaction -> {
 - If the callback returns, the transaction is committed. `inTransaction` returns
   the callback's value. `useTransaction` is for a callback without a value.
 - If the callback throws, the transaction is rolled back, and you get the same
-  exception.
+  exception. If the rollback fails too, that failure is a suppressed exception
+  of yours.
 - Create the repositories in the callback, from `transaction.executor()`. A
   repository from outside does not take part in the transaction.
 - For plain JDBC, use `transaction.connection()`. Do not commit, roll back, or
@@ -51,7 +53,7 @@ UsersRow user = transactions.inTransaction(transaction -> {
   `new JdbcQueryExecutor(connection)`.
 
 In a Spring application, use `@Transactional` instead; see
-[Spring Boot](../spring-boot.md#transactions).
+[Spring Boot](../guides/spring-boot.md#use-a-transaction).
 
 ## Your own SQL
 
@@ -130,6 +132,9 @@ the query and the repository:
 Failed to execute query 'CreateUser' in UserRepository
 ```
 
+The message does not name the package. If two packages have a `UserRepository`,
+their messages look the same, and the stack trace shows which one it was.
+
 | Exception | Reason | SQLSTATE |
 | --- | --- | --- |
 | `QueryCardinalityException` | `:one` found no row or more than one, or `:optional` found more than one | none |
@@ -151,11 +156,113 @@ Failed to execute query 'CreateUser' in UserRepository
   `QueryExecutionException` without a SQLSTATE.
 - A `null` argument that a method does not accept gives a `NullPointerException`
   before the SQL runs.
+- An exception from `toDatabase` of your converter reaches your code unchanged,
+  before the SQL runs.
 
 `JdbcTransactions` throws a `TransactionException` if it cannot begin, commit,
 or close a transaction. It is not a `QueryExecutionException`. If a commit fails
 with one of the SQLSTATEs above, you get that exception instead, so you can
 catch a `TransactionConflictException` in one place.
 
-In a Spring application, you get Spring's `DataAccessException` instead; see
-[Spring Boot](../spring-boot.md#spring-exceptions).
+With the Spring Boot starter, you get
+[Spring's exceptions](#spring-exceptions) instead.
+
+## Spring Boot starter
+
+`sqlcj-spring-boot-starter` is for Spring Boot 4. The guide
+[Spring Boot](../guides/spring-boot.md) shows how to set it up. It defines these
+beans:
+
+| Bean | What it is |
+| --- | --- |
+| One `QueryExecutor` | A `JdbcQueryExecutor` that takes part in Spring's transactions and throws Spring's exceptions |
+| One bean for each generated repository | Its name is the full class name, such as `com.example.app.db.repositories.UserRepository` |
+
+- It finds the repositories in the package of your `@SpringBootApplication` class
+  and below it, by their annotation `@GeneratedRepository`. Two repositories with
+  the same class name in different packages are two beans.
+- It has no properties of its own. Your application keeps one `DataSource` bean.
+- Outside a transaction, each call uses a connection of its own and is stored at
+  once.
+- If a commit fails, you get Spring's own exception, because Spring commits.
+
+### When the starter does nothing
+
+| Your application | Result |
+| --- | --- |
+| Has no `DataSource` bean, or several and none is `@Primary` | No executor and no repositories |
+| Defines one `QueryExecutor` bean | The starter's executor is not created. The repositories use yours, which translates no exceptions unless you wrap it. |
+| Defines several `QueryExecutor` beans, even if one is `@Primary` | No repositories |
+| Defines a bean of a repository class | Your bean is used for that class |
+| Generates code outside the package of its `@SpringBootApplication` class | Those repositories are not beans. Add `@Import(UserRepository.class)` to a `@Configuration` class, or change `java.package`. |
+
+The application still starts. If it injects a repository that is not a bean, it
+does not start, and the message names the reason and what to do.
+
+To turn the starter off, set this property and
+[declare the beans yourself](../guides/spring-boot.md#without-the-starter):
+
+```properties
+spring.autoconfigure.exclude=org.sqlcj.spring.boot.autoconfigure.SqlcjAutoConfiguration
+```
+
+### Several databases
+
+Declare these beans for each database, with a qualifier for each:
+
+1. a `QueryExecutor`, built as in
+   [Without the starter](../guides/spring-boot.md#without-the-starter) on its
+   `DataSource`
+2. a transaction manager on the plain `DataSource`
+3. each of its repositories, in a `@Bean` method that takes its executor
+
+Choose the transaction manager by its qualifier, as in
+`@Transactional("second")`. A transaction covers one database: a repository takes
+part only in a transaction on the `DataSource` of its executor.
+
+For one of the databases, you can keep the beans of Spring Boot and of the
+starter. Declare the beans 1 and 2 of the others, and their `DataSource`, with
+`@Bean(defaultCandidate = false)`. There are then several executors, so also add
+the repositories of the first database with `@Import`.
+
+### JPA
+
+With Spring Boot's JPA support, entities and generated repositories share a
+transaction. They are stored together or not at all.
+
+JPA can delay writing an entity. Call `EntityManager.flush()` before a generated
+query that must see the change.
+
+### Spring exceptions
+
+With the starter, a failed call throws one of these:
+
+| Failure | Exception |
+| --- | --- |
+| An error of the database | The one that a `JdbcTemplate` on the same `DataSource` throws |
+| No connection | The one that Spring's translator chooses, such as `TransientDataAccessResourceException` or `DataAccessResourceFailureException`. A `JdbcTemplate` throws `CannotGetJdbcConnectionException`, which is a subclass of the second one. |
+| `:one` found no row | `EmptyResultDataAccessException` |
+| `:one` or `:optional` found more than one row | `IncorrectResultSizeDataAccessException` |
+| The database has an enum label that your schema files do not have | `TypeMismatchDataAccessException` |
+| The database returns `NULL` for a column that your schema files declare `NOT NULL` | `UncategorizedSQLException` |
+| `fromDatabase` of your converter throws an exception while a row is read | `QueryExecutionException` of the runtime, with your exception as the cause |
+
+An exception from `toDatabase` of your converter reaches your code unchanged.
+sqlcj converts the parameters before the SQL runs.
+
+With PostgreSQL and Spring's default translator:
+
+| SQLSTATE | Exception |
+| --- | --- |
+| `23505`, a unique value exists | `DuplicateKeyException` |
+| `23503`, a foreign key failed | `DataIntegrityViolationException` |
+| `40001`, a serialization failure | `CannotAcquireLockException` |
+
+- The translator is your `SQLExceptionTranslator` bean, if you have exactly one.
+  Otherwise it is the one a `JdbcTemplate` on your `DataSource` uses.
+- If the translator knows no exception for an error, you get an
+  `UncategorizedSQLException`.
+- The cause of a database error is the driver's `SQLException`. The message
+  starts with the message of the runtime, which names the query and the
+  repository. Spring adds the SQL that ran.
+- For the wrong number of rows, the cause is a `QueryCardinalityException`.

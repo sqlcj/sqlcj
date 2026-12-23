@@ -25,7 +25,7 @@ Entries with the same package share `rows` and `enums`.
   files.
 - Every class is `public`, and every repository is `final`.
 - Every repository has the annotation `@GeneratedRepository`, which the
-  [Spring Boot starter](../spring-boot.md) looks for.
+  [Spring Boot starter](../guides/spring-boot.md) looks for.
 
 ## What a new run changes
 
@@ -183,3 +183,17 @@ WHERE email = ?;
 ```
 
 sqlcj never builds SQL at run time. The text is the same on every call.
+
+### The plan of a query
+
+Because the text is the same, PostgreSQL can keep one plan for a query and use it
+for all arguments. That saves time, but one plan does not fit all arguments
+equally well, for example with
+[optional filters](../guides/filters-sorting-pagination.md#make-a-filter-optional).
+
+sqlcj changes no setting for this. If such a query is slow, let PostgreSQL plan
+each call with its own arguments, in one of two ways:
+
+- In PostgreSQL, set `plan_cache_mode` to `force_custom_plan`.
+- In the JDBC URL, set `prepareThreshold=0`. The driver then does not keep a
+  prepared statement on the server.

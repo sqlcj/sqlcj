@@ -84,6 +84,9 @@ These rules apply:
 - An entry's `java` block needs a `package`, also when it only adds `overrides`.
 - Entries with the same package share their row records and enums. Their schemas
   must then define a shared table or enum in the same way.
+- Entries with different packages share nothing. If both return rows of `users`,
+  there are two `UsersRow` records, one in each package, and an enum type gives
+  two enums in the same way.
 - Two packages must not differ only by upper and lower case.
 - A package must not be the `repositories`, `rows`, or `enums` subpackage of
   another entry, or lie inside one.

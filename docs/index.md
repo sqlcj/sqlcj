@@ -46,7 +46,7 @@ sqlcj fits if you want to:
 Choose another tool if you need:
 
 - **SQL that is built at run time.** Every query is fixed. An
-  [optional filter](reference/queries.md#parameter-nullness) works, but a report
+  [optional filter](guides/filters-sorting-pagination.md) works, but a report
   whose columns the user picks does not.
 - **Entities that save themselves.** sqlcj has no change tracking, no lazy
   loading, and no cache.
@@ -75,8 +75,15 @@ sqlcj is pre-release. Until version 0.1.0 is published, you
 ## Next steps
 
 - [Quickstart](quickstart.md): run your first query.
-- [Writing queries](writing-queries.md): parameters, results, and batches.
-- [Spring Boot](spring-boot.md): inject the repositories.
+- [Writing queries](guides/writing-queries.md): parameters, results, and joins.
+- [Filters, sorting, and pagination](guides/filters-sorting-pagination.md): one
+  query for a search page.
+- [Inserts, updates, and batches](guides/inserts-updates-batches.md): change data.
+- [Transactions](guides/transactions.md): several writes together.
+- [Type overrides](guides/type-overrides.md): your own Java types.
+- [Spring Boot](guides/spring-boot.md): inject the repositories.
+- [Testing](guides/testing.md): with and without a database.
+- [Checking in CI](guides/checking-in-ci.md): find a wrong query in each change.
 - [Application architecture](guides/application-architecture.md): where the
   generated code belongs.
 
