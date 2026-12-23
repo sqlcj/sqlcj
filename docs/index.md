@@ -268,6 +268,23 @@ and with `1` after printing one diagnostic per failure, each naming its source
 as `<absolute path>:<line>: `. A rejected query does not end the run: every
 rejected query of every entry is reported, and the run writes nothing.
 
+Two more commands take the same `--config`, and neither writes a file. `check`
+reports what `generate` would report. `diff` lists each file `generate` would
+change, as `added`, `changed`, or `removed` and the file's path, which is
+normally absolute. The Maven goals do the same:
+
+```bash
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar check
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar diff
+mvn sqlcj:check
+mvn sqlcj:diff
+```
+
+The commands exit with `0` on success or fresh output, `1` on a diagnostic, `2`
+on a usage error, and `3` on stale output. `diff` is for a project that commits
+`java.out`. Run it before a build that generates, because generating first makes
+it clean.
+
 ## 7. The generated code
 
 ```text
@@ -424,3 +441,7 @@ adds what that task writes to the main source set. Nothing in the build repeats
 inputs and `java.out` as its output, so a second `gradle build` after no SQL
 change reports `> Task :generateSqlcj UP-TO-DATE`. `mavenLocal()` is there only
 until the artifacts are published.
+
+`gradle checkSqlcj` and `gradle diffSqlcj` do what `check` and `diff` do. No
+build runs them by default, and `generateSqlcj` runs after them when one build
+runs them together.

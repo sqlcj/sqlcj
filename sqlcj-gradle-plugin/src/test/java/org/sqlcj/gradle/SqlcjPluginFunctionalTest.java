@@ -22,6 +22,7 @@ import java.util.zip.ZipOutputStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -493,6 +494,87 @@ class SqlcjPluginFunctionalTest {
         );
     }
 
+    /**
+     * Both tasks run only when a build asks for them, write nothing, and run
+     * before {@code generateSqlcj}, which would otherwise make the output
+     * fresh first.
+     */
+    @Test
+    void shouldCheckAndDiffTheOutputWithoutGenerating() throws Exception {
+        write("settings.gradle.kts", "rootProject.name = \"sqlcj-check-and-diff\"\n");
+        write("build.gradle.kts", buildScript());
+        write("sqlcj.yaml", CONFIGURATION);
+        copy("V1__create_authors.sql", "sql/migrations/V1__create_authors.sql");
+        copy("queries.sql", "sql/queries.sql");
+
+        BuildResult generated = build("build");
+
+        assertNull(generated.task(":checkSqlcj"), generated.getOutput());
+        assertNull(generated.task(":diffSqlcj"), generated.getOutput());
+
+        for (int run = 0; run < 2; run++) {
+            BuildResult fresh = build("checkSqlcj", "diffSqlcj", "--configuration-cache");
+
+            assertEquals(TaskOutcome.SUCCESS, outcome(fresh, ":checkSqlcj"));
+            assertEquals(TaskOutcome.SUCCESS, outcome(fresh, ":diffSqlcj"));
+            assertNull(fresh.task(TASK_PATH), fresh.getOutput());
+        }
+
+        Path repository = project.resolve(OUTPUT_DIRECTORY).resolve(REPOSITORY);
+        String before = Files.readString(repository);
+
+        copy("queries-with-count.sql", "sql/queries.sql");
+
+        assertEquals(TaskOutcome.SUCCESS, outcome(build("checkSqlcj"), ":checkSqlcj"));
+
+        for (
+            BuildResult stale : List.of(
+                buildAndFail("diffSqlcj"),
+                buildAndFail("generateSqlcj", "diffSqlcj")
+            )
+        ) {
+            assertEquals(TaskOutcome.FAILED, outcome(stale, ":diffSqlcj"));
+            assertNull(stale.task(TASK_PATH), stale.getOutput());
+            assertTrue(stale.getOutput().contains("changed " + repository), stale.getOutput());
+            assertTrue(
+                stale.getOutput().contains("sqlcj output is stale; run generateSqlcj to update it"),
+                stale.getOutput()
+            );
+        }
+
+        assertEquals(before, Files.readString(repository));
+    }
+
+    @Test
+    void shouldFailTheCheckWithTheCommandLineDiagnosticsOfARejectedQuery() throws Exception {
+        write("settings.gradle.kts", "rootProject.name = \"sqlcj-check-rejected-query\"\n");
+        write("build.gradle.kts", buildScript());
+        write("sqlcj.yaml", CONFIGURATION);
+        copy("V1__create_authors.sql", "sql/migrations/V1__create_authors.sql");
+        copy("rejected-queries.sql", "sql/queries.sql");
+
+        for (String command : List.of("check", "diff")) {
+            BuildResult failed = buildAndFail(command + "Sqlcj");
+
+            assertTrue(
+                failed.getOutput().contains(
+                    "sqlcj: %s:1: Invalid query 'GetAuthor': "
+                        .formatted(project.resolve("sql/queries.sql"))
+                        + "Column not found in sources authors: nickname"
+                ),
+                failed.getOutput()
+            );
+            assertTrue(
+                failed.getOutput().contains(
+                    "sqlcj %s failed; see the diagnostics above".formatted(command)
+                ),
+                failed.getOutput()
+            );
+        }
+
+        assertFalse(Files.exists(project.resolve(OUTPUT_DIRECTORY)));
+    }
+
     @Test
     void shouldRefuseToGenerateForARuntimeOfAnotherVersion() throws Exception {
         Path repository = writeRuntimeRepository("0.0.1");
@@ -651,7 +733,11 @@ class SqlcjPluginFunctionalTest {
     }
 
     private TaskOutcome outcome(BuildResult result) {
-        BuildTask task = result.task(TASK_PATH);
+        return outcome(result, TASK_PATH);
+    }
+
+    private TaskOutcome outcome(BuildResult result, String taskPath) {
+        BuildTask task = result.task(taskPath);
 
         assertNotNull(task, result.getOutput());
 

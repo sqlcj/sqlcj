@@ -1,0 +1,10 @@
+# A configuration no build generates from, so that 'sqlcj:diff' always finds
+# its output stale.
+version: "1"
+sql:
+  - name: Book
+    schema: sql/migrations
+    queries: sql/lending.sql
+java:
+  package: com.example.app.never
+  out: target/never-generated
