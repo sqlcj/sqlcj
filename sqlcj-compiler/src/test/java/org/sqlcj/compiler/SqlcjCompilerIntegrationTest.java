@@ -3387,11 +3387,11 @@ class SqlcjCompilerIntegrationTest {
         delimiter = '|',
         quoteCharacter = '`',
         value = {
-            "jsonbb|is neither a type sqlcj maps nor an enum type of %s",
-            "point|is neither a type sqlcj maps nor an enum type of %s",
-            "other.state|is neither a type sqlcj maps nor an enum type of %s",
-            "amount|is a domain, whose type cannot be overridden",
-            "place|is a domain, whose type cannot be overridden",
+            "jsonbb|is neither a type sqlcj maps nor an enum type or a domain over a mapped type of %s",
+            "point|is neither a type sqlcj maps nor an enum type or a domain over a mapped type of %s",
+            "other.state|is neither a type sqlcj maps nor an enum type or a domain over a mapped type of %s",
+            "place|is neither a type sqlcj maps nor an enum type or a domain over a mapped type of %s",
+            "amount[]|is an array; override its element type, which applies to its arrays too",
             "bigserial|is not a PostgreSQL type; name the integer type instead",
             "text[]|is an array; override its element type, which applies to its arrays too",
             "text ARRAY|is an array; override its element type, which applies to its arrays too",
@@ -3435,7 +3435,8 @@ class SqlcjCompilerIntegrationTest {
             List<String> spellings : List.of(
                 List.of("int4", "INTEGER"),
                 List.of("timestamptz", "timestamp with time zone"),
-                List.of("state", "public.\"state\"")
+                List.of("state", "public.\"state\""),
+                List.of("amount", "public.Amount")
             )
         ) {
             OverrideConfig first = override(spellings.get(0), "com.app.One");
@@ -3453,6 +3454,176 @@ class SqlcjCompilerIntegrationTest {
                 itemsEntry("Items", "public", first, second)
             );
         }
+    }
+
+    /**
+     * A column's override wins over its domain's, and that over its type's, in
+     * whichever list each stands, and an entry's own wins over the shared one of
+     * the same kind. A domain is overridden by its own name alone.
+     */
+    @Test
+    void shouldPreferTheColumnThenTheDomainThenTheType() throws IOException {
+        Path generatedDirectory = tempDir.resolve("generated");
+        Path schema = Files.writeString(
+            tempDir.resolve("precedence-schema.sql"),
+            """
+                CREATE DOMAIN email AS text;
+                CREATE DOMAIN work_email AS email;
+                CREATE TABLE people (
+                    "user" text NOT NULL,
+                    nick   text NOT NULL,
+                    mail   email NOT NULL,
+                    second email NOT NULL,
+                    work   work_email NOT NULL,
+                    name   text NOT NULL
+                );
+                """
+        );
+        Path queries = Files.writeString(
+            tempDir.resolve("precedence-queries.sql"),
+            "-- name: ListPeople :many\nSELECT * FROM people;\n"
+        );
+
+        new SqlcjCompiler().compile(
+            new Config(
+                List.of(
+                    new SqlConfig(
+                        "People",
+                        List.of(schema.toString()),
+                        queries.toString(),
+                        "public",
+                        new SqlJavaConfig(
+                            "com.x.people",
+                            List.of(
+                                override("text", "com.app.EntryText"),
+                                override("public.EMAIL", "com.app.EntryEmail"),
+                                columnOverride("com.app.EntryNick", "People.NICK")
+                            )
+                        )
+                    ),
+                    new SqlConfig("Others", schema.toString(), queries.toString())
+                ),
+                new JavaConfig(
+                    generatedDirectory.toString(),
+                    "com.x",
+                    List.of(
+                        columnOverride("com.app.Column", "people.\"user\" -- a word", "people . nick", "people.mail"),
+                        override("email", "com.app.Email"),
+                        override("text", "com.app.Text")
+                    )
+                )
+            ),
+            configFile()
+        );
+
+        Map<String, String> sources = generatedSources(generatedDirectory);
+
+        assertEquals(
+            List.of(
+                "Column user",
+                "EntryNick nick",
+                "Column mail",
+                "EntryEmail second",
+                "EntryText work",
+                "EntryText name"
+            ),
+            recordComponents(sources.get("com/x/people/rows/PeopleRow.java"), "PeopleRow")
+        );
+        assertEquals(
+            List.of("Column user", "Column nick", "Column mail", "Email second", "Text work", "Text name"),
+            recordComponents(sources.get("com/x/rows/PeopleRow.java"), "PeopleRow")
+        );
+    }
+
+    /**
+     * An override of a value that is not one written column, or of a column no
+     * modeled table has, is rejected with the path of that value, and nothing is
+     * written.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "items|is not a column written as table.column",
+            "public.items.code|is not a column written as table.column",
+            "items.*|is not a column written as table.column",
+            "items.code c|is not a column written as table.column",
+            "items.code AS c|is not a column written as table.column",
+            "(items.code)|is not a column written as table.column",
+            "items.code, items.name|is not a column written as table.column",
+            "items.code FROM items|is not a column written as table.column",
+            "items.code;|is not a column written as table.column",
+            "items.code; SELECT 1|is not a column written as table.column",
+            "FROM items code|is not a column written as table.column",
+            "-- items.code|is not a column written as table.column",
+            "user.id|is not a column written as table.column",
+            "items.:p|is not a column written as table.column",
+            "'items'.code|is not a column written as table.column",
+            "items.cod|is not a column of a table of %s",
+            "item.code|is not a column of a table of %s",
+            "item_codes.code|is not a column of a table of %s"
+        }
+    )
+    void shouldRejectAnOverrideOfNoColumn(String column, String reason) throws IOException {
+        String detail = "value '%s' ".formatted(column) + reason;
+
+        assertOverrideRejected(
+            "'java.overrides[0].column' " + detail.formatted("any entry's schema"),
+            List.of(columnOverride("com.app.Other", column)),
+            itemsEntry("Items", null)
+        );
+        assertOverrideRejected(
+            "'sql[1].java.overrides[0].column[1]' " + detail.formatted("the entry's schema"),
+            List.of(),
+            itemsEntry("Items", null),
+            itemsEntry("Billing", "billing", columnOverride("com.app.Other", "items.name", column))
+        );
+    }
+
+    /** One list names each column once, within one override and across two. */
+    @Test
+    void shouldRejectTwoOverridesOfOneColumnInOneList() throws IOException {
+        assertOverrideRejected(
+            "'java.overrides[0].column[1]' value 'ITEMS.\"code\"' names the same column as "
+                + "'java.overrides[0].column[0]' value 'items.code'",
+            List.of(columnOverride("com.app.One", "items.code", "ITEMS.\"code\"")),
+            itemsEntry("Items", null)
+        );
+        assertOverrideRejected(
+            "'sql[0].java.overrides[1].column' value 'Items.Code' names the same column as "
+                + "'sql[0].java.overrides[0].column' value 'items.code'",
+            List.of(columnOverride("com.app.One", "items.code")),
+            itemsEntry(
+                "Items",
+                "public",
+                columnOverride("com.app.One", "items.code"),
+                columnOverride("com.app.Two", "Items.Code")
+            )
+        );
+    }
+
+    /** A shared column or domain need not stand in every entry's schema. */
+    @Test
+    void shouldAcceptASharedOverrideOnlyOneEntryHas() throws IOException {
+        Path generatedDirectory = tempDir.resolve("generated");
+
+        new SqlcjCompiler().compile(
+            new Config(
+                List.of(usersEntry("Users", "com.x.users"), itemsEntry("Items", null)),
+                new JavaConfig(
+                    generatedDirectory.toString(),
+                    "com.x",
+                    List.of(columnOverride("com.app.Price", "items.price"), override("amount", "com.app.Amount"))
+                )
+            ),
+            configFile()
+        );
+
+        assertEquals(
+            List.of("State state", "Price price", "String code", "String name", "@Nullable Double weight"),
+            recordComponents(generatedSources(generatedDirectory).get("com/x/rows/ItemsRow.java"), "ItemsRow")
+        );
     }
 
     /**
@@ -3517,6 +3688,10 @@ class SqlcjCompilerIntegrationTest {
         return new OverrideConfig(type, javaType, javaType + "Converter");
     }
 
+    private OverrideConfig columnOverride(String javaType, String... columns) {
+        return new OverrideConfig(null, List.of(columns), javaType, javaType + "Converter");
+    }
+
     /**
      * One entry that returns the row of a table of its own schema, which it
      * generates into a package named after the schema when it names one.
@@ -3535,6 +3710,7 @@ class SqlcjCompilerIntegrationTest {
                     name   VARCHAR(3) NOT NULL,
                     weight DOUBLE PRECISION
                 );
+                CREATE VIEW item_codes AS SELECT code FROM items;
                 """
         );
         Path queries = Files.writeString(

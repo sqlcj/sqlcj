@@ -343,7 +343,7 @@ final class SourceResolver {
         View view = recordedView(scanned, table, analysis.schema());
 
         if (view != null) {
-            return toViewSource(scanned, table, view, nullable);
+            return toViewSource(scanned, table, view, analysis.schema(), nullable);
         }
 
         return toSource(scanned, table, analysis.schema(), nullable);
@@ -773,12 +773,13 @@ final class SourceResolver {
         ScannedQuery scanned,
         RangeVar table,
         View view,
+        Schema schema,
         boolean nullable
     ) {
         return toDerivedSource(
             WrittenNames.exposed(scanned, table),
             sourceSqlName(table),
-            analyzedViewColumns(WrittenNames.relation(scanned, table), view),
+            analyzedViewColumns(WrittenNames.relation(scanned, table), view, schema),
             nullable
         );
     }
@@ -794,7 +795,8 @@ final class SourceResolver {
      * of its own, against the schema recorded with the view, so none of its
      * wildcards and none of its placeholders belongs to the query that names
      * the view and a view over a view resolves the inner view from that inner
-     * view's own recorded schema.
+     * view's own recorded schema. That schema records no override, so it takes
+     * the ones of {@code reading}, the schema the view is read in.
      *
      * <p>Every failure of that analysis — a query the parser cannot read, a
      * query that writes a placeholder, which PostgreSQL does not accept in a
@@ -803,9 +805,13 @@ final class SourceResolver {
      * reported with the failure's own text as its reason. A failure that states
      * no text at all is a defect of this analyzer and stays as it is.
      */
-    private List<org.sqlcj.schema.Column> analyzedViewColumns(String writtenName, View view) {
+    private List<org.sqlcj.schema.Column> analyzedViewColumns(
+        String writtenName,
+        View view,
+        Schema reading
+    ) {
         try {
-            return viewColumns(view);
+            return viewColumns(view, reading);
         } catch (RuntimeException e) {
             if (e.getMessage() == null || e.getMessage().isBlank()) {
                 throw e;
@@ -817,7 +823,7 @@ final class SourceResolver {
         }
     }
 
-    private List<org.sqlcj.schema.Column> viewColumns(View view) {
+    private List<org.sqlcj.schema.Column> viewColumns(View view, Schema reading) {
         if (view.recursive()) {
             throw new UnsupportedOperationException(RECURSIVE_VIEW_REASON);
         }
@@ -834,7 +840,7 @@ final class SourceResolver {
 
         analyzer.requireNoTableCommand(parsedSql);
 
-        Schema schema = view.schema();
+        Schema schema = view.schema().withOverrides(reading.overrides());
         Analysis analysis = new Analysis(
             parsedSql, schema, analyzer.placeholderResolver.toPlaceholders(parsedSql, schema)
         );
@@ -856,7 +862,9 @@ final class SourceResolver {
                     renamedEnumType(column.enumType(), view.enumRenames()),
                     column.array(),
                     column.blankPadded(),
-                    column.sqlName()
+                    column.sqlName(),
+                    column.domain(),
+                    column.override()
                 )
             )
             .toList();
@@ -1235,7 +1243,12 @@ final class SourceResolver {
                 addSource(sources, joined);
                 group.add(joined);
 
-                List<JoinColumn> joinColumns = resolveJoinColumns(join, group, joined);
+                List<JoinColumn> joinColumns = resolveJoinColumns(
+                    join,
+                    group,
+                    joined,
+                    analysis.schema()
+                );
 
                 nullExtendEarlierGroupSources(join, sources, group);
 
@@ -1401,7 +1414,12 @@ final class SourceResolver {
      * PostgreSQL rejects it, and a {@code USING} name either side does not
      * expose is rejected naming the side that lacks it.
      */
-    private List<JoinColumn> resolveJoinColumns(JoinExpr join, List<Source> group, Source joined) {
+    private List<JoinColumn> resolveJoinColumns(
+        JoinExpr join,
+        List<Source> group,
+        Source joined,
+        Schema schema
+    ) {
         if (!mergesJoinColumns(join)) {
             return List.of();
         }
@@ -1410,7 +1428,7 @@ final class SourceResolver {
         List<JoinColumn> joinColumns = new ArrayList<>();
 
         for (String name : joinColumnNames(join, leftSide, joined)) {
-            joinColumns.add(resolveJoinColumn(join, name, leftSide, joined));
+            joinColumns.add(resolveJoinColumn(join, name, leftSide, joined, schema));
         }
 
         return List.copyOf(joinColumns);
@@ -1505,7 +1523,8 @@ final class SourceResolver {
         JoinExpr join,
         String name,
         List<ResolvedColumn> leftSide,
-        Source joined
+        Source joined,
+        Schema schema
     ) {
         List<ResolvedColumn> matches = leftSide.stream()
             .filter(left -> left.column().name().equalsIgnoreCase(name))
@@ -1533,7 +1552,7 @@ final class SourceResolver {
             );
 
         return new JoinColumn(
-            mergedColumn(join, left, right),
+            mergedColumn(join, left, right, schema),
             left.source().merged()
                 ? null
                 : left.source().name()
@@ -1543,7 +1562,8 @@ final class SourceResolver {
     /**
      * The merged column of one join column, which is named as the left side
      * declares it, typed as the set operation rules resolve both sides, and
-     * nullable by the join kind.
+     * nullable by the join kind. It has an override of its own only where both
+     * sides have the same one.
      *
      * <p>A pair those rules resolve to no single type is rejected, because a
      * merged column takes no cast, so the condition belongs in an {@code ON}
@@ -1554,7 +1574,8 @@ final class SourceResolver {
     private org.sqlcj.schema.Column mergedColumn(
         JoinExpr join,
         ResolvedColumn left,
-        org.sqlcj.schema.Column right
+        org.sqlcj.schema.Column right,
+        Schema schema
     ) {
         org.sqlcj.schema.Column leftColumn = left.column();
         org.sqlcj.schema.Column resolved = analyzer.setOperationResolver.resolveCommonColumnType(leftColumn, right);
@@ -1584,7 +1605,9 @@ final class SourceResolver {
             resolved.enumType(),
             resolved.array(),
             resolved.blankPadded(),
-            leftColumn.sqlName()
+            leftColumn.sqlName(),
+            null,
+            schema.commonOverride(leftColumn, right)
         );
     }
 
@@ -2261,7 +2284,9 @@ final class SourceResolver {
                     column.enumType(),
                     column.array(),
                     column.blankPadded(),
-                    column.sqlName()
+                    column.sqlName(),
+                    column.domain(),
+                    column.override()
                 )
             )
             .toList();

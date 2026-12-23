@@ -712,7 +712,9 @@ final class ProjectionResolver {
                 schemaColumn.enumType(),
                 schemaColumn.array(),
                 schemaColumn.blankPadded(),
-                selectedColumnSqlName(alias, schemaColumn)
+                selectedColumnSqlName(alias, schemaColumn),
+                schemaColumn.domain(),
+                schemaColumn.override()
             );
         }
 
@@ -1115,7 +1117,8 @@ final class ProjectionResolver {
      *
      * <p>The column is a nullable one-dimensional array of the collected
      * column's own type, its enum type and its blank-padded spelling included,
-     * because {@code array_agg} reads {@code NULL} over no row, and it is named
+     * because {@code array_agg} reads {@code NULL} over no row. It keeps the
+     * collected column's own override, which applies to its elements, and is named
      * as every other typed aggregate is: by its alias, and by the name
      * PostgreSQL gives it, {@code array_agg}, where the query writes none.
      *
@@ -1171,7 +1174,9 @@ final class ProjectionResolver {
             column.enumType(),
             true,
             column.blankPadded(),
-            aliasSqlName(alias, implicitName)
+            aliasSqlName(alias, implicitName),
+            null,
+            column.override()
         );
     }
 
@@ -3061,7 +3066,9 @@ final class ProjectionResolver {
             type.enumType(),
             type.array(),
             type.blankPadded(),
-            aliasSqlName(alias, name)
+            aliasSqlName(alias, name),
+            type.domain(),
+            placeholders.domainOverride(type)
         );
     }
 
@@ -3165,8 +3172,9 @@ final class ProjectionResolver {
     }
 
     /**
-     * The analyzed result column of one selected column, which carries the type
-     * override the schema states for its type.
+     * The analyzed result column of one selected column, which carries the
+     * override of the column's value; see
+     * {@link Schema#override(org.sqlcj.schema.Column)}.
      */
     QueryColumn toQueryColumn(org.sqlcj.schema.Column column, Schema schema) {
         return new QueryColumn(
@@ -3175,7 +3183,7 @@ final class ProjectionResolver {
             column.nullable(),
             column.enumType(),
             column.array(),
-            schema.override(column.type(), column.enumType(), column.blankPadded())
+            schema.override(column)
         );
     }
 

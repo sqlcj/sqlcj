@@ -95,11 +95,6 @@ final class ConfigValidator {
         }
     }
 
-    /**
-     * Requires at least one schema path. A single configured path is reported
-     * as the field itself, so the single-path form keeps its diagnostics, while
-     * one path of a longer list is reported with its index.
-     */
     private void validateSchema(List<String> schema, int index, Path configFile) {
         String field = "sql[%d].schema".formatted(index);
 
@@ -107,21 +102,31 @@ final class ConfigValidator {
             throw invalid(configFile, "'%s' is required".formatted(field));
         }
 
-        if (schema.isEmpty()) {
+        validateValues(schema, field, "path", configFile);
+    }
+
+    /**
+     * Requires at least one value of a field that takes one value or a list, and
+     * no blank one. A single configured value is reported as the field itself,
+     * so the single-value form keeps its diagnostics, while one value of a longer
+     * list is reported with its index.
+     */
+    private void validateValues(List<String> values, String field, String kind, Path configFile) {
+        if (values.isEmpty()) {
             throw invalid(
                 configFile,
-                "'%s' must contain at least one path".formatted(field)
+                "'%s' must contain at least one %s".formatted(field, kind)
             );
         }
 
-        if (schema.size() == 1) {
-            requireValue(schema.get(0), field, configFile);
+        if (values.size() == 1) {
+            requireValue(values.get(0), field, configFile);
 
             return;
         }
 
-        for (int i = 0; i < schema.size(); i++) {
-            requireValue(schema.get(i), "%s[%d]".formatted(field, i), configFile);
+        for (int i = 0; i < values.size(); i++) {
+            requireValue(values.get(i), "%s[%d]".formatted(field, i), configFile);
         }
     }
 
@@ -172,8 +177,9 @@ final class ConfigValidator {
     }
 
     /**
-     * Requires every field of every configured type override. The type itself is
-     * read against the schema it belongs to, when the configuration is compiled.
+     * Requires every field of every configured type override, which names either
+     * a type or columns. The type and the columns themselves are read against the
+     * schema they belong to, when the configuration is compiled.
      */
     private void validateOverrides(List<OverrideConfig> overrides, String field, Path configFile) {
         for (int i = 0; i < overrides.size(); i++) {
@@ -184,7 +190,26 @@ final class ConfigValidator {
                 throw invalid(configFile, "'%s' must not be null".formatted(item));
             }
 
-            requireValue(override.type(), item + ".type", configFile);
+            if (override.type() != null && override.column() != null) {
+                throw invalid(
+                    configFile,
+                    "'%s' must state either 'type' or 'column', not both".formatted(item)
+                );
+            }
+
+            if (override.type() == null && override.column() == null) {
+                throw invalid(
+                    configFile,
+                    "'%s' must state either 'type' or 'column'".formatted(item)
+                );
+            }
+
+            if (override.column() == null) {
+                requireValue(override.type(), item + ".type", configFile);
+            } else {
+                validateValues(override.column(), item + ".column", "column", configFile);
+            }
+
             validateClassName(override.javaType(), item + ".javaType", configFile);
             validateClassName(override.converter(), item + ".converter", configFile);
         }

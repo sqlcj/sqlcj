@@ -1047,7 +1047,8 @@ public final class QueryAnalyzer {
         List<org.sqlcj.schema.Column> columns = resolveRecursiveColumns(
             name,
             firstColumns,
-            recursiveTerm.columns()
+            recursiveTerm.columns(),
+            analysis.schema()
         );
 
         setOperationResolver.requireResultColumnOrdering(
@@ -1066,12 +1067,14 @@ public final class QueryAnalyzer {
      * term's columns and its recursive term's: each column keeps the first
      * term's name and type, which the recursive term's column must resolve to,
      * and is nullable when either term's is or when the recursive term alone
-     * makes any column nullable.
+     * makes any column nullable. It has an override of its own only where both
+     * terms have the same one.
      */
     private List<org.sqlcj.schema.Column> resolveRecursiveColumns(
         String name,
         List<org.sqlcj.schema.Column> firstTerm,
-        List<org.sqlcj.schema.Column> recursiveTerm
+        List<org.sqlcj.schema.Column> recursiveTerm,
+        Schema schema
     ) {
         boolean allNullable = false;
 
@@ -1098,7 +1101,9 @@ public final class QueryAnalyzer {
                     first.enumType(),
                     first.array(),
                     first.blankPadded(),
-                    first.sqlName()
+                    first.sqlName(),
+                    null,
+                    schema.commonOverride(first, recursiveTerm.get(index))
                 )
             );
         }
@@ -1204,7 +1209,9 @@ public final class QueryAnalyzer {
                     column.enumType(),
                     column.array(),
                     column.blankPadded(),
-                    StoredName.of(declaredName)
+                    StoredName.of(declaredName),
+                    column.domain(),
+                    column.override()
                 )
             );
         }

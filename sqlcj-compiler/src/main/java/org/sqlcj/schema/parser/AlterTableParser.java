@@ -445,7 +445,9 @@ final class AlterTableParser {
                 column.enumType(),
                 column.array(),
                 column.blankPadded(),
-                storedName
+                storedName,
+                column.domain(),
+                column.override()
             )
         );
 
@@ -798,7 +800,9 @@ final class AlterTableParser {
                 retyped.enumType(),
                 retyped.array(),
                 retyped.blankPadded(),
-                column.sqlName()
+                column.sqlName(),
+                retyped.domain(),
+                retyped.override()
             )
         );
 

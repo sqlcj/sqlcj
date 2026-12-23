@@ -34,7 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * Proves that values of overridden types round-trip through PostgreSQL 16 as an
  * application's own types: the fixture's repository is generated with an
  * override of {@code jsonb}, {@code uuid}, {@code text}, {@code timestamptz},
- * {@code interval}, and an enum type, compiled with the application's types and
+ * {@code interval}, an enum type, a domain, and an id column with its foreign
+ * keys, compiled with the application's types and
  * converters, and used by the fixture's own {@code RoundTrip}, which is compiled
  * against the generated API and asserts every value it reads back.
  *
@@ -118,7 +119,14 @@ class TypeOverrideIntegrationTest {
                         override("text", "com.example.app.Title", "TitleConverter"),
                         override("timestamptz", "java.time.Instant", "InstantConverter"),
                         override("interval", "java.time.Duration", "DurationConverter"),
-                        override("mood", "com.example.app.Feeling", "FeelingConverter")
+                        override("mood", "com.example.app.Feeling", "FeelingConverter"),
+                        override("email", "com.example.app.Email", "EmailConverter"),
+                        new OverrideConfig(
+                            null,
+                            List.of("customers.id", "customers.referrals", "orders.customer_id", "orders.referrer_id"),
+                            "com.example.app.CustomerId",
+                            "com.example.app.db.CustomerIdConverter"
+                        )
                     )
                 )
             ),

@@ -6,6 +6,7 @@ import org.sqlcj.pgparser.nodes.SelectStmt;
 import org.sqlcj.pgparser.nodes.SetOperation;
 import org.sqlcj.pgparser.nodes.SortBy;
 import org.sqlcj.schema.ColumnType;
+import org.sqlcj.schema.Schema;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -214,7 +215,8 @@ final class SetOperationResolver {
                 left.columns(),
                 right.columns(),
                 left.branches().size(),
-                first
+                first,
+                analysis.schema()
             )
         );
     }
@@ -308,13 +310,17 @@ final class SetOperationResolver {
      * which a type rejection names whatever operator the conflicting pair stands
      * at, so the diagnostic reads as it does for a set operation of two
      * branches.
+     *
+     * <p>A result column has an override of its own only where both sides have
+     * the same one.
      */
     private List<org.sqlcj.schema.Column> combineSetOperationColumns(
         SetOperation operator,
         List<org.sqlcj.schema.Column> left,
         List<org.sqlcj.schema.Column> right,
         int leftBranches,
-        List<org.sqlcj.schema.Column> firstBranch
+        List<org.sqlcj.schema.Column> firstBranch,
+        Schema schema
     ) {
         if (left.size() != right.size()) {
             throw new UnsupportedOperationException(
@@ -350,7 +356,9 @@ final class SetOperationResolver {
                     resolved.enumType(),
                     resolved.array(),
                     resolved.blankPadded(),
-                    first.sqlName()
+                    first.sqlName(),
+                    null,
+                    schema.commonOverride(first, column)
                 )
             );
         }

@@ -1,7 +1,9 @@
 package com.example.app;
 
 import generated.repositories.NotesRepository;
+import generated.rows.CustomersRow;
 import generated.rows.NotesRow;
+import generated.rows.OrdersRow;
 import org.sqlcj.runtime.QueryExecutor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -93,6 +95,50 @@ public final class RoundTrip {
         assertEquals(SECOND, links.get(0).l().noteId());
         assertNull(links.get(1).n());
         assertNull(links.get(1).l().noteId());
+
+        runCustomers(notes);
+    }
+
+    /** An id column, its foreign keys, and a domain, in every position. */
+    private static void runCustomers(NotesRepository notes) {
+        CustomerId ada = new CustomerId(1);
+        CustomerId bob = new CustomerId(2);
+        CustomersRow adaRow = new CustomersRow(ada, new Email("ada@x"), new Email("a@x"), Arrays.asList(bob, null));
+        CustomersRow bobRow = new CustomersRow(bob, new Email("bob@x"), null, List.of());
+
+        for (CustomersRow row : List.of(adaRow, bobRow)) {
+            notes.insertCustomer(row.id(), row.email(), row.backup(), row.referrals());
+        }
+
+        assertEquals(adaRow, notes.getCustomer(ada));
+        assertEquals(bobRow, notes.getCustomer(bob));
+
+        assertEquals(new OrdersRow(10L, ada, bob, 5L), notes.insertOrder(10L, ada, bob, 5L));
+        assertEquals(new OrdersRow(11L, bob, null, 6L), notes.insertOrder(11L, bob, null, 6L));
+
+        NotesRepository.FindCustomerByEmailResult found = notes.findCustomerByEmail(new Email("ada@x"), null)
+            .orElseThrow();
+
+        assertEquals(ada, found.id());
+        assertEquals(new Title("ada@x"), found.plainEmail());
+        assertEquals(true, notes.findCustomerByEmail(new Email("ada@x"), bob).isEmpty());
+
+        assertEquals(
+            List.of(
+                new NotesRepository.ListOrdersOfResult(10L, ada, bob, new Email("ada@x")),
+                new NotesRepository.ListOrdersOfResult(11L, bob, null, new Email("bob@x"))
+            ),
+            notes.listOrdersOf(Arrays.asList(ada, null, bob))
+        );
+        assertEquals(List.of(ada), notes.listReferredBy(bob));
+        assertEquals(
+            new NotesRepository.CollectCustomersResult(List.of(ada, bob), 2L),
+            notes.collectCustomers()
+        );
+        assertEquals(
+            List.of(new NotesRepository.ListOrderContactsResult(10L, ada, new Email("ada@x"))),
+            notes.listOrderContacts(ada)
+        );
     }
 
     private static NotesRepository.Filter filter(String part, Feeling mood) {

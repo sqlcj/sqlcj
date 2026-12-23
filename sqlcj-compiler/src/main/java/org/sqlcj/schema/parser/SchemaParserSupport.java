@@ -166,7 +166,9 @@ final class SchemaParserSupport {
             column.enumType(),
             column.array(),
             column.blankPadded(),
-            column.sqlName()
+            column.sqlName(),
+            column.domain(),
+            column.override()
         );
     }
 

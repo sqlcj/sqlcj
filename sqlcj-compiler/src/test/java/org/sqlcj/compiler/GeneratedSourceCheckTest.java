@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  * never contradicts the nullness annotations it carries and no later generator
  * change brings a warning back.
  *
- * <p>Five trees are checked: the reference service's, generated from its
+ * <p>Six trees are checked: the reference service's, generated from its
  * hand-written snapshot; a sqlcj-owned fixture that reads every mapped
  * type, scalar and array, nullable and {@code NOT NULL}, through every result
  * shape a generated repository has, binds an enum and an {@code INTERVAL}
@@ -40,10 +40,11 @@ import static org.junit.jupiter.api.Assertions.fail;
  * one query, covering the same types and nullness, as one generated record;
  * a sqlcj-owned fixture
  * whose eight enum types are named exactly like the JDK, runtime, and JSpecify
- * types generated code writes; and the every-type fixture twice more, with type
- * overrides to an application's types and to types whose names collide.
+ * types generated code writes; the every-type fixture twice more, with type
+ * overrides to an application's types and to types whose names collide; and the
+ * type override fixture, with an override of columns and of a domain.
  *
- * <p>The three trees without a name collision are also asserted to write no
+ * <p>The four trees without a name collision are also asserted to write no
  * qualified type name at all outside their {@code package} and {@code import}
  * declarations, and every tree to import no type its own text does not name.
  *
@@ -203,6 +204,40 @@ class GeneratedSourceCheckTest {
         assertNoFinding(
             generatedDirectory,
             "classes-type-overrides",
+            sources(fixture("/type-overrides/java"))
+        );
+        assertNoQualifiedName(generatedDirectory);
+        assertEveryImportIsNamed(generatedDirectory);
+    }
+
+    /**
+     * The fixture whose id column, its foreign keys, and a domain are overridden
+     * carries no finding either, in its rows, results, parameters, and lists.
+     */
+    @Test
+    void shouldReportNoFindingOnTheOverriddenColumnFixtureTree() throws Exception {
+        Path generatedDirectory = tempDir.resolve("column-overrides");
+
+        generate(
+            "Notes",
+            fixture("/type-overrides/schema.sql"),
+            fixture("/type-overrides/queries.sql"),
+            generatedDirectory,
+            List.of(
+                override("mood", "com.example.app.Feeling", "com.example.app.db.FeelingConverter"),
+                override("email", "com.example.app.Email", "com.example.app.db.EmailConverter"),
+                new OverrideConfig(
+                    null,
+                    List.of("customers.id", "customers.referrals", "orders.customer_id", "orders.referrer_id"),
+                    "com.example.app.CustomerId",
+                    "com.example.app.db.CustomerIdConverter"
+                )
+            )
+        );
+
+        assertNoFinding(
+            generatedDirectory,
+            "classes-column-overrides",
             sources(fixture("/type-overrides/java"))
         );
         assertNoQualifiedName(generatedDirectory);

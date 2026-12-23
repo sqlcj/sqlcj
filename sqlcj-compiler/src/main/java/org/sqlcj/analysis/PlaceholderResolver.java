@@ -22,6 +22,7 @@ import org.sqlcj.schema.parser.ColumnTypeMapping;
 import org.sqlcj.sql.ParsedSql;
 import org.sqlcj.sql.PlaceholderOccurrence;
 import org.sqlcj.sql.ScannedQuery;
+import org.sqlcj.type.TypeOverride;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -315,7 +316,7 @@ final class PlaceholderResolver {
                 false,
                 false,
                 false,
-                placeholders
+                placeholders.override(type, null, false)
             );
 
             occurrences.set(position, typed);
@@ -764,7 +765,7 @@ final class PlaceholderResolver {
                 column.array(),
                 column.blankPadded(),
                 false,
-                placeholders
+                placeholders.override(column)
             )
         );
     }
@@ -1012,6 +1013,8 @@ final class PlaceholderResolver {
                 null,
                 !JSON_KEY_OPERATOR.equals(operatorName(json)),
                 false,
+                false,
+                placeholders.override(ColumnType.TEXT, null, false),
                 placeholders
             );
         }
@@ -1398,6 +1401,11 @@ final class PlaceholderResolver {
             placeholder,
             indexedParameterName(placeholder),
             ColumnType.TEXT,
+            null,
+            false,
+            false,
+            false,
+            placeholders.override(ColumnType.TEXT, null, false),
             placeholders
         );
     }
@@ -1478,6 +1486,10 @@ final class PlaceholderResolver {
      * where the clause's own rules read them, and a column of an unmapped, a
      * date, time, or interval, or an array type types nothing, which leaves the
      * placeholder to the cast that states its type.
+     *
+     * <p>The operand is a value of the column's type and not one the column
+     * holds, such as the {@code 1} of {@code stock - 1}, so it takes the type's
+     * override and not the column's own.
      */
     private void resolveArithmeticOperand(
         Node operand,
@@ -1507,7 +1519,17 @@ final class PlaceholderResolver {
             return;
         }
 
-        addParameter(placeholder, column, placeholders);
+        addParameter(
+            placeholder,
+            column.name(),
+            column.type(),
+            null,
+            false,
+            false,
+            false,
+            placeholders.override(column.type(), null, false),
+            placeholders
+        );
     }
 
     /**
@@ -1689,7 +1711,7 @@ final class PlaceholderResolver {
                 false,
                 element.blankPadded(),
                 false,
-                placeholders
+                placeholders.override(element)
             )
         );
     }
@@ -1734,6 +1756,8 @@ final class PlaceholderResolver {
             schemaColumn.enumType(),
             true,
             schemaColumn.blankPadded(),
+            false,
+            placeholders.override(schemaColumn),
             placeholders
         );
     }
@@ -1856,7 +1880,7 @@ final class PlaceholderResolver {
             type.array(),
             type.blankPadded(),
             nullable,
-            placeholders
+            placeholders.override(type)
         );
     }
 
@@ -1882,30 +1906,9 @@ final class PlaceholderResolver {
             column.array(),
             column.blankPadded(),
             nullable,
+            placeholders.override(column),
             placeholders
         );
-    }
-
-    private void addParameter(
-        Placeholder placeholder,
-        String name,
-        ColumnType type,
-        Placeholders placeholders
-    ) {
-        addParameter(placeholder, name, type, null, false, false, placeholders);
-    }
-
-    /** Records one parameter occurrence a clause of the query typed. */
-    private void addParameter(
-        Placeholder placeholder,
-        String name,
-        ColumnType type,
-        String enumType,
-        boolean array,
-        boolean blankPadded,
-        Placeholders placeholders
-    ) {
-        addParameter(placeholder, name, type, enumType, array, blankPadded, false, placeholders);
     }
 
     /**
@@ -1920,6 +1923,7 @@ final class PlaceholderResolver {
         boolean array,
         boolean blankPadded,
         boolean nullable,
+        TypeOverride override,
         Placeholders placeholders
     ) {
         placeholders.record(
@@ -1932,7 +1936,7 @@ final class PlaceholderResolver {
                 array,
                 blankPadded,
                 nullable,
-                placeholders
+                override
             )
         );
     }
@@ -1965,8 +1969,8 @@ final class PlaceholderResolver {
     /**
      * One parameter occurrence, named after its placeholder when the placeholder
      * is named, and otherwise after the column or clause it belongs to, and
-     * carrying the parameter group a group placeholder names and the type
-     * override the schema states for the parameter's type.
+     * carrying the parameter group a group placeholder names and the override
+     * of the parameter's value, if any.
      */
     private QueryParameter toParameter(
         Placeholder placeholder,
@@ -1976,7 +1980,7 @@ final class PlaceholderResolver {
         boolean array,
         boolean blankPadded,
         boolean nullable,
-        Placeholders placeholders
+        TypeOverride override
     ) {
         return new QueryParameter(
             placeholder.index(),
@@ -1987,7 +1991,7 @@ final class PlaceholderResolver {
             blankPadded,
             nullable,
             placeholder.group(),
-            placeholders.override(type, enumType, blankPadded)
+            override
         );
     }
 
