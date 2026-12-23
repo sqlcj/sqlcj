@@ -1,0 +1,8 @@
+version: "1"
+sql:
+  - name: Order
+    schema: sql/schema.sql
+    queries: sql/queries.sql
+java:
+  package: com.example.order.db
+  out: target/generated-sources/sqlcj

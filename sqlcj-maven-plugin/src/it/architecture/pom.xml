@@ -11,12 +11,18 @@
 
     <!--
         The layouts of docs/guides/application-architecture.md, one module
-        each. The invoker replaces the '@...@' tokens in this file alone, so
+        each. A layout with several builds or modules holds them inside its
+        module. The invoker replaces the '@...@' tokens in this file alone, so
         the modules take their versions from here.
     -->
 
     <modules>
+        <module>layered</module>
+        <module>n-tier</module>
         <module>hexagonal</module>
+        <module>domain-driven-design</module>
+        <module>modular-monolith</module>
+        <module>microservices</module>
     </modules>
 
     <properties>
