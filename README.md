@@ -28,8 +28,8 @@ from your `users` table.
 ## Why sqlcj
 
 - **Your SQL stays SQL.** There is no ORM and no query builder to learn.
-- **Mistakes fail the build.** A misspelled column stops the build, before your
-  application runs.
+- **Many mistakes fail the build.** `SELECT nmae FROM users` stops the build,
+  before your application runs.
 - **Types come from your schema.** Parameters and results have the Java types
   and the nullability of your columns.
 - **The code is yours to read.** You get plain Java classes and records, which
@@ -80,16 +80,22 @@ Gradle.
 ## Documentation
 
 - [Quickstart](docs/quickstart.md): run your first query.
-- [Getting started](docs/index.md): the configuration file, the commands, and
-  the generated code.
+- [Overview](docs/index.md): what sqlcj does, when not to use it, and what you
+  need.
 - [Writing queries](docs/writing-queries.md): parameters, results, batches, and
   transactions.
 - [Spring Boot](docs/spring-boot.md): injected repositories and
   `@Transactional`.
-- [PostgreSQL](docs/postgresql.md): supported types, schema files, and what is
-  not supported.
 - [Application architecture](docs/guides/application-architecture.md): where the
   generated code belongs in your application.
+- Reference: [configuration](docs/reference/configuration.md),
+  [queries](docs/reference/queries.md),
+  [generated code](docs/reference/generated-code.md),
+  [supported SQL](docs/reference/supported-sql.md),
+  [PostgreSQL types](docs/reference/postgresql-types.md),
+  [schema input](docs/reference/schema-input.md),
+  [commands](docs/reference/commands.md), and
+  [runtime](docs/reference/runtime.md).
 
 ## Contributing
 

@@ -145,7 +145,7 @@ which is what makes it a `:one`, `:optional`, or `:many` query.
 
 Everything else is either rejected with a diagnostic or carried into the
 executed SQL unanalyzed, and only the forms above are contract; see
-[What is unsupported](postgresql.md#what-is-unsupported).
+[What is unsupported](reference/supported-sql.md#what-is-unsupported).
 
 ## Parameters
 
@@ -525,7 +525,7 @@ public enum TaskStatus { OPEN, IN_PROGRESS, DONE }  // value(), fromValue(String
   and are named after each alias or column.
 - A column of an enum type is read and bound as the generated enum, and a
   one-dimensional array column as a `List<T>`; see
-  [Column types](postgresql.md#column-types).
+  [PostgreSQL types](reference/postgresql-types.md#type-table).
 - Each generated method passes the repository's class name and the query's name
   to the executor, so every runtime failure names the query the application
   called.
@@ -601,9 +601,9 @@ UserId id = user.id();
 
 - The first type argument of `ValueConverter` is the Java type sqlcj uses
   without the override, listed under
-  [Column types](postgresql.md#column-types): `Long` for a `BIGINT`, `String`
-  for a `JSONB`, and the generated enum for an enum type. For an array it is the
-  element's type.
+  [PostgreSQL types](reference/postgresql-types.md#type-table): `Long` for a
+  `BIGINT`, `String` for a `JSONB`, and the generated enum for an enum type. For
+  an array it is the element's type.
 - A converter never receives `null` and must not return it. A SQL `NULL` stays
   `null` without a conversion.
 - A converter needs a public no-argument constructor. Each repository creates
@@ -612,7 +612,8 @@ UserId id = user.id();
   name. It runs before your classes are compiled, so a missing class or a
   converter of the wrong types is reported by `javac`, in the generated file.
 
-[Type overrides](postgresql.md#type-overrides) states what an override reaches.
+[Type overrides](reference/postgresql-types.md#type-overrides) states what an
+override reaches.
 
 ### One package per domain
 

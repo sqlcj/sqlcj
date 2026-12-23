@@ -5,7 +5,7 @@ body:
     attributes:
       value: |
         sqlcj accepts a documented subset of PostgreSQL. Please check
-        [what is unsupported](https://github.com/sqlcj/sqlcj/blob/master/docs/postgresql.md#what-is-unsupported)
+        [what is unsupported](https://github.com/sqlcj/sqlcj/blob/master/docs/reference/supported-sql.md#what-is-unsupported)
         first, and report the query here if it uses nothing listed there.
   - type: input
     id: sqlcj-version

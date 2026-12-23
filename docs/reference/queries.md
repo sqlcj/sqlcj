@@ -1,0 +1,263 @@
+# Queries
+
+Use this page to look up how to write a query file and which Java parameters
+your placeholders become.
+
+A query file is SQL in which each query starts with a header:
+
+```sql
+-- name: FindUserByEmail :optional
+-- Finds the user with this email address.
+SELECT *
+FROM users
+WHERE email = :email;
+```
+
+This gives the method `Optional<UsersRow> findUserByEmail(String email)`.
+
+## Header
+
+The header is `-- name:`, the query name, and an annotation. It must start at
+the beginning of the line. One option,
+[`params`](#one-record-for-all-parameters), may follow the annotation.
+
+- A query ends where the next header starts. Text before the first header is
+  ignored.
+- A query name is unique in its file. Two queries must not give the same method
+  name, as `GetUser` and `getUser` would.
+- The methods have the order of the queries in the file.
+- One query is one statement. sqlcj reads only the first one, so do not write a
+  second one in the same query.
+
+## Annotations
+
+The annotation says what the method returns:
+
+| Annotation | Use it for | The method returns |
+| --- | --- | --- |
+| `:one` | `SELECT`, or a write with `RETURNING` | One result. No row, or more than one, throws `QueryCardinalityException`. |
+| `:optional` | `SELECT`, or a write with `RETURNING` | An `Optional`. More than one row throws `QueryCardinalityException`. |
+| `:many` | `SELECT`, or a write with `RETURNING` | A `List`, which is empty if there is no row. |
+| `:exec` | A write without `RETURNING` | The number of affected rows, as an `int`. |
+| `:batchexec` | A write without `RETURNING` | One number for each element of the batch, as an `int[]`. |
+
+[Result types](generated-code.md#result-types) says which type a row becomes.
+
+## Comments
+
+The lines that start with `--` directly under the header are the query's
+comment. They become the Javadoc of the method, and they stay in the SQL that
+runs.
+
+## Placeholders
+
+Write a parameter as `:name`:
+
+```sql
+-- name: RenameUser :exec
+UPDATE users
+SET name = :name
+WHERE id = :id;
+```
+
+This gives `int renameUser(String name, Long id)`.
+
+- A name has ASCII letters, digits, and underscores, and does not start with a
+  digit. `:term` and `:Term` are two parameters.
+- The same name can occur more than once. It is one parameter.
+- PostgreSQL's `$1`, `$2` also work. The numbers start at 1 and have no gaps.
+  The Java parameter takes the name of its column, `limit`, `offset`, or else
+  `param1`.
+- One query uses either `:name` or `$1`, not both. A plain `?` is rejected.
+- In an array slice such as `tags[1:n]`, the colon is part of the slice. For a
+  parameter in a subscript, write `tags[(:n::integer)]`.
+
+### Parameter order
+
+The Java parameters have the order in which their names first occur in the
+query. With `$1`, they have the order of the numbers.
+
+`renameUser` above takes the name first, because `:name` comes before `:id`. If
+you write `SET name = $2 WHERE id = $1`, the ID comes first.
+
+## Parameter types
+
+A parameter gets its type from the place where you use it:
+
+| Place | Type |
+| --- | --- |
+| Compared with a column: `=`, `<>`, `<`, `<=`, `>`, `>=`, `IS DISTINCT FROM`, `BETWEEN`, `IN (:a, :b)` | The type of the column |
+| Written to a column by `INSERT` or `UPDATE` | The type of the column |
+| `column = ANY(:list)` | A `List` of the type of the column |
+| `:value = ANY(array_column)`, `:value <> ALL(array_column)` | The type of the array's elements |
+| Compared with an array or `JSONB` column by `@>`, `<@`, `&&` | The type of the column |
+| Pattern of `LIKE`, `ILIKE`, `~`, `~*`, `!~`, or `!~*` on a text column | `String` |
+| Right side of the `JSONB` operator `?` | `String` |
+| Right side of the `JSONB` operators <code>?&#124;</code> and `?&` | `List<String>` |
+| Compared with a `->>` or `#>>` JSON value | `String` |
+| Added to, subtracted from, multiplied with, or divided by a numeric column | The type of the column |
+| Compared with an aggregate in `HAVING` | The type of the aggregate |
+| `LIMIT`, `OFFSET` | `Integer` |
+| Argument of a function such as `lower(:text)` or `pg_try_advisory_xact_lock(:key)` | The type of the argument |
+
+Everywhere else, add a cast:
+
+```sql
+-- name: SearchUsers :many
+SELECT *
+FROM users
+WHERE name ILIKE '%' || :term::text || '%';
+```
+
+- A cast wins over the place, so `LIMIT :size::bigint` gives a `Long`.
+- One typed place is enough. Every other use of the same parameter gets that
+  type too, and sqlcj writes the cast there for you.
+- Two places that give one parameter different types are an error.
+- A parameter without a type is an error. The message shows the cast to add.
+- `NOT LIKE` and `NOT ILIKE` need the cast, as in `name NOT LIKE :term::text`.
+- A comparison with a function call or a subquery needs a cast, as in
+  `lower(name) = :name::text`.
+
+For a list of values, use `= ANY`. `IN (:ids)` is a list with one value:
+
+```sql
+-- name: ListUsersByIds :many
+SELECT *
+FROM users
+WHERE id = ANY(:ids);
+```
+
+This gives `List<UsersRow> listUsersByIds(List<@Nullable Long> ids)`.
+For the opposite, write the cast: `id <> ALL(:ids::bigint[])`.
+
+## Parameter nullness
+
+A parameter accepts `null` only where `null` has a meaning. That is so if at
+least one use of the parameter is:
+
+- tested with `IS NULL` or `IS NOT NULL`
+- a side of `IS DISTINCT FROM` or `IS NOT DISTINCT FROM`
+- an argument of `COALESCE` or `NULLIF`
+- the whole value written to a nullable column by `INSERT ... VALUES`,
+  `UPDATE ... SET`, or `ON CONFLICT ... DO UPDATE SET`
+
+Such a parameter has the annotation `@Nullable`. This query uses the first case
+to make a filter optional:
+
+```sql
+-- name: FilterUsers :many
+SELECT *
+FROM users
+WHERE (:name::text IS NULL OR name = :name)
+ORDER BY id;
+```
+
+- Every other parameter rejects `null` before the SQL runs. It throws a
+  `NullPointerException` with the message
+  `Parameter 'email' of query 'FindUserByEmail' in UserRepository must not be null`.
+- A `NOT NULL` column with a default still needs a value if you list it in the
+  `INSERT`. Leave the column out to use the default.
+- A value in the `SELECT` of an `INSERT ... SELECT` does not accept `null`.
+- A list itself does not accept `null`, unless a case above applies. Its
+  elements can be `null`, because a PostgreSQL array can hold `NULL`.
+
+## One record for all parameters
+
+Add the option `params` to pass all parameters as one record:
+
+```sql
+-- name: CreateUser :one params
+INSERT INTO users (name, email)
+VALUES (:name, :email)
+RETURNING *;
+```
+
+The method takes a record, which is nested in the repository and has a builder:
+
+```java
+UsersRow user = userRepository.createUser(
+    UserRepository.CreateUserParams.builder()
+        .name("Ada Lovelace")
+        .email("ada@example.com")
+        .build());
+```
+
+- The record has the same names, types, nullness, and order as the parameters
+  would have. You can also call its constructor.
+- The constructor and `build()` reject a missing value with the message above.
+- `params` is an error on a `:batchexec` query, on a query without parameters,
+  and on a query with a parameter group.
+
+## Parameter groups
+
+A group puts some parameters into a record that several queries share. Write
+`:group.field`:
+
+```sql
+-- name: ListUsers :many
+SELECT *
+FROM users
+ORDER BY id
+LIMIT :page.size OFFSET :page.offset;
+```
+
+The record is named after the group:
+
+```java
+List<UsersRow> users = userRepository.listUsers(new UserRepository.Page(20, 0));
+```
+
+- Every query of the entry that uses the group must use the same fields, with
+  the same types and nullness. The order can differ.
+- A query can have several groups, and plain `:name` parameters beside them.
+- The record has a builder too. A missing field throws a `NullPointerException`
+  with the message `Field 'size' of UserRepository.Page must not be null`.
+- A group has one level: `:a.b.c` is an error.
+- A group is an error in a `:batchexec` query.
+
+## Batches
+
+A `:batchexec` query runs once for each element of a list, as one JDBC batch:
+
+```sql
+-- name: InsertOrders :batchexec
+INSERT INTO orders (user_id, total)
+VALUES (:userId, :total);
+```
+
+```java
+int[] counts = userRepository.insertOrders(List.of(
+    new InsertOrdersParams(1L, new BigDecimal("9.99")),
+    new InsertOrdersParams(1L, new BigDecimal("20.00"))));
+```
+
+- The result has one number for each element, in the order of the list. It is
+  the number the driver reports, which can be `Statement.SUCCESS_NO_INFO`.
+- An empty list runs nothing and returns an empty array.
+- A `null` list or element throws a `NullPointerException` before the SQL runs.
+- Outside a transaction, the batch is a transaction of its own. If one element
+  fails, none is stored.
+
+### Many rows in one statement
+
+An `INSERT` over `unnest` writes many rows in one statement. It takes one list
+for each column:
+
+```sql
+-- name: ImportOrders :exec
+INSERT INTO orders (user_id, total)
+SELECT *
+FROM unnest(:userIds::bigint[], :totals::numeric[]) AS t(user_id, total);
+```
+
+This gives
+`int importOrders(List<@Nullable Long> userIds, List<@Nullable BigDecimal> totals)`.
+The first elements of the lists are one row, the second ones the next.
+
+- The lists must have the same length. PostgreSQL fills a shorter one with
+  `NULL`.
+- With `:many` and `RETURNING`, the query returns the new rows. A `:batchexec`
+  query cannot do that.
+- The database, not sqlcj, rejects a `null` element for a `NOT NULL` column.
+- A column that is itself an array does not work this way, because `unnest` also
+  expands the inner arrays.

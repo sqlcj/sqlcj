@@ -1,0 +1,266 @@
+# Supported SQL
+
+Use this page to look up whether sqlcj supports a query, and which type and
+nullness each result has.
+
+sqlcj supports `SELECT`, `INSERT`, `UPDATE`, and `DELETE`. It takes the types of
+the results and the parameters from your [schema files](schema-input.md). If it
+rejects a query, the message says why. You can always run [your own
+SQL](runtime.md#your-own-sql) next to the generated code.
+
+## Sources
+
+You can read from:
+
+- tables of the entry's PostgreSQL schema
+- views and materialized views
+- `WITH` queries, also `WITH RECURSIVE`
+- subqueries with an alias, also `LATERAL`
+- the functions `unnest`, `generate_series`, `jsonb_array_elements`, and
+  `jsonb_array_elements_text`, with an alias
+
+A `SELECT` can also have no `FROM`. Join sources with `INNER`, `LEFT`, `RIGHT`,
+`FULL`, or `CROSS JOIN`, or with a comma. The condition can be `ON`, `USING`, or
+`NATURAL`.
+
+- Every source in a query needs its own name. Use aliases to join a table with
+  itself.
+- A view must be one that sqlcj could analyze as a query. A recursive view is
+  rejected.
+- In `WITH RECURSIVE`, only the last branch of the `UNION` can refer to the
+  query itself. The first branch sets the types, so cast the others to them.
+- The columns that `USING` or `NATURAL` joins must have types that
+  [set operations](#set-operations) can combine.
+
+### Function sources
+
+```sql
+-- name: ListDays :many
+SELECT s.day
+FROM generate_series(:first::timestamptz, :last::timestamptz, '1 day') AS s(day);
+```
+
+| Function | Result |
+| --- | --- |
+| `unnest(array, ...) AS t(a, b)` | One nullable column for each array, with the type of its elements |
+| `generate_series(first, last, step) AS s(n)` | One column that is never null |
+| `jsonb_array_elements(value) AS t(item)` | One `jsonb` column that is never null |
+| `jsonb_array_elements_text(value) AS t(item)` | One nullable `text` column |
+
+- `generate_series` takes `integer`, `bigint`, or `numeric` values, or
+  `timestamp` or `timestamptz` values with an `interval` step. Cast a `date` or
+  a `smallint` first. The form with a time zone argument is not supported.
+- The column of `generate_series` has the widest type of its arguments. With
+  timestamp bounds, it is `timestamptz` if either bound is, else `timestamp`.
+- The two JSON functions take `jsonb`. Cast a `json` value first.
+- A JSON `null` in the array is the text `null` with `jsonb_array_elements`, and
+  a Java `null` with `jsonb_array_elements_text`.
+- Without a column list, a JSON element is `t.value`. For the other functions,
+  the alias is also the name of the column.
+
+## Projections
+
+A projection is one item of the `SELECT` list. A column always works, with its
+own type and [nullness](postgresql-types.md#column-nullness). `*` and `u.*` also
+work; see [Result types](generated-code.md#result-types).
+
+For other expressions, sqlcj knows the type of the ones in the tables below. For
+any other, state the type with a cast and give it a name:
+
+```sql
+-- name: ListUserEmails :many
+SELECT id, string_agg(email, ', ')::text AS emails
+FROM users
+GROUP BY id;
+```
+
+A cast result can be null, with two exceptions: a cast of `count(...)`, and a
+cast of a column that is never null.
+
+### Aggregates
+
+These need no cast. An alias is needed only if two results would have the same
+name.
+
+| Expression | Type | Nullable |
+| --- | --- | --- |
+| `count(*)`, `count(x)`, `count(DISTINCT x)`, also with `FILTER` | `bigint` | no |
+| `sum(column)` | `bigint` for `smallint` and `integer`, `numeric` for `bigint` and `numeric`, else the type of the column | yes |
+| `avg(column)` | `numeric` for whole numbers and `numeric`, `double precision` for `real` and `double precision`, `interval` for `interval` | yes |
+| `min(column)`, `max(column)` | The type of the column, `inet` for `cidr` | yes |
+| `array_agg(column)`, also with `DISTINCT` or `ORDER BY` | An array of the type of the column | yes |
+
+- Except for `count`, the argument must be a column. `sum(total * 2)` needs a
+  cast.
+- Only `count` works with `FILTER`. The others need a cast then.
+- `min` and `max` do not work for `boolean`, `uuid`, `bytea`, `json`, `jsonb`,
+  `macaddr`, and `macaddr8`.
+- `array_agg` does not work for arrays, `bytea`, `json`, and `jsonb`.
+- An aggregate with `OVER`, such as `count(*) OVER ()`, needs a cast.
+
+### Functions
+
+These need no cast either, and an alias only if two results would have the same
+name.
+
+| Expression | Type | Nullable |
+| --- | --- | --- |
+| `now()` | `timestamptz` | no |
+| `current_date` | `date` | no |
+| `gen_random_uuid()` | `uuid` | no |
+| `concat` | `text` | no |
+| `jsonb_build_object` | `jsonb` | no |
+| `row_number`, `rank`, `dense_rank`, with `OVER` | `bigint` | no |
+| `EXISTS (...)` | `boolean` | no |
+| `lower`, `upper`, `trim`, `md5`, `split_part`, `regexp_replace`, `to_char` | `text` | if an argument is |
+| `length`, `cardinality` | `integer` | if an argument is |
+| `abs` | The type of the argument | if an argument is |
+| `round` | `numeric` for `numeric`, `double precision` for every other numeric type, whole numbers included | if an argument is |
+| `extract` | `numeric` | if an argument is |
+| `date_trunc` | `timestamp`, `timestamptz`, or `interval`; a `date` gives `timestamptz` | if an argument is |
+| `to_jsonb` | `jsonb` | if an argument is |
+| `nextval` | `bigint` | if an argument is |
+| `pg_try_advisory_xact_lock` | `boolean` | if an argument is |
+| `coalesce`, `greatest`, `least` | The common type of the arguments | if all arguments are |
+| `nullif` | The type of the first argument | yes |
+| `jsonb_agg` | `jsonb` | yes |
+| `array_length` | `integer` | yes |
+| `lag`, `lead`, `first_value`, `last_value`, with `OVER` | The type of the first argument | yes |
+
+- The arguments must be of types that PostgreSQL 16 accepts for the function.
+- Without an alias, the result has the column name that PostgreSQL gives it, so
+  `trim(name)` gives `btrim`.
+- A name with a schema, such as `pg_catalog.lower(name)`, needs a cast.
+- `current_timestamp` and arithmetic such as `total + 1` need a cast.
+- A function that returns `void`, such as `pg_notify`, needs a cast to `text`
+  and an alias, in a `:one` query.
+
+### Other expressions
+
+These need an alias but no cast.
+
+| Expression | Type | Nullable |
+| --- | --- | --- |
+| `'text'`, `1`, `1.5`, `true` | `text`, `integer`, `numeric`, `boolean`; a large whole number is `bigint` or `numeric` | no |
+| `IS NULL`, `IS DISTINCT FROM`, `NOT EXISTS` | `boolean` | no |
+| `=`, `<>`, `<`, `>`, `<=`, `>=`, `BETWEEN`, `IN (1, 2)`, `LIKE`, `ILIKE`, `~`, `~*`, `AND`, `OR`, `NOT` | `boolean` | if an operand is |
+| `@>`, `<@`, `&&`, and the `JSONB` operators `?`, <code>?&#124;</code>, `?&` | `boolean` | if an operand is, and always with an `ARRAY[...]` operand |
+| `= ANY`, `<> ALL`, `IN (SELECT ...)` | `boolean` | yes |
+| <code>a &#124;&#124; b</code> for text | `text` | if an operand is |
+| `CASE` | The common type of its results | if a result is, or without `ELSE` |
+| `(SELECT ...)` with one column | The type of that column | yes |
+| `->>`, `#>>` | `text` | yes |
+| `->`, `#>` on `jsonb` | `jsonb` | yes |
+| `unnest(array_column)` | The type of the array's elements | yes |
+
+`NULL`, `SIMILAR TO`, `IS TRUE`, and `->` on `json` need a cast.
+
+## Predicates
+
+In `WHERE` and `ON`, sqlcj gives your
+[parameters their types](queries.md#parameter-types). It supports:
+
+- `=`, `<>`, `<`, `<=`, `>`, `>=`, `BETWEEN`, `IN`, `LIKE`, `ILIKE`, `~`, `~*`,
+  `!~`, `!~*`, `IS NULL`, and `IS DISTINCT FROM`
+- `= ANY` with a list, and `= ANY` or `<> ALL` of an array column
+- the array and `JSONB` operators of the table above
+- `EXISTS` and `IN` with a subquery
+- `AND`, `OR`, `NOT`, and parentheses
+
+### Which names sqlcj checks
+
+sqlcj checks many names, but not all. It checks names in these places, with
+exceptions such as the ones below:
+
+- the table you write to, and the tables in `FROM`, `JOIN`, and `USING`
+- columns in the `SELECT` list and in `RETURNING`
+- columns that an `INSERT` or an `UPDATE` writes
+- columns that you compare directly with a parameter or test with `IS NULL`
+- columns in an `ON` condition
+
+Among the names it does not check are:
+
+- a column in `ORDER BY`, or in a `WHERE` comparison without a parameter, such
+  as `WHERE nmae = 'Ada'`
+- a column inside a function that you compare with a parameter, as in
+  `lower(nmae) = :name::text`
+- in the `SELECT` list or `RETURNING`, a column inside a cast expression, an
+  `OVER` or `FILTER` clause, the `ORDER BY` of an aggregate, or the condition of
+  a `CASE`
+- the tables and columns of some subqueries, such as one in `ORDER BY`, inside a
+  cast expression, or as a value in `SET` or `VALUES`
+
+PostgreSQL rejects a wrong name there when the query runs, so run each query
+once in a test.
+
+## Sorting, limits, and grouping
+
+- `ORDER BY`, `LIMIT`, and `OFFSET` are supported.
+- `GROUP BY`, `HAVING`, `DISTINCT`, `WINDOW`, and `FOR UPDATE` run as you wrote
+  them. PostgreSQL checks them when the query runs.
+
+## Set operations
+
+`UNION`, `INTERSECT`, and `EXCEPT` work, also with `ALL`. The first branch names
+the result columns.
+
+- Every branch has the same number of columns.
+- The types of a column must be equal, or both numeric, both text, or both
+  `date`, `timestamp`, or `timestamptz`. sqlcj uses the wider type. Otherwise,
+  add a cast.
+- A column of a `UNION` can be null if it can be null in one branch. For
+  `INTERSECT` it must be nullable in both, and for `EXCEPT` the first branch
+  decides.
+
+## Writes
+
+```sql
+-- name: SaveUser :one
+INSERT INTO users (name, email)
+VALUES (:name, :email)
+ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name
+RETURNING *;
+```
+
+| Statement | Supported |
+| --- | --- |
+| `INSERT` | A list of columns, then one or more `VALUES` rows or a `SELECT`. `ON CONFLICT` with column names or `ON CONSTRAINT`, and `DO NOTHING` or `DO UPDATE` |
+| `UPDATE` | `SET` with one column in each assignment, `FROM`, `WHERE` |
+| `DELETE` | `USING`, `WHERE` |
+| `RETURNING` | `*`, `u.*` for the table you write to, columns, and casts with an alias |
+
+- A write can start with `WITH`, if the `WITH` queries only read.
+- In `RETURNING`, a function or a literal needs a cast and an alias.
+- With `FROM` or `USING`, write `RETURNING u.*` instead of `RETURNING *`.
+  Columns of the other tables can follow by name.
+
+## What is unsupported
+
+sqlcj rejects these. The message says what to write instead, if there is a way:
+
+- every other statement, such as `MERGE`, `TRUNCATE`, `VALUES`, `TABLE`,
+  `EXPLAIN`, and DDL
+- a table of another PostgreSQL schema than the entry's
+  [`namespace`](configuration.md#fields), system tables included
+- other functions in `FROM`, `ROWS FROM`, `WITH ORDINALITY`, and `TABLESAMPLE`
+- a column list on the alias of a subquery, as in `(SELECT ...) AS t(a)`
+- a write inside `WITH`, and the `SEARCH` and `CYCLE` clauses
+- `INSERT` without a list of columns, `DEFAULT VALUES`, and a `UNION` directly
+  as the source of an `INSERT`; put the `UNION` in a subquery
+- `ON CONFLICT` with an expression
+- `SET (a, b) = (1, 2)`
+- a write to a view
+- a [parameter](queries.md#parameter-types) or a [projection](#projections)
+  whose type sqlcj does not know and you did not cast
+- a query that uses a column of a
+  [type without a Java type](postgresql-types.md#types-without-a-java-type)
+
+Some SQL is neither checked nor rejected, such as an unusual clause in a
+supported statement. It reaches the database as you wrote it, but sqlcj does not
+promise that it keeps working.
+
+sqlcj also has no macros and no way to build SQL at run time. For optional
+filters, use a [nullable parameter](queries.md#parameter-nullness).
+
+Limits of the schema files are in
+[Rejected statements](schema-input.md#rejected-statements).

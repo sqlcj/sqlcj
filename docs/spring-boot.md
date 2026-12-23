@@ -7,9 +7,46 @@ application decides is which executor that is and how the repositories become
 beans, and the `org.sqlcj:sqlcj-spring-boot-starter` decides both.
 
 The starter is for Spring Boot 4 and Java 17, is released at the runtime's
-version, and is verified against Spring Boot 4.0.9 and 4.1.2. The project below
-continues the one [Getting started](index.md) builds: the same `sqlcj.yaml`, the
-same schema, and the same queries, with the starter in place of the runtime.
+version, and is verified against Spring Boot 4.0.9 and 4.1.2.
+
+The examples use one entry named `Author`, with the top-level package
+`com.example.app.db`, over this schema:
+
+```sql
+CREATE TABLE authors
+(
+    id         BIGSERIAL PRIMARY KEY,
+    name       VARCHAR(255) NOT NULL,
+    bio        TEXT,
+    created_at TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE TABLE books
+(
+    id        BIGSERIAL PRIMARY KEY,
+    author_id BIGINT       NOT NULL REFERENCES authors (id),
+    title     VARCHAR(255) NOT NULL
+);
+```
+
+and these queries:
+
+```sql
+-- name: CreateAuthor :one
+INSERT INTO authors (name, bio)
+VALUES (:name, :bio)
+RETURNING *;
+
+-- name: InsertBooks :batchexec
+INSERT INTO books (author_id, title)
+VALUES (:authorId, :title);
+
+-- name: ListAuthorBooks :many
+SELECT a.name, b.title
+FROM authors a
+         JOIN books b ON b.author_id = a.id
+ORDER BY a.id, b.id;
+```
 
 ## The starter
 
