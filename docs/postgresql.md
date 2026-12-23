@@ -47,7 +47,7 @@ PostgreSQL lets its precision select the type.
 | `MACADDR`, `MACADDR8` | `String` | PostgreSQL's own text of the address, as in `08:00:2b:01:02:03`. |
 | `INTERVAL`, with any fields and any precision | `org.sqlcj.runtime.type.SqlInterval` | A record of `int months`, `int days`, and `long microseconds`, which is PostgreSQL's own representation: none of the three converts into another without a calendar. `SqlInterval.of(Period)` and `SqlInterval.of(Duration)` build one, and `toPeriod()` and `toDuration()` convert back, each failing on a value the target cannot hold. |
 | The name of an enum type the schema declares | The generated Java enum of that type | Matched without SQL identifier delimiters and case-insensitively, as PostgreSQL resolves an unquoted type name. |
-| The name of a domain the schema declares | The Java type of the type the domain is declared over | A domain is a name for its base type, so a column of it has that type's Java type, binding, and reading. A built-in spelling resolves before a domain and a domain before an enum type. |
+| The name of a domain the schema declares | The Java type of the type the domain is declared over | A column of a domain is read and bound as its base type is, unless a [type override](#type-overrides) names the domain. A built-in spelling resolves before a domain and a domain before an enum type. |
 | A one-dimensional array of any spelling above except `BYTEA`, `JSON`, and `JSONB`, written `type[]`, `type[n]`, `type ARRAY`, or `type ARRAY[n]` | `java.util.List<T>` of the element's Java type | The declared size is ignored, as PostgreSQL ignores it. An array element may be `NULL`, so the list's element type is nullable. |
 
 `CREATE TYPE <name> AS ENUM (...)` adds an enum type to the schema, and every
@@ -82,6 +82,35 @@ serial column are non-null in generated Java. Every other column is nullable,
 and so is every column a join may null-extend. Parameter nullness follows the
 query rather than the column; see
 [Parameter nullness](writing-queries.md#parameter-nullness).
+
+### Type overrides
+
+A `java.overrides` entry replaces the Java type of a PostgreSQL type, an enum
+type, a domain, or a column with a class of the application;
+[Your own Java types](writing-queries.md#your-own-java-types) shows one.
+
+- An override of a type reaches every result and parameter of that type, one of
+  a cast or an expression such as `count(*)` included.
+- An override of a column or a domain reaches the column itself, also through a
+  join, a subquery, a CTE, a view, or `RETURNING`; `array_agg` of it; a cast to
+  the domain; and a parameter compared with the column or written into it. In a
+  `UNION` or a `JOIN ... USING`, both sides must have the same override.
+- It does not reach any other expression, such as `max(id)`, `COALESCE`, or
+  `CASE`. Such a value has the Java type of its SQL type, or that type's own
+  override.
+- An array is converted element by element, so with `uuid` or a
+  `UUID[]` column overridden, the array is a `List` of the application's type.
+- A column's override wins over its domain's, and a domain's over its type's.
+  For one target, an entry's override wins over the top-level one.
+- A `LIKE` or regular-expression pattern, a `LIMIT`, and an `OFFSET` never take
+  an override as a plain placeholder. A cast, as in `LIMIT :size::bigint`, gives
+  the placeholder the override of the type it names.
+- An override of a table, column, or domain that was renamed after a view was
+  created does not reach what is read through that view.
+- `array_agg` of a column of a domain that is not read as text, such as a domain
+  over `BIGINT` or `UUID`, fails when the result is read, with or without an
+  override. Cast the array to the base type, as in `array_agg(id)::bigint[]`;
+  the domain's or column's override then does not reach it.
 
 ## Schema input
 

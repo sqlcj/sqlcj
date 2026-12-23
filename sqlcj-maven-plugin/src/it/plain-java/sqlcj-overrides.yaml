@@ -1,0 +1,18 @@
+# A second configuration beside 'sqlcj.yaml', because the type overrides below
+# name classes of this project and Jackson, while the output of 'sqlcj.yaml' is
+# also compiled against the runtime alone.
+version: "1"
+sql:
+  - name: Library
+    schema: sql/migrations
+    queries: sql/overrides.sql
+java:
+  package: com.example.app.overrides
+  out: target/generated-sources/sqlcj
+  overrides:
+    - type: jsonb
+      javaType: tools.jackson.databind.JsonNode
+      converter: com.example.app.JsonNodeConverter
+    - column: [authors.id, books.author_id]
+      javaType: com.example.app.AuthorId
+      converter: com.example.app.AuthorIdConverter

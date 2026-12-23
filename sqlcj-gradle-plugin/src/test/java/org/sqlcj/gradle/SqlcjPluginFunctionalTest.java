@@ -284,6 +284,169 @@ class SqlcjPluginFunctionalTest {
         assertPackage(true, reporting, "repositories/AuthorCountRepository");
     }
 
+    /**
+     * A type override names classes of the project's own sources, which are
+     * compiled together with the generated code that calls them. The project
+     * runs its repository over an executor that prints the bound arguments and
+     * maps one row, so the output shows both directions of the converter.
+     */
+    @Test
+    void shouldRunAConverterOfTheProjectsOwnSources() throws Exception {
+        write("settings.gradle.kts", "rootProject.name = \"sqlcj-type-override\"\n");
+        write(
+            "build.gradle.kts",
+            buildScript() + """
+
+                tasks.register<JavaExec>("runApp") {
+                    classpath = sourceSets.main.get().runtimeClasspath
+                    mainClass.set("com.example.app.App")
+                }
+                """
+        );
+        write("sqlcj.yaml", CONFIGURATION + """
+              overrides:
+                - column: authors.id
+                  javaType: com.example.app.AuthorId
+                  converter: com.example.app.AuthorIdConverter
+            """);
+        copy("V1__create_authors.sql", "sql/migrations/V1__create_authors.sql");
+        write(
+            "sql/queries.sql",
+            """
+                -- name: NextAuthorId :one
+                SELECT id
+                FROM authors
+                WHERE id > :id
+                ORDER BY id
+                LIMIT 1;
+                """
+        );
+        write(
+            "src/main/java/com/example/app/AuthorId.java",
+            """
+                package com.example.app;
+
+                public record AuthorId(long value) {
+                }
+                """
+        );
+        write(
+            "src/main/java/com/example/app/AuthorIdConverter.java",
+            """
+                package com.example.app;
+
+                import org.sqlcj.runtime.type.ValueConverter;
+
+                public final class AuthorIdConverter implements ValueConverter<Long, AuthorId> {
+
+                    @Override
+                    public AuthorId fromDatabase(Long value) {
+                        return new AuthorId(value);
+                    }
+
+                    @Override
+                    public Long toDatabase(AuthorId value) {
+                        return value.value();
+                    }
+                }
+                """
+        );
+        write(
+            "src/main/java/com/example/app/App.java",
+            """
+                package com.example.app;
+
+                import com.example.app.db.repositories.AuthorRepository;
+
+                public final class App {
+
+                    public static void main(String[] args) {
+                        AuthorRepository authors = new AuthorRepository(new OneRowExecutor(8L));
+
+                        System.out.println("read " + authors.nextAuthorId(new AuthorId(7)));
+                    }
+                }
+                """
+        );
+        write(
+            "src/main/java/com/example/app/OneRowExecutor.java",
+            """
+                package com.example.app;
+
+                import org.sqlcj.runtime.QueryExecutor;
+                import org.sqlcj.runtime.RowMapper;
+
+                import java.lang.reflect.Proxy;
+                import java.sql.ResultSet;
+                import java.sql.SQLException;
+                import java.util.List;
+                import java.util.Optional;
+
+                /** Prints the arguments of a query and maps a row of one value. */
+                final class OneRowExecutor implements QueryExecutor {
+
+                    private final ResultSet row;
+
+                    OneRowExecutor(Object value) {
+                        this.row = (ResultSet) Proxy.newProxyInstance(
+                            ResultSet.class.getClassLoader(),
+                            new Class<?>[] {ResultSet.class},
+                            (proxy, method, arguments) -> {
+                                if (method.getName().equals("getObject")) {
+                                    return value;
+                                }
+
+                                throw new UnsupportedOperationException(method.getName());
+                            }
+                        );
+                    }
+
+                    @Override
+                    public <T> T queryOne(String repository, String query, String sql,
+                            List<?> parameters, RowMapper<T> mapper) {
+                        System.out.println("bound " + parameters);
+
+                        try {
+                            return mapper.map(row);
+                        } catch (SQLException e) {
+                            throw new IllegalStateException(e);
+                        }
+                    }
+
+                    @Override
+                    public <T> Optional<T> queryOptional(String repository, String query,
+                            String sql, List<?> parameters, RowMapper<T> mapper) {
+                        throw new UnsupportedOperationException(query);
+                    }
+
+                    @Override
+                    public <T> List<T> queryMany(String repository, String query, String sql,
+                            List<?> parameters, RowMapper<T> mapper) {
+                        throw new UnsupportedOperationException(query);
+                    }
+
+                    @Override
+                    public int execute(String repository, String query, String sql,
+                            List<?> parameters) {
+                        throw new UnsupportedOperationException(query);
+                    }
+
+                    @Override
+                    public int[] executeBatch(String repository, String query, String sql,
+                            List<? extends List<?>> batch) {
+                        throw new UnsupportedOperationException(query);
+                    }
+                }
+                """
+        );
+
+        BuildResult result = build("runApp");
+
+        assertEquals(TaskOutcome.SUCCESS, outcome(result));
+        assertTrue(result.getOutput().contains("bound [7]"), result.getOutput());
+        assertTrue(result.getOutput().contains("read AuthorId[value=8]"), result.getOutput());
+    }
+
     @Test
     void shouldFailOnConflictingConfigurationFiles() throws Exception {
         write("settings.gradle.kts", "rootProject.name = \"sqlcj-conflicting-configuration\"\n");

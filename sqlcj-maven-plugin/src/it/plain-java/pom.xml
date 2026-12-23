@@ -11,10 +11,11 @@
     <!--
         A plain-Java consumer of the staged sqlcj artifacts. It imports the
         bill of materials, depends on the runtime alone, generates its sources
-        with the sqlcj Maven plugin from the 'sqlcj.yaml' beside this file, and
-        runs the generated repository against PostgreSQL in its one test. The
-        '@...@' tokens are replaced with the reactor's values when the invoker
-        clones this project.
+        with the sqlcj Maven plugin from the 'sqlcj.yaml' and the
+        'sqlcj-overrides.yaml' beside this file, and runs the generated
+        repositories against PostgreSQL in its tests. The '@...@' tokens are
+        replaced with the reactor's values when the invoker clones this
+        project.
     -->
 
     <properties>
@@ -49,6 +50,18 @@
         <dependency>
             <groupId>org.sqlcj</groupId>
             <artifactId>sqlcj-runtime</artifactId>
+        </dependency>
+        <!--
+            The application's own JSON library, which a type override names. An
+            application would declare it in the scope it needs. It is 'provided'
+            here so that the runtime classpath the post-build check reads holds
+            only what sqlcj adds.
+        -->
+        <dependency>
+            <groupId>tools.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>@jackson.version@</version>
+            <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
@@ -86,6 +99,16 @@
                         <goals>
                             <goal>generate</goal>
                         </goals>
+                    </execution>
+                    <!-- Type overrides to classes of this project's sources. -->
+                    <execution>
+                        <id>generate-overrides</id>
+                        <goals>
+                            <goal>generate</goal>
+                        </goals>
+                        <configuration>
+                            <configFile>sqlcj-overrides.yaml</configFile>
+                        </configuration>
                     </execution>
                 </executions>
             </plugin>
