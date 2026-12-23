@@ -257,8 +257,8 @@ jobs:
           generated="${project}/build/generated-sources/sqlcj"
           classes="${project}/build/classes/java/main"
           for file in \
-            "${generated}/com/example/app/db/repositories/AuthorRepository.java" \
-            "${classes}/com/example/app/db/repositories/AuthorRepository.class"
+            "${generated}/com/example/app/db/repositories/UserRepository.java" \
+            "${classes}/com/example/app/db/repositories/UserRepository.class"
           do
             if [ ! -f "${file}" ]; then
               echo "the Gradle build left no ${file}"

@@ -223,7 +223,7 @@ jobs:
             "-PsqlcjVersion=${SQLCJ_STAGED_VERSION}" \
             --project-dir "${project}" \
             build
-          report="${project}/build/test-results/test/TEST-com.example.app.AuthorRepositoryTest.xml"
+          report="${project}/build/test-results/test/TEST-com.example.app.AppTest.xml"
           if [ ! -f "${report}" ]; then
             echo "the build left no test report at ${report}"
             exit 1

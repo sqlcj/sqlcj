@@ -1,83 +1,102 @@
 # sqlcj
 
-sqlcj is a SQL compiler and type-safe Java code generator for PostgreSQL,
-inspired by [sqlc](https://github.com/sqlc-dev/sqlc).
+[![Tests](https://github.com/sqlcj/sqlcj/actions/workflows/tests.yml/badge.svg)](https://github.com/sqlcj/sqlcj/actions/workflows/tests.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-You write a PostgreSQL schema snapshot and named SQL queries. sqlcj analyzes
-them against the schema and generates one readable Java repository per query
-group, with typed parameters and typed result records, which runs through a
-small JDBC runtime. It is not an ORM, a migration tool, or a query builder: it
-runs no migration, inspects no live database, builds no SQL at run time, and
-leaves the SQL visible and owned by the application.
+sqlcj generates type-safe Java code from your PostgreSQL queries.
 
-## Three files
+You write a query and give it a name:
 
-```yaml
-# sqlcj.yaml
-version: "1"
-sql:
-  - name: Author
-    schema: sql/migrations
-    queries: sql/queries.sql
-java:
-  package: com.example.app.db
-  out: target/generated-sources/sqlcj
-```
-
+<!-- example: sqlcj-maven-plugin/src/it/quickstart/sql/queries.sql -->
 ```sql
--- sql/queries.sql
--- name: CreateAuthor :one
-INSERT INTO authors (name, bio)
-VALUES (:name, :bio)
-RETURNING *;
+-- name: FindUserByEmail :optional
+SELECT *
+FROM users
+WHERE email = :email;
 ```
 
+You call it as a Java method:
+
+<!-- example: sqlcj-maven-plugin/src/it/quickstart/src/test/java/com/example/app/AppTest.java -->
 ```java
-AuthorRepository authors = new AuthorRepository(new JdbcQueryExecutor(dataSource));
-AuthorsRow ada = authors.createAuthor("Ada Lovelace", "First programmer");
+Optional<UsersRow> user = userRepository.findUserByEmail("ada@example.com");
 ```
 
-`AuthorsRow` is generated from the `authors` table, with its column order and
-nullability, and each query of the file is one method of `AuthorRepository`.
+sqlcj generates `UserRepository` from your queries and the record `UsersRow`
+from your `users` table.
 
-## Setup
+## Why sqlcj
 
-- **Maven:** import `org.sqlcj:sqlcj-bom`, depend on `org.sqlcj:sqlcj-runtime`,
-  and bind the `generate` goal of `org.sqlcj:sqlcj-maven-plugin`. It runs in the
-  `generate-sources` phase and registers its output as a source root, so
-  `mvn compile` is the whole generation step.
-- **Spring Boot 4:** depend on `org.sqlcj:sqlcj-spring-boot-starter` instead of
-  the runtime. It configures one executor over the application's `DataSource`
-  and registers the repositories as beans, so they are injected like any other
-  bean and `@Transactional` commits or rolls back their writes.
-- **Gradle 8.14+:** apply the plugin id `org.sqlcj` and depend on
-  `org.sqlcj:sqlcj-runtime` through the bill of materials as a platform.
-  Applying it registers the `generateSqlcj` task and adds its output to the main
-  source set, so `gradle build` generates and compiles.
+- **Your SQL stays SQL.** There is no ORM and no query builder to learn.
+- **Mistakes fail the build.** A misspelled column stops the build, before your
+  application runs.
+- **Types come from your schema.** Parameters and results have the Java types
+  and the nullability of your columns.
+- **The code is yours to read.** You get plain Java classes and records, which
+  run on JDBC.
+- **It fits your build.** There are plugins for Maven and Gradle, and a starter
+  for Spring Boot 4.
 
-Java 17 or later is required, behavior is verified against PostgreSQL 16, and
-sqlcj is pre-release at `0.1.0-SNAPSHOT`, so its artifacts are built from here.
+sqlcj reads your schema from SQL files. It does not connect to your database
+and does not run your migrations.
+
+## Install
+
+You need Java 17 or later. With Maven, add the runtime to your dependencies:
+
+<!-- example: sqlcj-maven-plugin/src/it/quickstart/pom.xml -->
+```xml
+<dependency>
+    <groupId>org.sqlcj</groupId>
+    <artifactId>sqlcj-runtime</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+</dependency>
+```
+
+Then add the plugin to your build:
+
+<!-- example: sqlcj-maven-plugin/src/it/quickstart/pom.xml -->
+```xml
+<plugin>
+    <groupId>org.sqlcj</groupId>
+    <artifactId>sqlcj-maven-plugin</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <executions>
+        <execution>
+            <goals>
+                <goal>generate</goal>
+            </goals>
+        </execution>
+    </executions>
+</plugin>
+```
+
+sqlcj is pre-release: until version 0.1.0 is published, you
+[build it from source](docs/quickstart.md#install-sqlcj).
+
+The [quickstart](docs/quickstart.md) shows the remaining steps, and the same for
+Gradle.
 
 ## Documentation
 
-- [Getting started](docs/index.md) — requirements, installing the artifacts,
-  `sqlcj.yaml`, the query file, the commands, and the generated code.
-- [Writing queries](docs/writing-queries.md) — the accepted query forms,
-  parameters and nullness, parameter records and groups, criteria queries,
-  batches, transactions, the runtime exceptions, and testing.
-- [Spring Boot](docs/spring-boot.md) — the starter, injected repositories,
-  `@Transactional`, Spring's exceptions, and the configuration without the
-  starter.
-- [PostgreSQL](docs/postgresql.md) — the column types, the schema input from
-  migrations and dumps, and what is not supported.
+- [Quickstart](docs/quickstart.md): run your first query.
+- [Getting started](docs/index.md): the configuration file, the commands, and
+  the generated code.
+- [Writing queries](docs/writing-queries.md): parameters, results, batches, and
+  transactions.
+- [Spring Boot](docs/spring-boot.md): injected repositories and
+  `@Transactional`.
+- [PostgreSQL](docs/postgresql.md): supported types, schema files, and what is
+  not supported.
+- [Application architecture](docs/guides/application-architecture.md): where the
+  generated code belongs in your application.
 
-## Project status
+## Contributing
 
-sqlcj is pre-release. No artifact has been published to Maven Central, the
-Gradle Plugin Portal, or any other public repository yet, so every artifact a
-project uses is built from this repository, and there is no release procedure
-yet either.
+Bug reports, ideas, and pull requests are welcome.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to build and test sqlcj.
 
 ## License
 
-sqlcj is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
+sqlcj is licensed under the [Apache License 2.0](LICENSE). It is inspired by
+[sqlc](https://github.com/sqlc-dev/sqlc).
