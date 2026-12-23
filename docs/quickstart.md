@@ -251,7 +251,7 @@ docker rm -f -v sqlcj-quickstart
 
 ## Next steps
 
-- [Writing queries](writing-queries.md) shows more kinds of queries.
-- [Spring Boot](spring-boot.md) shows how to inject a repository.
+- [Writing queries](guides/writing-queries.md) shows more kinds of queries.
+- [Spring Boot](guides/spring-boot.md) shows how to inject a repository.
 - [Application architecture](guides/application-architecture.md) shows where the
   generated code belongs in a larger application.

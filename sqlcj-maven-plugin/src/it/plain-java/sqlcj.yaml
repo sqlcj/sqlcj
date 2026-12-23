@@ -1,18 +1,21 @@
 version: "1"
 sql:
-  - name: Author
+  - name: User
     schema: sql/migrations
-    queries: sql/queries.sql
-  - name: Author
+    queries: sql/users.sql
+  - name: Order
     schema: sql/migrations
-    queries: sql/catalog.sql
+    queries: sql/orders.sql
+  - name: User
+    schema: sql/migrations
+    queries: sql/admin.sql
     java:
-      package: com.example.app.catalog.adapter.persistence
-  - name: Book
+      package: com.example.app.admin.db
+  - name: Order
     schema: sql/migrations
-    queries: sql/lending.sql
+    queries: sql/billing.sql
     java:
-      package: com.example.app.lending.adapter.persistence
+      package: com.example.app.billing.db
 java:
   package: com.example.app.db
   out: target/generated-sources/sqlcj

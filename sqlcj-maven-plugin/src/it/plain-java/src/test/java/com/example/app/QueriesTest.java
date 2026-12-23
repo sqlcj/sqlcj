@@ -1,0 +1,230 @@
+package com.example.app;
+
+import com.example.app.db.enums.OrderStatus;
+import com.example.app.db.repositories.OrderRepository;
+import com.example.app.db.repositories.OrderRepository.InsertOrdersParams;
+import com.example.app.db.repositories.OrderRepository.Page;
+import com.example.app.db.repositories.UserRepository;
+import com.example.app.db.repositories.UserRepository.CountOrdersByUserResult;
+import com.example.app.db.repositories.UserRepository.ListUsersWithOrdersResult;
+import com.example.app.db.rows.OrdersRow;
+import com.example.app.db.rows.UsersRow;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.sqlcj.runtime.JdbcQueryExecutor;
+import org.sqlcj.runtime.exception.ForeignKeyViolationException;
+import org.sqlcj.runtime.exception.NotNullViolationException;
+import org.sqlcj.runtime.exception.QueryCardinalityException;
+
+import java.math.BigDecimal;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Runs the calls that the guides on queries, filters, and writes show, and the
+ * repositories of the three packages the sqlcj Maven plugin generated from this
+ * project's {@code sqlcj.yaml}, against PostgreSQL.
+ */
+class QueriesTest {
+
+    private JdbcQueryExecutor executor;
+
+    private UserRepository userRepository;
+
+    private OrderRepository orderRepository;
+
+    private UsersRow ada;
+
+    private UsersRow grace;
+
+    @BeforeEach
+    void createUsers() throws Exception {
+        executor = new JdbcQueryExecutor(TestDatabase.empty());
+        userRepository = new UserRepository(executor);
+        orderRepository = new OrderRepository(executor);
+        ada = userRepository.createUser("Ada Lovelace", "ada@example.com");
+        grace = userRepository.createUser("Grace Hopper", "grace@example.com");
+    }
+
+    @Test
+    void shouldReadRows() {
+        UsersRow user = userRepository.getUser(1L);
+        Optional<UsersRow> found = userRepository.findUserByEmail("ada@example.com");
+        List<UsersRow> users = userRepository.listUsers();
+        List<String> emails = userRepository.listEmails();
+
+        assertEquals(ada, user);
+        assertEquals(Optional.of(ada), found);
+        assertEquals(List.of(ada, grace), users);
+        assertEquals(List.of("ada@example.com", "grace@example.com"), emails);
+        assertThrows(QueryCardinalityException.class, () -> userRepository.getUser(-1L));
+        assertEquals(Optional.empty(), userRepository.findUserByEmail("nobody@example.com"));
+        assertEquals(List.of(grace), userRepository.listUsersByIds(List.of(grace.id(), -1L)));
+        assertEquals(List.of(), userRepository.listUsersByIds(List.of()));
+    }
+
+    @Test
+    void shouldReadJoinedRows() {
+        OrdersRow order = orderRepository.createOrder(ada.id(), new BigDecimal("9.99"));
+
+        for (CountOrdersByUserResult result : userRepository.countOrdersByUser()) {
+            System.out.println(result.name() + ": " + result.orders());
+        }
+
+        assertEquals(
+            List.of(new CountOrdersByUserResult("Ada Lovelace", 1L), new CountOrdersByUserResult("Grace Hopper", 0L)),
+            userRepository.countOrdersByUser()
+        );
+        assertEquals(
+            List.of(new ListUsersWithOrdersResult(ada, order), new ListUsersWithOrdersResult(grace, null)),
+            userRepository.listUsersWithOrders()
+        );
+    }
+
+    @Test
+    void shouldFilterOnlyByWhatIsGiven() {
+        List<UsersRow> matching = userRepository.searchUsers("love");
+        List<UsersRow> all = userRepository.searchUsers(null);
+
+        assertEquals(List.of(ada), matching);
+        assertEquals(List.of(ada, grace), all);
+    }
+
+    @Test
+    void shouldFilterSortAndPageOrders() {
+        OrdersRow first = orderRepository.createOrder(ada.id(), new BigDecimal("20.00"));
+        OrdersRow second = orderRepository.createOrder(ada.id(), new BigDecimal("9.99"));
+        OrdersRow third = orderRepository.createOrder(ada.id(), new BigDecimal("15.00"));
+
+        orderRepository.createOrder(grace.id(), new BigDecimal("50.00"));
+        orderRepository.setOrderStatus(OrderStatus.SHIPPED, second.id());
+        second = orderRepository.getOrder(second.id());
+
+        List<OrdersRow> unshipped = orderRepository.listOrdersByStatus(
+            List.of(OrderStatus.OPEN, OrderStatus.PAID));
+        List<OrdersRow> cheapestFirst = orderRepository.listOrdersSorted("total");
+        List<OrdersRow> secondPage = orderRepository.listOrders(new Page(2, 2));
+
+        assertEquals(3, unshipped.size());
+        assertEquals(4, orderRepository.listOrdersByStatus(null).size());
+        assertEquals(0, orderRepository.listOrdersByStatus(List.of()).size());
+        assertEquals(second, cheapestFirst.get(0));
+        assertEquals(second, orderRepository.listOrdersSorted("status").get(3));
+        assertEquals(first, orderRepository.listOrdersSorted("unknown").get(0));
+        assertThrows(NullPointerException.class, () -> orderRepository.listOrdersSorted(null));
+        assertEquals(List.of(third.id(), 4L), secondPage.stream().map(OrdersRow::id).toList());
+
+        Long userId = ada.id();
+        List<OrderStatus> statuses = List.of(OrderStatus.OPEN);
+        BigDecimal minTotal = new BigDecimal("10.00");
+
+        List<OrdersRow> orders = orderRepository.searchOrders(
+            userId, statuses, minTotal, "total", new Page(20, 0));
+        long total = orderRepository.countSearchedOrders(userId, statuses, minTotal);
+
+        assertEquals(List.of(third, first), orders);
+        assertEquals(2, total);
+        assertEquals(3, orderRepository.searchOrders(userId, null, null, "id", new Page(20, 0)).size());
+        assertEquals(3, orderRepository.countSearchedOrders(userId, null, null));
+    }
+
+    @Test
+    void shouldWriteSingleRows() {
+        UsersRow user = userRepository.createUser("Alan Turing", "alan@example.com");
+        int renamed = userRepository.renameUser("Alan M. Turing", user.id());
+        UsersRow saved = userRepository.saveUser("Alan", "alan@example.com");
+
+        assertNotNull(user.createdAt());
+        assertEquals(1, renamed);
+        assertEquals(0, userRepository.renameUser("Nobody", -1L));
+        assertEquals(new UsersRow(user.id(), "Alan", user.email(), user.createdAt()), saved);
+
+        OrdersRow order = orderRepository.createOrder(user.id(), new BigDecimal("9.99"));
+
+        assertEquals(OrderStatus.OPEN, order.status());
+        assertNull(order.updatedAt());
+        assertEquals(1, orderRepository.setOrderStatus(OrderStatus.PAID, order.id()));
+        assertEquals(OrderStatus.PAID, orderRepository.getOrder(order.id()).status());
+        assertNotNull(orderRepository.getOrder(order.id()).updatedAt());
+        assertEquals(1, orderRepository.deleteOrder(order.id()));
+        assertEquals(0, orderRepository.deleteOrder(order.id()));
+    }
+
+    @Test
+    void shouldWriteManyRows() {
+        int[] counts = orderRepository.insertOrders(List.of(
+            new InsertOrdersParams(1L, new BigDecimal("9.99")),
+            new InsertOrdersParams(2L, new BigDecimal("20.00"))));
+
+        int count = orderRepository.importOrders(
+            List.of(1L, 2L),
+            List.of(new BigDecimal("9.99"), new BigDecimal("20.00")));
+
+        assertArrayEquals(new int[] {1, 1}, counts);
+        assertEquals(2, count);
+        assertEquals(4, orderRepository.listOrdersByStatus(null).size());
+
+        // A failed row stores none of either form.
+        assertThrows(ForeignKeyViolationException.class, () -> orderRepository.insertOrders(List.of(
+            new InsertOrdersParams(1L, BigDecimal.ONE),
+            new InsertOrdersParams(-1L, BigDecimal.ONE))));
+        assertThrows(ForeignKeyViolationException.class, () -> orderRepository.importOrders(
+            List.of(1L, -1L),
+            List.of(BigDecimal.ONE, BigDecimal.ONE)));
+
+        // A shorter list, and a null element, become a NULL that the table rejects.
+        assertThrows(NotNullViolationException.class, () -> orderRepository.importOrders(
+            List.of(1L, 2L),
+            List.of(BigDecimal.ONE)));
+        assertThrows(NotNullViolationException.class, () -> orderRepository.importOrders(
+            List.of(1L),
+            Arrays.asList((BigDecimal) null)));
+        assertThrows(NullPointerException.class, () -> new InsertOrdersParams(1L, null));
+        assertEquals(4, orderRepository.listOrdersByStatus(null).size());
+    }
+
+    /**
+     * The equally named repositories of the two other packages run beside the
+     * first ones, each over its own package's row record and enum.
+     */
+    @Test
+    void shouldRunTheRepositoriesOfTheOtherPackages() {
+        var adminUserRepository = new com.example.app.admin.db.repositories.UserRepository(executor);
+        var billingOrderRepository = new com.example.app.billing.db.repositories.OrderRepository(executor);
+
+        List<com.example.app.admin.db.rows.UsersRow> page = adminUserRepository.listUserPage(1, 1);
+
+        assertEquals(1, page.size());
+        assertEquals(grace.id(), page.get(0).id());
+        assertEquals(1, adminUserRepository.replaceUserEmail(ada.id(), "lovelace@example.com"));
+        assertTrue(userRepository.findUserByEmail("lovelace@example.com").isPresent());
+        assertEquals(2, adminUserRepository.countUsers());
+
+        com.example.app.billing.db.rows.OrdersRow order = billingOrderRepository.createDetailedOrder(
+            ada.id(),
+            new BigDecimal("9.99"),
+            com.example.app.billing.db.enums.OrderStatus.PAID,
+            List.of("gift", "express"),
+            "{\"box\": 1}"
+        );
+
+        assertEquals(com.example.app.billing.db.enums.OrderStatus.PAID, order.status());
+        assertEquals(List.of("gift", "express"), order.tags());
+        assertEquals("{\"box\": 1}", order.details());
+        assertEquals(
+            List.of(2L, 3L),
+            billingOrderRepository.importOrders(
+                List.of(ada.id(), grace.id()),
+                List.of(BigDecimal.ONE, BigDecimal.TEN)
+            )
+        );
+    }
+}

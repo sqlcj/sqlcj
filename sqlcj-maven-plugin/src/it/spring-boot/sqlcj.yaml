@@ -1,11 +1,11 @@
 version: "1"
 sql:
-  - name: Author
+  - name: User
     schema: sql/migrations
-    queries: sql/authors.sql
-  - name: Book
+    queries: sql/users.sql
+  - name: Order
     schema: sql/migrations
-    queries: sql/books.sql
+    queries: sql/orders.sql
 java:
   package: com.example.app.db
   out: target/generated-sources/sqlcj

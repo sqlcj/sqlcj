@@ -50,7 +50,22 @@ class DocumentedExamplesTest {
     private static final Pattern TOKEN = Pattern.compile("@([a-z][a-z.-]*)@");
 
     @ParameterizedTest
-    @ValueSource(strings = { "README.md", "docs/index.md", QUICKSTART_PAGE, "docs/guides/application-architecture.md" })
+    @ValueSource(
+        strings = {
+            "README.md",
+            "docs/index.md",
+            QUICKSTART_PAGE,
+            "docs/guides/writing-queries.md",
+            "docs/guides/filters-sorting-pagination.md",
+            "docs/guides/inserts-updates-batches.md",
+            "docs/guides/transactions.md",
+            "docs/guides/type-overrides.md",
+            "docs/guides/spring-boot.md",
+            "docs/guides/testing.md",
+            "docs/guides/checking-in-ci.md",
+            "docs/guides/application-architecture.md"
+        }
+    )
     void shouldShowWhatTheExampleFilesHold(String page) throws Exception {
         List<Block> blocks = blocks(page);
 

@@ -11,9 +11,10 @@
     <!--
         A Spring Boot consumer of the staged sqlcj artifacts. It depends on the
         starter alone, generates its sources with the sqlcj Maven plugin from
-        the 'sqlcj.yaml' beside this file, and its one test starts the
-        application against PostgreSQL. The '@...@' tokens are replaced with
-        the reactor's values when the invoker clones this project.
+        the 'sqlcj.yaml' beside this file, and its two tests start the
+        application against PostgreSQL, with the starter's auto-configuration
+        and without it. The '@...@' tokens are replaced with the reactor's
+        values when the invoker clones this project.
 
         Each invocation of 'invoker.properties' supplies its own
         'spring-boot.version', which this POM never declares, and writes its

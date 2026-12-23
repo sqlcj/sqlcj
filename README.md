@@ -82,12 +82,15 @@ Gradle.
 - [Quickstart](docs/quickstart.md): run your first query.
 - [Overview](docs/index.md): what sqlcj does, when not to use it, and what you
   need.
-- [Writing queries](docs/writing-queries.md): parameters, results, batches, and
-  transactions.
-- [Spring Boot](docs/spring-boot.md): injected repositories and
-  `@Transactional`.
-- [Application architecture](docs/guides/application-architecture.md): where the
-  generated code belongs in your application.
+- Guides: [writing queries](docs/guides/writing-queries.md),
+  [filters, sorting, and pagination](docs/guides/filters-sorting-pagination.md),
+  [inserts, updates, and batches](docs/guides/inserts-updates-batches.md),
+  [transactions](docs/guides/transactions.md),
+  [type overrides](docs/guides/type-overrides.md),
+  [Spring Boot](docs/guides/spring-boot.md),
+  [testing](docs/guides/testing.md),
+  [checking in CI](docs/guides/checking-in-ci.md), and
+  [application architecture](docs/guides/application-architecture.md).
 - Reference: [configuration](docs/reference/configuration.md),
   [queries](docs/reference/queries.md),
   [generated code](docs/reference/generated-code.md),

@@ -5,7 +5,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 public final class JsonNodeConverter implements ValueConverter<String, JsonNode> {
-
     @Override
     public JsonNode fromDatabase(String value) {
         return JsonMapper.shared().readTree(value);
