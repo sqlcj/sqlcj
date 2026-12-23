@@ -110,6 +110,13 @@ def entriesUnder = { List<File> classpath, String directory ->
         it.name.startsWith('TEST-') && it.name.endsWith('.xml')
     }
 
+    // Both tests ran, with the starter and without it.
+    ['app.AppTest', 'config.SqlcjConfigurationTest'].each { test ->
+        if (!reports.any { it.name == "TEST-com.example.${test}.xml" }) {
+            fail("${test} left no report in ${reportsDirectory}")
+        }
+    }
+
     int tests = 0
     int failures = 0
     int errors = 0
@@ -140,7 +147,7 @@ def entriesUnder = { List<File> classpath, String directory ->
 }
 
 // The plugin generated both repositories.
-['AuthorRepository', 'BookRepository'].each { repository ->
+['UserRepository', 'OrderRepository'].each { repository ->
     File source = new File(
         basedir,
         "target/generated-sources/sqlcj/com/example/app/db/repositories/${repository}.java"

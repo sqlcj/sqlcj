@@ -112,7 +112,7 @@ jobs:
           java -jar "sqlcj-compiler/target/sqlcj-compiler-${SQLCJ_VERSION}.jar" \
             generate --config "${work}/sqlcj.yaml"
           generated="${work}/target/generated-sources/sqlcj"
-          repository="${generated}/com/example/app/db/repositories/AuthorRepository.java"
+          repository="${generated}/com/example/app/db/repositories/UserRepository.java"
           if [ ! -f "${repository}" ]; then
             echo "the command line tool generated no repository at ${repository}"
             exit 1
@@ -135,7 +135,7 @@ jobs:
             -classpath "${classpath}" \
             -d "${work}/classes" \
             "@${work}/sources.txt"
-          class="${work}/classes/com/example/app/db/repositories/AuthorRepository.class"
+          class="${work}/classes/com/example/app/db/repositories/UserRepository.class"
           if [ ! -f "${class}" ]; then
             echo "compiling the generated sources wrote no ${class}"
             exit 1
@@ -180,8 +180,8 @@ jobs:
           mvn --batch-mode --no-transfer-progress -f "${project}/pom.xml" compile
           generated="${project}/target/generated-sources/sqlcj"
           for file in \
-            "${generated}/com/example/app/db/repositories/AuthorRepository.java" \
-            "${project}/target/classes/com/example/app/db/repositories/AuthorRepository.class"
+            "${generated}/com/example/app/db/repositories/UserRepository.java" \
+            "${project}/target/classes/com/example/app/db/repositories/UserRepository.class"
           do
             if [ ! -f "${file}" ]; then
               echo "the Maven plugin's build left no ${file}"

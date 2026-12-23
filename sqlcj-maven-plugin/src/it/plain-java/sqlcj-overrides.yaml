@@ -3,16 +3,16 @@
 # also compiled against the runtime alone.
 version: "1"
 sql:
-  - name: Library
+  - name: User
     schema: sql/migrations
     queries: sql/overrides.sql
 java:
-  package: com.example.app.overrides
+  package: com.example.app.account.db
   out: target/generated-sources/sqlcj
   overrides:
+    - column: [users.id, orders.user_id]
+      javaType: com.example.app.UserId
+      converter: com.example.app.UserIdConverter
     - type: jsonb
       javaType: tools.jackson.databind.JsonNode
       converter: com.example.app.JsonNodeConverter
-    - column: [authors.id, books.author_id]
-      javaType: com.example.app.AuthorId
-      converter: com.example.app.AuthorIdConverter
