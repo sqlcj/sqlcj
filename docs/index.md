@@ -122,7 +122,7 @@ binds version 3.1, which ignores `maven.compiler.release`.
 
 ## 3. `sqlcj.yaml`
 
-The configuration has eleven fields, all of them here:
+Every field but the optional `java.overrides` is here:
 
 ```yaml
 # The configuration contract version. The one accepted value is "1".
@@ -150,9 +150,32 @@ java:
   out: target/generated-sources/sqlcj
 ```
 
-It is named `sqlcj.yaml` or `sqlcj.yml` and lies in the project's base directory;
-holding both names, or neither, ends the run with one diagnostic, and a relative
-path inside it is resolved against its own directory.
+`java.overrides` makes the generated code use Java types of your own:
+
+```yaml
+java:
+  package: com.example.app.db
+  out: target/generated-sources/sqlcj
+  overrides:
+    # A PostgreSQL type, or an enum type or a domain of the schema.
+    - type: jsonb
+      # The Java type to use, and the class that converts to and from it.
+      javaType: com.example.app.Json
+      converter: com.example.app.JsonConverter
+    # Or one table.column, or a list of them, instead of a type.
+    - column: [users.id, orders.user_id]
+      javaType: com.example.app.UserId
+      converter: com.example.app.UserIdConverter
+```
+
+An entry's `java` block accepts `overrides` too. The classes it names are the
+application's own; [Your own Java types](writing-queries.md#your-own-java-types)
+shows how to write them, and [Type overrides](postgresql.md#type-overrides)
+states what an override reaches.
+
+The file is named `sqlcj.yaml` or `sqlcj.yml` and lies in the project's base
+directory; holding both names, or neither, ends the run with one diagnostic, and
+a relative path inside it is resolved against its own directory.
 
 ## 4. The schema
 

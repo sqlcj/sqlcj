@@ -533,6 +533,87 @@ public enum TaskStatus { OPEN, IN_PROGRESS, DONE }  // value(), fromValue(String
   its SQL, `Defined at <path>:<line>`, and one tag per parameter, result, and
   raised exception.
 
+### Your own Java types
+
+A type override makes generated code use a class of the application, such as a
+`UserId` instead of a `Long`. For this table and query:
+
+```sql
+CREATE TABLE users
+(
+    id   BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL
+);
+```
+
+```sql
+-- name: GetUser :one
+SELECT *
+FROM users
+WHERE id = :id;
+```
+
+name the column, the Java type, and its converter in `sqlcj.yaml`:
+
+```yaml
+java:
+  package: com.example.app.db
+  out: target/generated-sources/sqlcj
+  overrides:
+    - column: users.id
+      javaType: com.example.app.UserId
+      converter: com.example.app.UserIdConverter
+```
+
+Write both classes in `src/main/java`:
+
+```java
+package com.example.app;
+
+public record UserId(long value) {
+}
+```
+
+```java
+package com.example.app;
+
+import org.sqlcj.runtime.type.ValueConverter;
+
+public final class UserIdConverter implements ValueConverter<Long, UserId> {
+    @Override
+    public UserId fromDatabase(Long value) {
+        return new UserId(value);
+    }
+
+    @Override
+    public Long toDatabase(UserId value) {
+        return value.value();
+    }
+}
+```
+
+The generated repository then takes and returns a `UserId`:
+
+```java
+UsersRow user = userRepository.getUser(new UserId(1));
+UserId id = user.id();
+```
+
+- The first type argument of `ValueConverter` is the Java type sqlcj uses
+  without the override, listed under
+  [Column types](postgresql.md#column-types): `Long` for a `BIGINT`, `String`
+  for a `JSONB`, and the generated enum for an enum type. For an array it is the
+  element's type.
+- A converter never receives `null` and must not return it. A SQL `NULL` stays
+  `null` without a conversion.
+- A converter needs a public no-argument constructor. Each repository creates
+  one instance and shares it between threads, so it must be thread-safe.
+- Generation rejects an unknown type, an unknown column, and a malformed class
+  name. It runs before your classes are compiled, so a missing class or a
+  converter of the wrong types is reported by `javac`, in the generated file.
+
+[Type overrides](postgresql.md#type-overrides) states what an override reaches.
+
 ### One package per domain
 
 An application split into domains can generate each domain's persistence code
