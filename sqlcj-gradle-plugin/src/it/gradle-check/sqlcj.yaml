@@ -1,7 +1,7 @@
 version: "1"
 sql:
-  - name: Author
-    schema: sql/migrations
+  - name: User
+    schema: sql/schema.sql
     queries: sql/queries.sql
 java:
   package: com.example.app.db
