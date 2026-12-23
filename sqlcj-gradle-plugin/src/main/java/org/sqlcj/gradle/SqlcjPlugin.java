@@ -33,7 +33,9 @@ import java.util.Set;
  * <p>Applying this plugin applies Gradle's {@code java} plugin, registers the
  * {@code generateSqlcj} task, and adds the directory that task writes to the
  * main source set, so a project that holds a sqlcj configuration file needs no
- * further configuration to generate and compile.
+ * further configuration to generate and compile. The {@code checkSqlcj} and
+ * {@code diffSqlcj} tasks it also registers run only when a build asks for
+ * them.
  */
 public class SqlcjPlugin implements Plugin<Project> {
 
@@ -42,6 +44,10 @@ public class SqlcjPlugin implements Plugin<Project> {
     public static final String COMPILER_CONFIGURATION_NAME = "sqlcjCompiler";
 
     public static final String GENERATE_TASK_NAME = "generateSqlcj";
+
+    public static final String CHECK_TASK_NAME = "checkSqlcj";
+
+    public static final String DIFF_TASK_NAME = "diffSqlcj";
 
     private static final String GROUP_ID = "org.sqlcj";
 
@@ -88,17 +94,32 @@ public class SqlcjPlugin implements Plugin<Project> {
             })
         );
 
+        TaskProvider<CheckSqlcj> check = project.getTasks()
+            .register(CHECK_TASK_NAME, CheckSqlcj.class, task -> {
+                task.setGroup(LifecycleBasePlugin.VERIFICATION_GROUP);
+                task.setDescription("Checks this project's SQL without writing files.");
+                configure(task, layout, compilerClasspath);
+            });
+
+        TaskProvider<DiffSqlcj> diff = project.getTasks()
+            .register(DIFF_TASK_NAME, DiffSqlcj.class, task -> {
+                task.setGroup(LifecycleBasePlugin.VERIFICATION_GROUP);
+                task.setDescription("Fails if this project's generated Java sources are stale.");
+                configure(task, layout, compilerClasspath);
+            });
+
         TaskProvider<GenerateSqlcj> generate = project.getTasks()
             .register(GENERATE_TASK_NAME, GenerateSqlcj.class, task -> {
                 task.setGroup(LifecycleBasePlugin.BUILD_GROUP);
                 task.setDescription("Generates Java sources from this project's SQL.");
-                task.getConfigFile().fileProvider(layout.map(value -> new File(value.configFile())));
-                task.getSqlSources().from(layout.map(SqlcjPlugin::sqlSources));
-                task.getCompilerClasspath().from(compilerClasspath);
+                configure(task, layout, compilerClasspath);
                 task.getPluginVersion().set(pluginVersion);
                 task.getRuntimeVersion().set(runtimeVersion(project));
                 task.getOutputDirectory()
                     .fileProvider(layout.map(value -> new File(value.outputDirectory())));
+                // Both tasks read the output directory as it was before this
+                // build, which generating would replace.
+                task.mustRunAfter(check, diff);
             });
 
         // The generated directory is a source directory of the main source
@@ -110,6 +131,17 @@ public class SqlcjPlugin implements Plugin<Project> {
             .getSourceSets()
             .named(SourceSet.MAIN_SOURCE_SET_NAME)
             .configure(sourceSet -> sourceSet.getJava().srcDir(generate));
+    }
+
+    /** Sets what every task that runs the command line tool needs. */
+    private static void configure(
+        SqlcjTask task,
+        Provider<SqlcjLayout> layout,
+        Configuration compilerClasspath
+    ) {
+        task.getConfigFile().fileProvider(layout.map(value -> new File(value.configFile())));
+        task.getSqlSources().from(layout.map(SqlcjPlugin::sqlSources));
+        task.getCompilerClasspath().from(compilerClasspath);
     }
 
     private static List<File> sqlSources(SqlcjLayout layout) {
