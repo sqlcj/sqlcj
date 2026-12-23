@@ -11,7 +11,7 @@ import java.util.List;
  * @param packageName the Java package the group generates into, in place of the
  *     configuration's own {@code java.package}
  * @param overrides the type overrides of this group alone, each of which
- *     replaces the configuration's own override of the same type, and which is
+ *     replaces the configuration's own override of the same type or column, and which is
  *     empty when the field states none
  */
 public record SqlJavaConfig(

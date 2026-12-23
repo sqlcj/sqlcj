@@ -11,16 +11,22 @@ import org.sqlcj.schema.Column;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.DomainType;
 import org.sqlcj.schema.EnumType;
+import org.sqlcj.schema.OverriddenColumn;
+import org.sqlcj.schema.OverriddenDomain;
 import org.sqlcj.schema.OverriddenType;
+import org.sqlcj.schema.OverrideTarget;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.Table;
 import org.sqlcj.schema.View;
+import org.sqlcj.schema.parser.DdlSchemaParser;
 import org.sqlcj.sql.ParsedSql;
 import org.sqlcj.sql.SqlParseException;
 import org.sqlcj.sql.SqlParser;
 import org.sqlcj.type.TypeOverride;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -22209,5 +22215,266 @@ class QueryAnalyzerTest {
         return override == null
             ? "null"
             : override.javaType().substring("com.x.".length());
+    }
+
+    private static final TypeOverride ID = new TypeOverride("com.x.Id", "com.x.IdConverter");
+
+    private static final TypeOverride EMAIL = new TypeOverride("com.x.Email", "com.x.EmailConverter");
+
+    private static final TypeOverride LABEL = new TypeOverride("com.x.Label", "com.x.LabelConverter");
+
+    /**
+     * A schema whose customer ids are overridden column by column, except in
+     * {@code invoices}, and whose {@code email} and {@code labels} domains and
+     * {@code text} type are overridden, while {@code bigint} is not.
+     */
+    private static final Schema ownOverrideSchema = new DdlSchemaParser()
+        .parse(
+            """
+                CREATE DOMAIN email AS text;
+                CREATE DOMAIN work_email AS email;
+                CREATE DOMAIN labels AS text[];
+                CREATE TABLE customers (
+                    id     BIGINT PRIMARY KEY,
+                    email  email NOT NULL,
+                    work   work_email,
+                    labels labels,
+                    name   text,
+                    refs   BIGINT[]
+                );
+                CREATE TABLE orders (id BIGINT PRIMARY KEY, customer_id BIGINT NOT NULL, total BIGINT);
+                CREATE TABLE payments (customer_id BIGINT NOT NULL, paid BIGINT);
+                CREATE TABLE invoices (customer_id BIGINT NOT NULL, due BIGINT);
+                CREATE VIEW contacts AS SELECT id AS customer, email, name FROM customers;
+                CREATE VIEW contact_keys (key, mail) AS SELECT customer, email FROM contacts;
+                """
+        )
+        .withOverrides(
+            Map.of(
+                new OverriddenColumn("Customers", "ID"),
+                ID,
+                new OverriddenColumn("customers", "refs"),
+                ID,
+                new OverriddenColumn("orders", "customer_id"),
+                ID,
+                new OverriddenColumn("payments", "customer_id"),
+                ID,
+                new OverriddenDomain("EMAIL"),
+                EMAIL,
+                new OverriddenDomain("labels"),
+                LABEL,
+                new OverriddenType(ColumnType.TEXT, null, false),
+                TITLE
+            )
+        );
+
+    /**
+     * A direct reference to a column carries the column's own override through
+     * every source, a cast to a domain carries that domain's, two paired columns
+     * keep only an override both have, and every other expression has its
+     * type's.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            // The column itself, and a domain over an overridden domain.
+            "SELECT id, email, work, labels, name, refs FROM customers|Id Email Title Label Title Id",
+            "SELECT c.id AS other FROM customers c|Id",
+            "SELECT c.id FROM orders o LEFT JOIN customers c ON c.id = o.customer_id|Id",
+            // Derived sources, renamed or not, views, and a view over a view.
+            "SELECT * FROM (SELECT id, email AS mail FROM customers) c|Id Email",
+            "WITH c (a) AS (SELECT id FROM customers) SELECT a, 1 AS one FROM c|Id null",
+            "SELECT c.* FROM contacts c|Id Email Title",
+            "SELECT mail, key FROM contact_keys|Email Id",
+            // A returned column.
+            "UPDATE orders SET total = 1 RETURNING customer_id AS c, id|Id null",
+            "DELETE FROM customers RETURNING *|Id Email Title Label Title Id",
+            // An aggregated array takes the override of its elements.
+            "SELECT array_agg(id) AS a, array_agg(email) AS b FROM customers|Id Email",
+            // A cast decides by its own type or domain.
+            "SELECT 'x'::email AS a, email::text AS b, 'x'::work_email AS c, '{}'::labels AS d FROM customers|"
+                + "Email Title Title Label",
+            "SELECT id::bigint AS a FROM customers|null",
+            "UPDATE customers SET name = 'x' RETURNING name::email AS a, email::text AS b|Email Title",
+            // Set operations.
+            "SELECT id FROM customers UNION SELECT customer_id FROM orders|Id",
+            "SELECT id FROM customers UNION SELECT id FROM orders|null",
+            "SELECT customer_id FROM invoices UNION ALL SELECT id FROM customers|null",
+            "SELECT id FROM customers EXCEPT SELECT customer_id FROM invoices|null",
+            "SELECT email FROM customers UNION SELECT name FROM customers|Title",
+            "SELECT id FROM customers UNION SELECT customer_id FROM orders UNION SELECT total FROM orders|null",
+            // Recursive clauses.
+            "WITH RECURSIVE t AS (SELECT id FROM customers UNION ALL SELECT id FROM t) SELECT id FROM t|Id",
+            "WITH RECURSIVE t AS (SELECT id FROM customers UNION ALL SELECT o.id FROM t JOIN orders o "
+                + "ON o.customer_id = t.id) SELECT id FROM t|null",
+            // Merged columns.
+            "SELECT customer_id FROM orders JOIN payments USING (customer_id)|Id",
+            "SELECT customer_id FROM orders JOIN invoices USING (customer_id)|null",
+            "SELECT customer_id FROM invoices JOIN orders USING (customer_id)|null",
+            "SELECT customer_id FROM orders NATURAL JOIN payments|Id",
+            "SELECT customer_id FROM orders NATURAL LEFT JOIN invoices|null",
+            "SELECT o.customer_id FROM orders o JOIN invoices i USING (customer_id)|Id",
+            // Every other expression.
+            "SELECT max(id) AS a, max(email) AS b, COALESCE(id, 1) AS c FROM customers|null Title null",
+            "SELECT CASE WHEN true THEN email ELSE email END AS a FROM customers|Title",
+            "SELECT (SELECT id FROM customers) AS a, (SELECT email FROM customers) AS b|null Title",
+            "SELECT unnest(refs) AS a, unnest(labels) AS b FROM customers|null Title",
+            "SELECT u.a FROM customers c, unnest(c.refs) AS u (a)|null"
+        }
+    )
+    void shouldCarryTheOverrideOfEachResultColumn(String sql, String expected) {
+        assertEquals(
+            expected,
+            ownOverrideModel(sql).columns()
+                .stream()
+                .map(column -> overrideName(column.override()))
+                .collect(Collectors.joining(" "))
+        );
+    }
+
+    /** An embedded row and a returned row carry the overrides of its columns. */
+    @Test
+    void shouldCarryTheOverridesOfTheColumnsOfARow() {
+        QueryModel model = ownOverrideModel(
+            "SELECT o.*, i.* FROM orders o LEFT JOIN invoices i ON i.customer_id = o.customer_id"
+        );
+
+        assertEquals(
+            Arrays.asList(null, ID, null),
+            model.columns().get(0).rowColumns().stream().map(QueryColumn::override).toList()
+        );
+        assertEquals(
+            Arrays.asList(null, null),
+            model.columns().get(1).rowColumns().stream().map(QueryColumn::override).toList()
+        );
+    }
+
+    /**
+     * A parameter compared with, listed with, or written into a column carries
+     * the column's own override, an arithmetic operand its type's, and a
+     * pattern none, and a cast decides by its own type or domain.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "SELECT id FROM customers WHERE id = :p|Id",
+            "SELECT id FROM customers WHERE :p <= id|Id",
+            "SELECT id FROM customers WHERE id IS DISTINCT FROM :p|Id",
+            "SELECT id FROM customers WHERE id IN (:p, 1)|Id",
+            "SELECT id FROM customers WHERE id BETWEEN :p AND 9|Id",
+            "SELECT id FROM customers WHERE id = ANY(:p)|Id",
+            "SELECT id FROM customers WHERE refs = :p|Id",
+            "SELECT id FROM customers WHERE :p = ANY(refs)|Id",
+            "SELECT id FROM customers WHERE :p <> ALL(labels)|Label",
+            "SELECT id FROM customers WHERE email = :p|Email",
+            "SELECT id FROM customers WHERE work = :p|Title",
+            "SELECT key FROM contact_keys WHERE key = :p|Id",
+            "SELECT customer_id FROM orders JOIN payments USING (customer_id) WHERE customer_id = :p|Id",
+            "SELECT customer_id FROM orders JOIN invoices USING (customer_id) WHERE customer_id = :p|null",
+            "SELECT id FROM customers WHERE :p IS NULL OR id = :p|Id",
+            "INSERT INTO orders (id, customer_id) VALUES (1, :p)|Id",
+            "INSERT INTO customers (id, email) SELECT 1, :p|Email",
+            "UPDATE orders SET customer_id = :p|Id",
+            "INSERT INTO payments (customer_id) VALUES (1) ON CONFLICT DO NOTHING RETURNING :p::bigint AS a|null",
+            "SELECT id FROM customers WHERE id + :p > 1|null",
+            "UPDATE orders SET customer_id = customer_id + :p|null",
+            "SELECT id FROM customers WHERE email LIKE :p|null",
+            "SELECT id FROM customers WHERE email ~ :p|null",
+            "SELECT id FROM customers LIMIT :p|null",
+            "SELECT id FROM customers OFFSET :p|null",
+            "SELECT id FROM customers WHERE id = :p::bigint|null",
+            "SELECT id FROM customers WHERE email = :p::text|Title",
+            "SELECT id FROM customers WHERE name = :p::email|Email",
+            "SELECT id FROM customers WHERE email LIKE :p::email|Email",
+            "SELECT id FROM customers WHERE labels = :p::labels|Label",
+            "SELECT id FROM customers GROUP BY id HAVING max(id) = :p|null"
+        }
+    )
+    void shouldCarryTheOverrideOfTheColumnAParameterIsBoundTo(String sql, String expected) {
+        QueryModel model = ownOverrideModel(sql);
+
+        assertEquals(1, model.parameters().size());
+        assertEquals(expected, overrideName(model.parameters().get(0).override()));
+    }
+
+    /** An arithmetic operand takes the override of its type, not its column's. */
+    @Test
+    void shouldCarryTheTypesOverrideOfAnArithmeticOperand() {
+        Schema schema = overriding(
+            Map.of(
+                new OverriddenColumn("orders", "total"),
+                ID,
+                new OverriddenType(ColumnType.BIGINT, null, false),
+                COUNT
+            )
+        );
+
+        assertEquals(
+            List.of(COUNT, ID),
+            ownOverrideModel("UPDATE orders SET total = total - :by WHERE total > :min", schema)
+                .parameters()
+                .stream()
+                .map(QueryParameter::override)
+                .toList()
+        );
+    }
+
+    /** A cast that states another Java type than the column's override conflicts. */
+    @Test
+    void shouldRejectACastOfAPlaceholderAnOverriddenColumnTypes() {
+        assertEquals(
+            "Placeholder :id has conflicting types: Long and Id",
+            assertThrows(
+                UnsupportedOperationException.class,
+                () -> ownOverrideModel("SELECT id FROM customers WHERE :id::bigint IS NULL OR id = :id")
+            )
+                .getMessage()
+        );
+    }
+
+    /** A column's override wins over its domain's, and that over its type's. */
+    @Test
+    void shouldPreferTheOverrideOfTheColumnThenOfTheDomain() {
+        Map<OverrideTarget, TypeOverride> overrides = new HashMap<>(
+            Map.of(
+                new OverriddenColumn("customers", "email"),
+                ID,
+                new OverriddenDomain("email"),
+                EMAIL,
+                new OverriddenType(ColumnType.TEXT, null, false),
+                TITLE
+            )
+        );
+
+        for (TypeOverride expected : List.of(ID, EMAIL, TITLE)) {
+            assertEquals(
+                expected,
+                ownOverrideModel("SELECT email FROM customers", overriding(overrides)).columns()
+                    .get(0)
+                    .override()
+            );
+
+            overrides.values().remove(expected);
+        }
+    }
+
+    private static Schema overriding(Map<OverrideTarget, TypeOverride> overrides) {
+        return ownOverrideSchema.withOverrides(overrides);
+    }
+
+    private QueryModel ownOverrideModel(String sql) {
+        return ownOverrideModel(sql, ownOverrideSchema);
+    }
+
+    private QueryModel ownOverrideModel(String sql, Schema schema) {
+        boolean returns = sql.startsWith("SELECT") || sql.startsWith("WITH") || sql.contains("RETURNING");
+
+        return analyzer.analyze(
+            new Query("Overridden", returns ? QueryType.MANY : QueryType.EXEC, sql),
+            PARSER.parse(sql),
+            schema
+        );
     }
 }

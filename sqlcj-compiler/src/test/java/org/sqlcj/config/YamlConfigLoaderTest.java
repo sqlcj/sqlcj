@@ -873,6 +873,33 @@ class YamlConfigLoaderTest {
         );
     }
 
+    /** A column is one value or a list of them, as an entry's schema is. */
+    @Test
+    void shouldMapTheColumnsOfAnOverride() throws IOException {
+        Config config = configLoader.load(
+            writeOverrides(
+                "[{ column: customers.id, javaType: com.x.Id, converter: com.x.IdConverter }]",
+                "[{ column: [customers.id, orders.customer_id], javaType: com.x.Id, converter: com.x.IdConverter }]"
+            )
+        );
+
+        assertEquals(
+            List.of(
+                new OverrideConfig(
+                    null,
+                    List.of("customers.id", "orders.customer_id"),
+                    "com.x.Id",
+                    "com.x.IdConverter"
+                )
+            ),
+            config.java().overrides()
+        );
+        assertEquals(
+            List.of(new OverrideConfig(null, List.of("customers.id"), "com.x.Id", "com.x.IdConverter")),
+            config.sql().get(0).java().overrides()
+        );
+    }
+
     @Test
     void shouldReadAConfigurationWithoutOverridesAsOverridingNothing() throws IOException {
         Config config = configLoader.load(writeOverrides("", ""));
@@ -892,7 +919,7 @@ class YamlConfigLoaderTest {
         quoteCharacter = '`',
         value = {
             "[null]|'%s[0]' must not be null",
-            "[{ javaType: a.B, converter: a.C }]|'%s[0].type' is required",
+            "[{ javaType: a.B, converter: a.C }]|'%s[0]' must state either 'type' or 'column'",
             "[{ type: \" \", javaType: a.B, converter: a.C }]|'%s[0].type' must not be blank",
             "[{ type: uuid, converter: a.C }]|'%s[0].javaType' is required",
             "[{ type: uuid, javaType: \"\", converter: a.C }]|'%s[0].javaType' must not be blank",
@@ -902,7 +929,15 @@ class YamlConfigLoaderTest {
             "[{ type: uuid, javaType: 'a.B<C>', converter: a.C }]|'%s[0].javaType' value 'a.B<C>' is not a qualified Java class name",
             "[{ type: uuid, javaType: 'a.B[]', converter: a.C }]|'%s[0].javaType' value 'a.B[]' is not a qualified Java class name",
             "[{ type: uuid, javaType: a.B, converter: a.class.C }]|'%s[0].converter' value 'a.class.C' is not a qualified Java class name",
-            "[{ type: uuid, javaType: a.B, converter: a.C, column: a.b }]|unknown field '%s[0].column'"
+            "[{ type: uuid, javaType: a.B, converter: a.C, columns: a.b }]|unknown field '%s[0].columns'",
+            "[{ type: uuid, column: a.b, javaType: a.B, converter: a.C }]|'%s[0]' must state either 'type' or 'column', not both",
+            "[{ column: null, javaType: a.B, converter: a.C }]|'%s[0]' must state either 'type' or 'column'",
+            "[{ column: [], javaType: a.B, converter: a.C }]|'%s[0].column' must contain at least one column",
+            "[{ column: \" \", javaType: a.B, converter: a.C }]|'%s[0].column' must not be blank",
+            "[{ column: [null], javaType: a.B, converter: a.C }]|'%s[0].column' is required",
+            "[{ column: [a.b, null], javaType: a.B, converter: a.C }]|'%s[0].column[1]' is required",
+            "[{ column: [\"\", a.b], javaType: a.B, converter: a.C }]|'%s[0].column[0]' must not be blank",
+            "[{ column: a.b, converter: a.C }]|'%s[0].javaType' is required"
         }
     )
     void shouldRejectAnInvalidOverride(String overrides, String detail) throws IOException {

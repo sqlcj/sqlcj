@@ -3,6 +3,7 @@ package org.sqlcj.analysis;
 import org.sqlcj.pgparser.nodes.Node;
 import org.sqlcj.pgparser.nodes.ParamRef;
 import org.sqlcj.pgparser.nodes.TypeCast;
+import org.sqlcj.schema.Column;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.ColumnTypeMapping;
@@ -152,6 +153,31 @@ final class Placeholders {
             schema.domains(),
             new SchemaNamespace(schema.namespace())
         );
+    }
+
+    /** The override of one column's value; see {@link Schema#override(Column)}. */
+    TypeOverride override(Column column) {
+        return schema.override(column);
+    }
+
+    /**
+     * The override of the value one cast states, which is its domain's where the
+     * cast names an overridden one and its type's otherwise.
+     */
+    TypeOverride override(ColumnTypeMapping.MappedType type) {
+        TypeOverride domain = domainOverride(type);
+
+        return domain == null
+            ? override(type.type(), type.enumType(), type.blankPadded())
+            : domain;
+    }
+
+    /**
+     * The override of the domain one cast names, and {@code null} where it names
+     * none or the domain has none.
+     */
+    TypeOverride domainOverride(ColumnTypeMapping.MappedType type) {
+        return schema.domainOverride(type.domain());
     }
 
     /**

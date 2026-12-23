@@ -4,6 +4,7 @@ import org.sqlcj.type.TypeOverride;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * One query group's schema model: the tables, enum types, domains, and views of
@@ -11,8 +12,8 @@ import java.util.Map;
  *
  * @param namespace the one modeled PostgreSQL schema, as the configuration
  *     names it, which is {@link #PUBLIC_NAMESPACE} when it names none
- * @param overrides the type overrides in effect for the group, by the type each
- *     of them replaces
+ * @param overrides the type overrides in effect for the group, by what each of
+ *     them replaces; {@link #withOverrides(Map)} records them
  */
 public record Schema(
     List<Table> tables,
@@ -20,7 +21,7 @@ public record Schema(
     List<DomainType> domains,
     List<View> views,
     String namespace,
-    Map<OverriddenType, TypeOverride> overrides
+    Map<OverrideTarget, TypeOverride> overrides
 ) {
 
     /** The namespace a query group models when its configuration names none. */
@@ -75,9 +76,70 @@ public record Schema(
         this(tables, enums, domains, views, PUBLIC_NAMESPACE);
     }
 
-    /** The same schema with the given type overrides in effect. */
-    public Schema withOverrides(Map<OverriddenType, TypeOverride> effective) {
-        return new Schema(tables, enums, domains, views, namespace, effective);
+    /**
+     * The same schema with the given overrides in effect, where each column of
+     * its tables carries the override of the column itself, or else of its
+     * domain. The schema recorded with a view is left as it is, because it holds
+     * the views before it in turn; whoever reads a view applies them to it.
+     */
+    public Schema withOverrides(Map<OverrideTarget, TypeOverride> effective) {
+        List<Table> overridden = tables.stream()
+            .map(
+                table -> new Table(
+                    table.name(),
+                    table.columns().stream()
+                        .map(column -> column.withOverride(ownOverride(table, column, effective)))
+                        .toList(),
+                    table.constraints(),
+                    table.partitionOf()
+                )
+            )
+            .toList();
+
+        return new Schema(overridden, enums, domains, views, namespace, effective);
+    }
+
+    private static TypeOverride ownOverride(
+        Table table,
+        Column column,
+        Map<OverrideTarget, TypeOverride> effective
+    ) {
+        TypeOverride override = effective.get(new OverriddenColumn(table.name(), column.name()));
+
+        return override == null && column.domain() != null
+            ? effective.get(new OverriddenDomain(column.domain()))
+            : override;
+    }
+
+    /**
+     * The override of one column's value, which is the column's own where it has
+     * one and its type's otherwise, and {@code null} when none applies.
+     */
+    public TypeOverride override(Column column) {
+        return column.override() == null
+            ? override(column.type(), column.enumType(), column.blankPadded())
+            : column.override();
+    }
+
+    /**
+     * The override of its own a column resolved from two columns has, which is
+     * the one both of their values have, and {@code null} where they have
+     * different ones or neither column has one of its own, which leaves the
+     * resolved column the override of its type.
+     */
+    public TypeOverride commonOverride(Column left, Column right) {
+        boolean own = left.override() != null || right.override() != null;
+
+        return own && Objects.equals(override(left), override(right))
+            ? override(left)
+            : null;
+    }
+
+    /** The override of one domain, and {@code null} for none or for no domain. */
+    public TypeOverride domainOverride(String domain) {
+        return domain == null
+            ? null
+            : overrides.get(new OverriddenDomain(domain));
     }
 
     /**

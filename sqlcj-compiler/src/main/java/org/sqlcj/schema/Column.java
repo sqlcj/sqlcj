@@ -1,5 +1,7 @@
 package org.sqlcj.schema;
 
+import org.sqlcj.type.TypeOverride;
+
 /**
  * One column of a schema table. A column whose declared SQL type sqlcj maps
  * carries that {@link ColumnType}; a column of any other type is recorded with
@@ -26,6 +28,15 @@ package org.sqlcj.schema;
  * every generated Java name is derived from. A column declared with an
  * undelimited name carries both, because the two differ only where the written
  * name is delimited or holds a letter PostgreSQL folds.
+ *
+ * <p>{@code domain} is the schema's declared name of the domain the column is
+ * declared with, whose base type the other components state, and {@code null}
+ * for a column of any other type.
+ *
+ * <p>{@code override} is the type override of this column alone, which its
+ * configured column or its domain states, and {@code null} where neither does.
+ * The override of its type is not recorded here; see
+ * {@link Schema#override(Column)}.
  */
 public record Column(
     String name,
@@ -35,8 +46,35 @@ public record Column(
     String enumType,
     boolean array,
     boolean blankPadded,
-    String sqlName
+    String sqlName,
+    String domain,
+    TypeOverride override
 ) {
+
+    /** A column of no domain, which no override of its own applies to. */
+    public Column(
+        String name,
+        ColumnType type,
+        boolean nullable,
+        String unsupportedType,
+        String enumType,
+        boolean array,
+        boolean blankPadded,
+        String sqlName
+    ) {
+        this(
+            name,
+            type,
+            nullable,
+            unsupportedType,
+            enumType,
+            array,
+            blankPadded,
+            sqlName,
+            null,
+            null
+        );
+    }
 
     /** A column PostgreSQL stores under the name it is known by. */
     public Column(
@@ -57,6 +95,22 @@ public record Column(
             array,
             blankPadded,
             name
+        );
+    }
+
+    /** The same column with the given override of its own, or with none. */
+    Column withOverride(TypeOverride own) {
+        return new Column(
+            name,
+            type,
+            nullable,
+            unsupportedType,
+            enumType,
+            array,
+            blankPadded,
+            sqlName,
+            domain,
+            own
         );
     }
 

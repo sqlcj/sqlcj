@@ -46,6 +46,9 @@ public final class ColumnTypeMapping {
      *                        {@code null} for a mapped type
      * @param typeName        the canonical spelling of the declared element
      *                        type, without its array dimensions
+     * @param domain          the schema's declared name of the mapped domain the
+     *                        declaration names, and {@code null} for any other
+     *                        declaration
      */
     public record MappedType(
         ColumnType type,
@@ -53,8 +56,21 @@ public final class ColumnTypeMapping {
         boolean array,
         boolean blankPadded,
         String unsupportedType,
-        String typeName
+        String typeName,
+        String domain
     ) {
+
+        /** A declared type that is no domain. */
+        MappedType(
+            ColumnType type,
+            String enumType,
+            boolean array,
+            boolean blankPadded,
+            String unsupportedType,
+            String typeName
+        ) {
+            this(type, enumType, array, blankPadded, unsupportedType, typeName, null);
+        }
 
         /** Reports whether sqlcj maps the declared type. */
         public boolean mapped() {
@@ -130,7 +146,8 @@ public final class ColumnTypeMapping {
                             domain.array(),
                             domain.blankPadded(),
                             null,
-                            typeName
+                            typeName,
+                            domain.name()
                         );
                     }
 
@@ -280,19 +297,6 @@ public final class ColumnTypeMapping {
             case "SERIAL", "BIGSERIAL", "SMALLSERIAL", "SERIAL2", "SERIAL4", "SERIAL8" -> true;
             default -> false;
         };
-    }
-
-    /**
-     * Reports whether a declared element type names a domain the schema
-     * declares, whatever type the domain is declared over.
-     */
-    public boolean isDomain(
-        String declaredType,
-        List<DomainType> domains,
-        SchemaNamespace namespace
-    ) {
-        return !map(declaredType, 0, List.of(), List.of(), namespace).mapped()
-            && declaredDomain(elementText(declaredType), domains, namespace) != null;
     }
 
     /**

@@ -14,6 +14,7 @@ import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.Table;
 import org.sqlcj.schema.View;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -4180,14 +4181,14 @@ class DdlSchemaParserTest {
 
         assertEquals(
             List.of(
-                new Column("id", ColumnType.INTEGER, true),
-                new Column("email", ColumnType.CITEXT, false),
-                new Column("optional", ColumnType.TEXT, true, null, null, true),
-                new Column("labels", ColumnType.TEXT, true, null, null, true),
+                ofDomain("positive", new Column("id", ColumnType.INTEGER, true)),
+                ofDomain("email_address", new Column("email", ColumnType.CITEXT, false)),
+                ofDomain("tag_list", new Column("optional", ColumnType.TEXT, true, null, null, true)),
+                ofDomain("tag_list", new Column("labels", ColumnType.TEXT, true, null, null, true)),
                 new Column("emails", null, true, "EMAIL_ADDRESS[]"),
                 new Column("amount", null, true, "PRICE"),
                 new Column("external", null, true, "REPORTING.EMAIL_ADDRESS"),
-                new Column("backup", ColumnType.CITEXT, true)
+                ofDomain("email_address", new Column("backup", ColumnType.CITEXT, true))
             ),
             table(schema, "contacts").columns()
         );
@@ -4206,7 +4207,7 @@ class DdlSchemaParserTest {
 
         assertEquals(
             List.of(
-                new Column("setting", ColumnType.ENUM, false, null, "stage_setting"),
+                ofDomain("setting", new Column("setting", ColumnType.ENUM, false, null, "stage_setting")),
                 new Column("planned", null, true, "SETTING[]")
             ),
             table(schema, "stages").columns()
@@ -4233,8 +4234,8 @@ class DdlSchemaParserTest {
 
         assertEquals(
             List.of(
-                new Column("title", ColumnType.TEXT, true),
-                new Column("subtitle", ColumnType.TEXT, false)
+                ofDomain("required_text", new Column("title", ColumnType.TEXT, true)),
+                ofDomain("required_text", new Column("subtitle", ColumnType.TEXT, false))
             ),
             table(schema, "notes").columns()
         );
@@ -4275,8 +4276,8 @@ class DdlSchemaParserTest {
 
         assertEquals(
             List.of(
-                new Column("email", ColumnType.CITEXT, false),
-                new Column("handle", ColumnType.CITEXT, true)
+                ofDomain("email_address", new Column("email", ColumnType.CITEXT, false)),
+                ofDomain("handle", new Column("handle", ColumnType.CITEXT, true))
             ),
             table(schema, "users").columns()
         );
@@ -4304,7 +4305,7 @@ class DdlSchemaParserTest {
         );
 
         assertEquals(
-            List.of(new Column("tags", ColumnType.INTEGER, true, null, null, true)),
+            List.of(ofDomain("tag_array", new Column("tags", ColumnType.INTEGER, true, null, null, true))),
             table(schema, "stages").columns()
         );
     }
@@ -4349,7 +4350,7 @@ class DdlSchemaParserTest {
         );
 
         assertEquals(
-            List.of(new Column("size", ColumnType.INTEGER, true)),
+            List.of(ofDomain("café", new Column("size", ColumnType.INTEGER, true))),
             table(schema, "orders").columns()
         );
     }
@@ -4359,7 +4360,7 @@ class DdlSchemaParserTest {
      * both rename a modeled domain in its position, keeping the type it is
      * declared over, so a column declared afterwards resolves through the new
      * name. A column already resolved keeps the type its own statement gave
-     * it.
+     * it and names the domain by its new name.
      */
     @Test
     void shouldRenameAModeledDomainThroughAlterDomainAndAlterType() {
@@ -4385,8 +4386,8 @@ class DdlSchemaParserTest {
 
         assertEquals(
             List.of(
-                new Column("email", ColumnType.CITEXT, true),
-                new Column("second", ColumnType.CITEXT, true)
+                ofDomain("Mail Address", new Column("email", ColumnType.CITEXT, true)),
+                ofDomain("Mail Address", new Column("second", ColumnType.CITEXT, true))
             ),
             table(schema, "contacts").columns()
         );
@@ -4461,8 +4462,8 @@ class DdlSchemaParserTest {
 
         assertEquals(
             List.of(
-                new Column("setting", ColumnType.ENUM, true, null, "stage_mood"),
-                new Column("planned", ColumnType.ENUM, true, null, "stage_mood")
+                ofDomain("setting", new Column("setting", ColumnType.ENUM, true, null, "stage_mood")),
+                ofDomain("setting", new Column("planned", ColumnType.ENUM, true, null, "stage_mood"))
             ),
             table(schema, "stages").columns()
         );
@@ -4507,7 +4508,7 @@ class DdlSchemaParserTest {
         );
 
         assertEquals(
-            List.of(new Column("setting", ColumnType.INTEGER, true)),
+            List.of(ofDomain("stage_setting", new Column("setting", ColumnType.INTEGER, true))),
             table(domainLast, "stages").columns()
         );
     }
@@ -4542,7 +4543,7 @@ class DdlSchemaParserTest {
 
         assertEquals(
             List.of(
-                new Column("email", ColumnType.CITEXT, true),
+                ofDomain("email_address", new Column("email", ColumnType.CITEXT, true)),
                 new Column("second", null, true, "EMAIL_ADDRESS")
             ),
             table(schema, "contacts").columns()
@@ -5886,5 +5887,103 @@ class DdlSchemaParserTest {
             )
                 .getMessage()
         );
+    }
+
+    /**
+     * A column keeps the declared name of its domain through every change that
+     * is not one of its type, in the tables that copy it as well, and records
+     * none for another type, an array of a domain included.
+     */
+    @Test
+    void shouldKeepTheDomainOfAColumn() {
+        Schema schema = parser.parse(
+            """
+                CREATE TYPE state AS ENUM ('open');
+                CREATE DOMAIN "Email" AS text;
+                CREATE DOMAIN work_email AS "Email";
+                CREATE DOMAIN phase AS state;
+                CREATE TABLE people (
+                    mail  public."Email",
+                    work  work_email,
+                    phase phase,
+                    mails "Email"[],
+                    name  text
+                ) PARTITION BY LIST (name);
+                CREATE TABLE copies (LIKE people);
+                CREATE TABLE rest PARTITION OF people DEFAULT;
+                ALTER TABLE people ALTER COLUMN mail SET NOT NULL;
+                ALTER TABLE people RENAME COLUMN mail TO address;
+                ALTER TYPE state RENAME TO status;
+                ALTER TABLE people ADD COLUMN second email;
+                """
+        );
+
+        assertEquals(
+            Arrays.asList("Email", "work_email", "phase", null, null, "Email"),
+            domains(schema, "people")
+        );
+        assertEquals(domains(schema, "people"), domains(schema, "rest"));
+        assertEquals(
+            Arrays.asList("Email", "work_email", "phase", null, null),
+            domains(schema, "copies")
+        );
+    }
+
+    /** A renamed domain is renamed on every column of it and of no other. */
+    @ParameterizedTest
+    @ValueSource(strings = { "ALTER DOMAIN email RENAME TO mail;", "ALTER TYPE email RENAME TO mail;" })
+    void shouldRenameTheDomainOfAColumn(String rename) {
+        Schema schema = parser.parse(
+            """
+                CREATE DOMAIN email AS text;
+                CREATE DOMAIN work_email AS email;
+                CREATE TABLE people (mail Email, work work_email, name text);
+                """ + rename
+        );
+
+        assertEquals(Arrays.asList("mail", "work_email", null), domains(schema, "people"));
+    }
+
+    /** A changed type replaces the domain of its column. */
+    @Test
+    void shouldReplaceTheDomainOfARetypedColumn() {
+        Schema schema = parser.parse(
+            """
+                CREATE DOMAIN email AS text;
+                CREATE DOMAIN work_email AS text;
+                CREATE TABLE people (a email, b email, c text);
+                ALTER TABLE people
+                    ALTER COLUMN a TYPE text,
+                    ALTER COLUMN b TYPE work_email,
+                    ALTER COLUMN c TYPE email;
+                """
+        );
+
+        assertEquals(Arrays.asList(null, "work_email", "email"), domains(schema, "people"));
+    }
+
+    /** The same column, declared with the domain of the given name. */
+    private Column ofDomain(String domain, Column column) {
+        return new Column(
+            column.name(),
+            column.type(),
+            column.nullable(),
+            column.unsupportedType(),
+            column.enumType(),
+            column.array(),
+            column.blankPadded(),
+            column.sqlName(),
+            domain,
+            null
+        );
+    }
+
+    private List<String> domains(Schema schema, String tableName) {
+        return schema.tables()
+            .stream()
+            .filter(table -> table.name().equals(tableName))
+            .flatMap(table -> table.columns().stream())
+            .map(Column::domain)
+            .toList();
     }
 }

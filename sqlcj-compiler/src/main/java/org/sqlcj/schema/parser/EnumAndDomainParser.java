@@ -204,7 +204,7 @@ final class EnumAndDomainParser {
      * Renames the one modeled type one {@code RENAME TO} names: a modeled
      * domain, which {@code ALTER TYPE} and {@code ALTER DOMAIN} rename alike,
      * and otherwise the modeled enum type of that name. A type sqlcj does not
-     * model is ignored.
+     * model is ignored. Every column of a renamed type names it by its new name.
      */
     void renameType(
         RenameStmt rename,
@@ -225,6 +225,7 @@ final class EnumAndDomainParser {
 
         if (domain >= 0) {
             renameDomain(newName, domain, domains);
+            tables.replaceAll(table -> renameColumnDomain(table, typeName, newName));
 
             return;
         }
@@ -342,7 +343,40 @@ final class EnumAndDomainParser {
                     newName,
                     column.array(),
                     column.blankPadded(),
-                    column.sqlName()
+                    column.sqlName(),
+                    column.domain(),
+                    column.override()
+                )
+            );
+        }
+
+        return new Table(table.name(), columns, table.constraints(), table.partitionOf());
+    }
+
+    /** Renames the domain of every column of {@code oldName}. */
+    private Table renameColumnDomain(Table table, String oldName, String newName) {
+        List<Column> columns = new ArrayList<>(table.columns());
+
+        for (int i = 0; i < columns.size(); i++) {
+            Column column = columns.get(i);
+
+            if (column.domain() == null || !column.domain().equalsIgnoreCase(oldName)) {
+                continue;
+            }
+
+            columns.set(
+                i,
+                new Column(
+                    column.name(),
+                    column.type(),
+                    column.nullable(),
+                    column.unsupportedType(),
+                    column.enumType(),
+                    column.array(),
+                    column.blankPadded(),
+                    column.sqlName(),
+                    newName,
+                    column.override()
                 )
             );
         }

@@ -453,12 +453,7 @@ final class WriteResolver {
                     schemaColumn.nullable() || resolved.source().nullable(),
                     schemaColumn.enumType(),
                     schemaColumn.array(),
-                    analysis.schema()
-                        .override(
-                            schemaColumn.type(),
-                            schemaColumn.enumType(),
-                            schemaColumn.blankPadded()
-                        )
+                    analysis.schema().override(schemaColumn)
                 )
             );
         }

@@ -15,7 +15,7 @@ import java.util.Locale;
  *                    {@link ColumnType#ENUM}, and {@code null} otherwise
  * @param blankPadded whether the type is PostgreSQL's {@code bpchar}
  */
-public record OverriddenType(ColumnType type, String enumType, boolean blankPadded) {
+public record OverriddenType(ColumnType type, String enumType, boolean blankPadded) implements OverrideTarget {
 
     public OverriddenType {
         enumType = enumType == null ? null : enumType.toLowerCase(Locale.ROOT);

@@ -244,7 +244,7 @@ public final class SqlcjCompiler {
      * rejected. A schema failure ends the run where it stands, because the
      * queries of its own entry cannot be analyzed without its schema; the
      * rejections of the entries analyzed before it are reported first. A type
-     * override that names no type ends the run by itself, as every other
+     * override that names nothing ends the run by itself, as every other
      * failure of the configuration does.
      */
     private Map<String, List<GeneratedFile>> generate(

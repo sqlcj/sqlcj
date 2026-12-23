@@ -253,7 +253,9 @@ final class CreateTableParser {
             mappedType.enumType(),
             mappedType.array(),
             mappedType.blankPadded(),
-            definition.colname()
+            definition.colname(),
+            mappedType.domain(),
+            null
         );
     }
 
