@@ -17,10 +17,15 @@ public class OrderService {
         this.transactions = transactions;
     }
 
-    public OrdersRow createUserWithOrder(String name, String email, BigDecimal total) {
+    public OrdersRow createUserWithOrder(
+        String name,
+        String email,
+        BigDecimal total
+    ) {
         return transactions.inTransaction(transaction -> {
             UserRepository userRepository = new UserRepository(transaction.executor());
-            OrderRepository orderRepository = new OrderRepository(transaction.executor());
+            OrderRepository orderRepository =
+                new OrderRepository(transaction.executor());
             UsersRow user = userRepository.createUser(name, email);
             return orderRepository.createOrder(user.id(), total);
         });
@@ -28,7 +33,8 @@ public class OrderService {
 
     public void payOrder(Long id) {
         transactions.useTransaction(transaction -> {
-            OrderRepository orderRepository = new OrderRepository(transaction.executor());
+            OrderRepository orderRepository =
+                new OrderRepository(transaction.executor());
             if (orderRepository.getOrder(id).status() != OrderStatus.OPEN) {
                 throw new IllegalStateException("Order " + id + " is not open");
             }

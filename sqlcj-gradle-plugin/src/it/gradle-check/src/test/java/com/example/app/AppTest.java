@@ -52,7 +52,8 @@ class AppTest {
 
             dataSource.setUrl(url);
 
-            UserRepository userRepository = new UserRepository(new JdbcQueryExecutor(dataSource));
+            UserRepository userRepository =
+                new UserRepository(new JdbcQueryExecutor(dataSource));
 
             Optional<UsersRow> user = userRepository.findUserByEmail("ada@example.com");
 

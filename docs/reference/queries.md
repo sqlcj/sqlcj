@@ -207,7 +207,8 @@ A group puts some parameters into a record that several queries share. Write
 SELECT *
 FROM users
 ORDER BY id
-LIMIT :page.size OFFSET :page.offset;
+LIMIT :page.size
+OFFSET :page.offset;
 ```
 
 The record is named after the group:
@@ -229,15 +230,16 @@ List<UsersRow> users = userRepository.listUsers(new UserRepository.Page(20, 0));
 A `:batchexec` query runs once for each element of a list, as one JDBC batch:
 
 ```sql
--- name: InsertOrders :batchexec
-INSERT INTO orders (user_id, total)
-VALUES (:userId, :total);
+-- name: InsertUsers :batchexec
+INSERT INTO users (name, email)
+VALUES (:name, :email);
 ```
 
 ```java
-int[] counts = userRepository.insertOrders(List.of(
-    new InsertOrdersParams(1L, new BigDecimal("9.99")),
-    new InsertOrdersParams(1L, new BigDecimal("20.00"))));
+int[] counts = userRepository.insertUsers(List.of(
+    new InsertUsersParams("Alan Turing", "alan@example.com"),
+    new InsertUsersParams("Edsger Dijkstra", "edsger@example.com")
+));
 ```
 
 - The result has one number for each element, in the order of the list. It is
@@ -253,14 +255,14 @@ An `INSERT` over `unnest` writes many rows in one statement. It takes one list
 for each column:
 
 ```sql
--- name: ImportOrders :exec
-INSERT INTO orders (user_id, total)
+-- name: ImportUsers :exec
+INSERT INTO users (name, email)
 SELECT *
-FROM unnest(:userIds::bigint[], :totals::numeric[]) AS t(user_id, total);
+FROM unnest(:names::text[], :emails::text[]) AS t(name, email);
 ```
 
 This gives
-`int importOrders(List<@Nullable Long> userIds, List<@Nullable BigDecimal> totals)`.
+`int importUsers(List<@Nullable String> names, List<@Nullable String> emails)`.
 The first elements of the lists are one row, the second ones the next.
 
 - The lists must have the same length. PostgreSQL fills a shorter one with

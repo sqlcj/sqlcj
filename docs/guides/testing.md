@@ -78,8 +78,14 @@ Now test the methods as you call them:
 void findsAUserByEmail() {
     UsersRow ada = userRepository.createUser("Ada Lovelace", "ada@example.com");
 
-    assertEquals(Optional.of(ada), userRepository.findUserByEmail("ada@example.com"));
-    assertEquals(Optional.empty(), userRepository.findUserByEmail("nobody@example.com"));
+    assertEquals(
+        Optional.of(ada),
+        userRepository.findUserByEmail("ada@example.com")
+    );
+    assertEquals(
+        Optional.empty(),
+        userRepository.findUserByEmail("nobody@example.com")
+    );
 }
 ```
 
@@ -87,8 +93,10 @@ Test the rules of your schema too, such as the unique email:
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/UserRepositoryTest.java -->
 ```java
-assertThrows(UniqueViolationException.class,
-    () -> userRepository.createUser("Grace", "grace@example.com"));
+assertThrows(
+    UniqueViolationException.class,
+    () -> userRepository.createUser("Grace", "grace@example.com")
+);
 ```
 
 ## Test without a database
@@ -112,8 +120,13 @@ call, and returns a row that the test gives it:
 ```java
 @Override
 @SuppressWarnings("unchecked")
-public <T> Optional<T> queryOptional(String repository, String query, String sql,
-    List<? extends @Nullable Object> parameters, RowMapper<T> mapper) {
+public <T> Optional<T> queryOptional(
+    String repository,
+    String query,
+    String sql,
+    List<? extends @Nullable Object> parameters,
+    RowMapper<T> mapper
+) {
     calls.add(query + " " + parameters);
     return Optional.of((T) row);
 }
@@ -126,8 +139,13 @@ methods that the test does not expect throw an exception:
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/FakeExecutor.java -->
 ```java
 @Override
-public <T> List<T> queryMany(String repository, String query, String sql,
-    List<? extends @Nullable Object> parameters, RowMapper<T> mapper) {
+public <T> List<T> queryMany(
+    String repository,
+    String query,
+    String sql,
+    List<? extends @Nullable Object> parameters,
+    RowMapper<T> mapper
+) {
     throw new UnsupportedOperationException(query);
 }
 ```
@@ -136,7 +154,13 @@ The test creates the real repository on the fake executor:
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/UserServiceTest.java -->
 ```java
-UsersRow ada = new UsersRow(1L, "Ada Lovelace", "ada@example.com", OffsetDateTime.now());
+UsersRow ada = new UsersRow(
+    1L,
+    "Ada Lovelace",
+    "ada@example.com",
+    OffsetDateTime.now(),
+    36
+);
 FakeExecutor executor = new FakeExecutor(ada);
 UserService userService = new UserService(new UserRepository(executor));
 

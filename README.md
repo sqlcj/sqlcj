@@ -169,7 +169,8 @@ Then create a repository from your `DataSource`:
 
 <!-- example: sqlcj-maven-plugin/src/it/quickstart/src/main/java/com/example/app/App.java -->
 ```java
-UserRepository userRepository = new UserRepository(new JdbcQueryExecutor(dataSource));
+UserRepository userRepository =
+    new UserRepository(new JdbcQueryExecutor(dataSource));
 ```
 
 ## Documentation

@@ -19,8 +19,13 @@ class FakeExecutor implements QueryExecutor {
 
     @Override
     @SuppressWarnings("unchecked")
-    public <T> Optional<T> queryOptional(String repository, String query, String sql,
-        List<? extends @Nullable Object> parameters, RowMapper<T> mapper) {
+    public <T> Optional<T> queryOptional(
+        String repository,
+        String query,
+        String sql,
+        List<? extends @Nullable Object> parameters,
+        RowMapper<T> mapper
+    ) {
         calls.add(query + " " + parameters);
         return Optional.of((T) row);
     }
@@ -33,14 +38,24 @@ class FakeExecutor implements QueryExecutor {
     }
 
     @Override
-    public <T> T queryOne(String repository, String query, String sql,
-        List<? extends @Nullable Object> parameters, RowMapper<T> mapper) {
+    public <T> T queryOne(
+        String repository,
+        String query,
+        String sql,
+        List<? extends @Nullable Object> parameters,
+        RowMapper<T> mapper
+    ) {
         throw new UnsupportedOperationException(query);
     }
 
     @Override
-    public <T> List<T> queryMany(String repository, String query, String sql,
-        List<? extends @Nullable Object> parameters, RowMapper<T> mapper) {
+    public <T> List<T> queryMany(
+        String repository,
+        String query,
+        String sql,
+        List<? extends @Nullable Object> parameters,
+        RowMapper<T> mapper
+    ) {
         throw new UnsupportedOperationException(query);
     }
 

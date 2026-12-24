@@ -11,12 +11,12 @@ optional, with sorting, pages, and a total count.
 > sqlcj never builds SQL at run time. The query stays the same, and a `null`
 > argument turns a filter off.
 
-The examples use the tables of [Reading rows](reading-rows.md). `orders` also
-has a `status` column, of this type:
+The examples use the `users` table of [Reading rows](reading-rows.md), with one more
+column:
 
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/migrations/V3__add_order_status_tags_and_details.sql -->
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/migrations/V5__add_user_age.sql -->
 ```sql
-CREATE TYPE order_status AS ENUM ('open', 'paid', 'shipped');
+ALTER TABLE users ADD COLUMN age INTEGER;
 ```
 
 ## Make a filter optional
@@ -25,7 +25,7 @@ Test the parameter with `IS NULL` first:
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
 ```sql
--- name: SearchUsers :many
+-- name: FindUsersByName :many
 SELECT *
 FROM users
 WHERE (:name::text IS NULL OR name ILIKE '%' || :name || '%')
@@ -34,8 +34,8 @@ ORDER BY id;
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
 ```java
-List<UsersRow> matching = userRepository.searchUsers("love");
-List<UsersRow> all = userRepository.searchUsers(null);
+List<UsersRow> matching = userRepository.findUsersByName("love");
+List<UsersRow> all = userRepository.findUsersByName(null);
 ```
 
 - The `IS NULL` makes the parameter `@Nullable`. A parameter that you only
@@ -47,65 +47,67 @@ List<UsersRow> all = userRepository.searchUsers(null);
 
 Compare the column with `= ANY`:
 
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/orders.sql -->
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
 ```sql
--- name: ListOrdersByStatus :many
+-- name: ListUsersByNames :many
 SELECT *
-FROM orders
-WHERE (:statuses IS NULL OR status = ANY(:statuses))
+FROM users
+WHERE (:names IS NULL OR name = ANY(:names))
 ORDER BY id;
 ```
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
 ```java
-List<OrdersRow> unshipped = orderRepository.listOrdersByStatus(
-    List.of(OrderStatus.OPEN, OrderStatus.PAID));
+List<UsersRow> chosen = userRepository.listUsersByNames(
+    List.of("Ada Lovelace", "Grace Hopper")
+);
 ```
 
-A `null` list returns all orders. An empty list returns none.
+A `null` list returns all users. An empty list returns none.
 
 ## Let the caller sort
 
 Read a sort key with `CASE`, one for each column:
 
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/orders.sql -->
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
 ```sql
--- name: ListOrdersSorted :many
+-- name: ListUsersSorted :many
 SELECT *
-FROM orders
-ORDER BY CASE WHEN :sort::text = 'total' THEN total END,
-         CASE WHEN :sort = 'status' THEN status END,
+FROM users
+ORDER BY CASE WHEN :sort::text = 'name' THEN name END,
+         CASE WHEN :sort = 'age' THEN age END,
          id;
 ```
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
 ```java
-List<OrdersRow> cheapestFirst = orderRepository.listOrdersSorted("total");
+List<UsersRow> youngestFirst = userRepository.listUsersSorted("age");
 ```
 
 - The key is a value, not a part of the SQL, so a user cannot inject SQL with
   it. An unknown key sorts by `id`.
-- The last column, `id`, gives orders with equal totals a fixed order.
+- The last column, `id`, gives users of the same age a fixed order.
 - For the other direction, add a key and a line such as
-  `CASE WHEN :sort = 'total_desc' THEN total END DESC`.
+  `CASE WHEN :sort = 'age_desc' THEN age END DESC NULLS LAST`.
 - `:sort` does not accept `null`.
 
 ## Return one page
 
 Use `LIMIT` and `OFFSET`:
 
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/orders.sql -->
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
 ```sql
--- name: ListOrders :many
+-- name: ListUsersByPage :many
 SELECT *
-FROM orders
+FROM users
 ORDER BY id
-LIMIT :page.size OFFSET :page.offset;
+LIMIT :page.size
+OFFSET :page.offset;
 ```
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
 ```java
-List<OrdersRow> secondPage = orderRepository.listOrders(new Page(2, 2));
+List<UsersRow> secondPage = userRepository.listUsersByPage(new Page(2, 2));
 ```
 
 `:page.size` and `:page.offset` are a
@@ -114,47 +116,55 @@ record `Page` of the repository, which all its queries with a page share.
 
 ## Put it together
 
-One query holds the filters, the sort key, and the page. The user is required:
+One query holds the filters and the page:
 
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/orders.sql -->
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
 ```sql
--- name: SearchOrders :many
+-- name: SearchUsers :many
 SELECT *
-FROM orders
-WHERE user_id = :userId
-  AND (:statuses IS NULL OR status = ANY(:statuses))
-  AND (:minTotal IS NULL OR total >= :minTotal)
-ORDER BY CASE WHEN :sort::text = 'total' THEN total END, id
-LIMIT :page.size OFFSET :page.offset;
+FROM users
+WHERE (:name IS NULL OR name = :name)
+  AND (:email IS NULL OR email = :email)
+  AND (:age IS NULL OR age = :age)
+ORDER BY id
+LIMIT :page.size
+OFFSET :page.offset;
 ```
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
 ```java
-List<OrdersRow> orders = orderRepository.searchOrders(
-    userId, statuses, minTotal, "total", new Page(20, 0));
+List<UsersRow> users = userRepository.searchUsers(
+    name,
+    email,
+    age,
+    new Page(20, 0)
+);
 ```
 
 ## Share the filters with a count
 
 A second query counts all matches. Give it the same `WHERE`, without the order
-and the page. Write the filters as a group, such as `:filter.statuses`, and both
+and the page. Write the filters as a group, such as `:filter.name`, and both
 methods take the same record, `Filter`:
 
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/orders.sql -->
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
 ```sql
--- name: ListMatchingOrders :many
+-- name: ListMatchingUsers :many
 SELECT *
-FROM orders
-WHERE (:filter.statuses IS NULL OR status = ANY(:filter.statuses))
-  AND (:filter.minTotal IS NULL OR total >= :filter.minTotal)
+FROM users
+WHERE (:filter.name IS NULL OR name = :filter.name)
+  AND (:filter.email IS NULL OR email = :filter.email)
+  AND (:filter.age IS NULL OR age = :filter.age)
 ORDER BY id
-LIMIT :page.size OFFSET :page.offset;
+LIMIT :page.size
+OFFSET :page.offset;
 
--- name: CountMatchingOrders :one
+-- name: CountMatchingUsers :one
 SELECT count(*) AS total
-FROM orders
-WHERE (:filter.statuses IS NULL OR status = ANY(:filter.statuses))
-  AND (:filter.minTotal IS NULL OR total >= :filter.minTotal);
+FROM users
+WHERE (:filter.name IS NULL OR name = :filter.name)
+  AND (:filter.email IS NULL OR email = :filter.email)
+  AND (:filter.age IS NULL OR age = :filter.age);
 ```
 
 > [!WARNING]
@@ -162,9 +172,12 @@ WHERE (:filter.statuses IS NULL OR status = ANY(:filter.statuses))
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
 ```java
-Filter filter = new Filter(statuses, minTotal);
-List<OrdersRow> orders = orderRepository.listMatchingOrders(filter, new Page(20, 0));
-long total = orderRepository.countMatchingOrders(filter);
+Filter filter = new Filter(name, email, age);
+List<UsersRow> users = userRepository.listMatchingUsers(
+    filter,
+    new Page(20, 0)
+);
+long total = userRepository.countMatchingUsers(filter);
 ```
 
 > [!TIP]

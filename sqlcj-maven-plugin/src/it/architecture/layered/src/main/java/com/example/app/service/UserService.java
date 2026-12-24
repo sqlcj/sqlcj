@@ -12,6 +12,8 @@ public class UserService {
 
     public UsersRow getByEmail(String email) {
         return userRepository.findUserByEmail(email)
-            .orElseThrow(() -> new IllegalArgumentException("No user has the email " + email));
+            .orElseThrow(() -> new IllegalArgumentException(
+                "No user has the email " + email
+            ));
     }
 }

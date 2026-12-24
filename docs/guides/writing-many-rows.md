@@ -7,24 +7,25 @@ description: Write a whole list of rows to PostgreSQL with one Java call, as a J
 After this page, you can write a whole list with one call, and choose between
 the two ways to do it.
 
-The examples use the tables of [Reading rows](reading-rows.md).
+The examples use the `users` table of [Reading rows](reading-rows.md).
 
 ## Write many rows as a batch
 
 Use `:batchexec` to run a write once for each element of a list:
 
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/orders.sql -->
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
 ```sql
--- name: InsertOrders :batchexec
-INSERT INTO orders (user_id, total)
-VALUES (:userId, :total);
+-- name: InsertUsers :batchexec
+INSERT INTO users (name, email)
+VALUES (:name, :email);
 ```
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
 ```java
-int[] counts = orderRepository.insertOrders(List.of(
-    new InsertOrdersParams(1L, new BigDecimal("9.99")),
-    new InsertOrdersParams(2L, new BigDecimal("20.00"))));
+int[] counts = userRepository.insertUsers(List.of(
+    new InsertUsersParams("Alan Turing", "alan@example.com"),
+    new InsertUsersParams("Edsger Dijkstra", "edsger@example.com")
+));
 ```
 
 Each element is a record with the parameters of the query. The batch is stored
@@ -34,19 +35,20 @@ completely or, if one element fails, not at all.
 
 An `INSERT` can read its rows from lists, one list for each column:
 
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/orders.sql -->
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
 ```sql
--- name: ImportOrders :exec
-INSERT INTO orders (user_id, total)
+-- name: ImportUsers :exec
+INSERT INTO users (name, email)
 SELECT *
-FROM unnest(:userIds::bigint[], :totals::numeric[]) AS t(user_id, total);
+FROM unnest(:names::text[], :emails::text[]) AS t(name, email);
 ```
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
 ```java
-int count = orderRepository.importOrders(
-    List.of(1L, 2L),
-    List.of(new BigDecimal("9.99"), new BigDecimal("20.00")));
+int count = userRepository.importUsers(
+    List.of("Barbara Liskov", "Donald Knuth"),
+    List.of("barbara@example.com", "donald@example.com")
+);
 ```
 
 The first elements of the lists are the first row. Each list needs its cast.

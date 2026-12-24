@@ -224,7 +224,8 @@ You need no build tool to generate the code.
     <!-- example: sqlcj-maven-plugin/src/it/quickstart/src/main/java/com/example/app/App.java -->
 
     ```java
-    UserRepository userRepository = new UserRepository(new JdbcQueryExecutor(dataSource));
+    UserRepository userRepository =
+        new UserRepository(new JdbcQueryExecutor(dataSource));
     ```
 
 ## Next steps

@@ -37,11 +37,16 @@ int renamed = userRepository.renameUser("Alan M. Turing", user.id());
 
 A `DELETE` works the same way:
 
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/orders.sql -->
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
 ```sql
--- name: DeleteOrder :exec
-DELETE FROM orders
+-- name: DeleteUser :exec
+DELETE FROM users
 WHERE id = :id;
+```
+
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
+```java
+int deleted = userRepository.deleteUser(user.id());
 ```
 
 ## Next steps

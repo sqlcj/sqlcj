@@ -72,7 +72,9 @@ public class UserService {
 
     public UsersRow getByEmail(String email) {
         return userRepository.findUserByEmail(email)
-            .orElseThrow(() -> new IllegalArgumentException("No user has the email " + email));
+            .orElseThrow(() -> new IllegalArgumentException(
+                "No user has the email " + email
+            ));
     }
 }
 ```
@@ -127,7 +129,10 @@ public class UserService {
     }
 
     public List<String> listNames() {
-        return userRepository.listUsers().stream().map(UsersRow::name).toList();
+        return userRepository.listUsers()
+            .stream()
+            .map(UsersRow::name)
+            .toList();
     }
 }
 ```
@@ -187,7 +192,11 @@ public class UserPersistenceAdapter implements UserPersistencePort {
     @Override
     public Optional<User> findByEmail(String email) {
         return userRepository.findUserByEmail(email)
-            .map(usersRow -> new User(usersRow.id(), usersRow.name(), usersRow.email()));
+            .map(usersRow -> new User(
+                usersRow.id(),
+                usersRow.name(),
+                usersRow.email()
+            ));
     }
 }
 ```
@@ -375,7 +384,7 @@ The `users` table is in another database, so `orders.user_id` has no foreign key
 ```sql
 CREATE TABLE orders
 (
-    id      BIGSERIAL PRIMARY KEY,
+    id      BIGSERIAL      PRIMARY KEY,
     user_id BIGINT         NOT NULL,
     total   NUMERIC(10, 2) NOT NULL
 );

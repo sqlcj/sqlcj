@@ -13,6 +13,8 @@ public class UserService {
     public long getIdByEmail(String email) {
         return userRepository.findUserByEmail(email)
             .map(UsersRow::id)
-            .orElseThrow(() -> new IllegalArgumentException("No user has the email " + email));
+            .orElseThrow(() -> new IllegalArgumentException(
+                "No user has the email " + email
+            ));
     }
 }
