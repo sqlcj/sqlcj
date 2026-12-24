@@ -51,14 +51,18 @@ public abstract class SqlcjTask extends DefaultTask {
     @Classpath
     public abstract ConfigurableFileCollection getCompilerClasspath();
 
-    /** Runs one command of the tool and returns its exit code. */
-    final int run(String command) {
+    /**
+     * Runs one command of the tool, with the options it takes besides the
+     * configuration file, and returns its exit code.
+     */
+    final int run(String command, String... options) {
         File configFile = getConfigFile().get().getAsFile();
 
         ExecResult result = execOperations.javaexec(spec -> {
             spec.setClasspath(getCompilerClasspath());
             spec.getMainClass().set(MAIN_CLASS);
             spec.args(command, "--config", configFile.getAbsolutePath());
+            spec.args((Object[]) options);
             spec.setIgnoreExitValue(true);
         });
 

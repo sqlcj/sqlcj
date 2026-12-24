@@ -46,14 +46,14 @@ class PluginDescriptorTest {
     }
 
     /**
-     * Neither goal runs unless a project asks for it, and a direct run needs
-     * no resolved dependencies.
+     * None of these goals runs unless a project asks for it, and a direct run
+     * needs no resolved dependencies.
      */
     @Test
-    void shouldDeclareTheCheckAndDiffGoalsWithoutAPhase() throws Exception {
+    void shouldDeclareTheCheckDiffAndVerifyGoalsWithoutAPhase() throws Exception {
         Document descriptor = descriptor();
 
-        for (String goal : List.of("check", "diff")) {
+        for (String goal : List.of("check", "diff", "verify")) {
             String mojo = "/plugin/mojos/mojo[goal='%s']".formatted(goal);
 
             assertEquals("1", text(descriptor, "count(" + mojo + ")"));
@@ -64,6 +64,24 @@ class PluginDescriptorTest {
             assertEquals("${sqlcj.config}", text(descriptor, mojo + "/configuration/configFile"));
             assertEquals("${sqlcj.skip}", text(descriptor, mojo + "/configuration/skip"));
         }
+    }
+
+    /**
+     * A project sets the URL and the user of {@code verify} alone. Its password
+     * is no parameter, and the documentation says where it is read from.
+     */
+    @Test
+    void shouldDeclareTheConnectionOfTheVerifyGoalWithoutAPassword() throws Exception {
+        Document descriptor = descriptor();
+        String mojo = "/plugin/mojos/mojo[goal='verify']";
+
+        assertEquals("${sqlcj.url}", text(descriptor, mojo + "/configuration/url"));
+        assertEquals("${sqlcj.user}", text(descriptor, mojo + "/configuration/user"));
+        assertEquals("5", text(descriptor, "count(" + mojo + "/parameters/parameter)"));
+        assertEquals(
+            "true",
+            text(descriptor, "contains(" + mojo + "/description, 'SQLCJ_DATABASE_PASSWORD')")
+        );
     }
 
     /**

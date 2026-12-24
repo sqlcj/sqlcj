@@ -88,6 +88,12 @@
             <type>pom</type>
             <scope>test</scope>
         </dependency>
+        <!-- The verify goal's test runs it against PostgreSQL. -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

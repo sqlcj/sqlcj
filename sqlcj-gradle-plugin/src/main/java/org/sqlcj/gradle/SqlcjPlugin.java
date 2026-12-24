@@ -33,9 +33,9 @@ import java.util.Set;
  * <p>Applying this plugin applies Gradle's {@code java} plugin, registers the
  * {@code generateSqlcj} task, and adds the directory that task writes to the
  * main source set, so a project that holds a sqlcj configuration file needs no
- * further configuration to generate and compile. The {@code checkSqlcj} and
- * {@code diffSqlcj} tasks it also registers run only when a build asks for
- * them.
+ * further configuration to generate and compile. The {@code checkSqlcj},
+ * {@code diffSqlcj}, and {@code verifySqlcj} tasks it also registers run only
+ * when a build asks for them.
  */
 public class SqlcjPlugin implements Plugin<Project> {
 
@@ -48,6 +48,8 @@ public class SqlcjPlugin implements Plugin<Project> {
     public static final String CHECK_TASK_NAME = "checkSqlcj";
 
     public static final String DIFF_TASK_NAME = "diffSqlcj";
+
+    public static final String VERIFY_TASK_NAME = "verifySqlcj";
 
     private static final String GROUP_ID = "org.sqlcj";
 
@@ -105,6 +107,13 @@ public class SqlcjPlugin implements Plugin<Project> {
             .register(DIFF_TASK_NAME, DiffSqlcj.class, task -> {
                 task.setGroup(LifecycleBasePlugin.VERIFICATION_GROUP);
                 task.setDescription("Fails if this project's generated Java sources are stale.");
+                configure(task, layout, compilerClasspath);
+            });
+
+        project.getTasks()
+            .register(VERIFY_TASK_NAME, VerifySqlcj.class, task -> {
+                task.setGroup(LifecycleBasePlugin.VERIFICATION_GROUP);
+                task.setDescription("Compares this project's SQL with a migrated PostgreSQL database.");
                 configure(task, layout, compilerClasspath);
             });
 

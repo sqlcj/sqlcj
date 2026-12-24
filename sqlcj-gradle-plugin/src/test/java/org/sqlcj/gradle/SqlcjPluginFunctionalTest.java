@@ -6,7 +6,12 @@ import org.gradle.testkit.runner.GradleRunner;
 import org.gradle.testkit.runner.TaskOutcome;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
+import org.testcontainers.DockerClientFactory;
+import org.testcontainers.containers.Container;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -16,7 +21,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -42,6 +50,13 @@ class SqlcjPluginFunctionalTest {
     private static final String FIXTURE = "/org/sqlcj/gradle/fixture/";
 
     private static final String TASK_PATH = ":generateSqlcj";
+
+    private static final String VERIFY_TASK_PATH = ":verifySqlcj";
+
+    private static final String USERS = "CREATE TABLE users (id BIGINT NOT NULL, name TEXT);\n";
+
+    /** A password no build may show or store. */
+    private static final String PASSWORD = "hunter2-verify";
 
     /** The configured {@code java.out} of every project below. */
     private static final String OUTPUT_DIRECTORY = "build/generated-sources/sqlcj";
@@ -511,6 +526,7 @@ class SqlcjPluginFunctionalTest {
 
         assertNull(generated.task(":checkSqlcj"), generated.getOutput());
         assertNull(generated.task(":diffSqlcj"), generated.getOutput());
+        assertNull(generated.task(":verifySqlcj"), generated.getOutput());
 
         for (int run = 0; run < 2; run++) {
             BuildResult fresh = build("checkSqlcj", "diffSqlcj", "--configuration-cache");
@@ -573,6 +589,114 @@ class SqlcjPluginFunctionalTest {
         }
 
         assertFalse(Files.exists(project.resolve(OUTPUT_DIRECTORY)));
+    }
+
+    /**
+     * The variables are no input of the configuration, so a build that reuses
+     * its cache entry reads their new values, and the entry holds no password.
+     */
+    @Test
+    @EnabledIf("dockerAvailable")
+    void shouldVerifyAMigratedDatabaseWithAConfigurationCache() throws Exception {
+        writeVerifiedProject("");
+
+        try (
+            PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(
+                DockerImageName.parse("postgres:16-alpine")
+            ).withPassword(PASSWORD)
+        ) {
+            postgres.start();
+
+            migrate(postgres, "agreeing", USERS);
+            migrate(postgres, "drifted", USERS.replace("BIGINT", "INTEGER"));
+
+            String url = "jdbc:postgresql://%s:%d/".formatted(
+                postgres.getHost(),
+                postgres.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)
+            );
+            Map<String, String> agreeing = Map.of(
+                "SQLCJ_DATABASE_URL",
+                url + "agreeing",
+                "SQLCJ_DATABASE_USER",
+                postgres.getUsername(),
+                "SQLCJ_DATABASE_PASSWORD",
+                PASSWORD
+            );
+            Map<String, String> drifted = new HashMap<>(agreeing);
+            Map<String, String> refused = new HashMap<>(agreeing);
+
+            drifted.put("SQLCJ_DATABASE_URL", url + "drifted");
+            refused.put("SQLCJ_DATABASE_PASSWORD", "wrong-" + PASSWORD);
+
+            BuildResult clean = runner(agreeing, "verifySqlcj", "--configuration-cache").build();
+
+            assertEquals(TaskOutcome.SUCCESS, outcome(clean, VERIFY_TASK_PATH));
+            assertTrue(clean.getOutput().contains("Configuration cache entry stored"), clean.getOutput());
+
+            assertVerificationFails(
+                reuse(drifted),
+                "sqlcj: %s:1: Invalid query 'ListUsers': result column 'id' is int8 in sqlcj, but int4 in PostgreSQL"
+                    .formatted(project.resolve("sql/queries.sql"))
+            );
+            assertVerificationFails(reuse(refused), "sqlcj: The database connection failed: ");
+
+            // Each option wins over its variable.
+            Map<String, String> other = new HashMap<>(drifted);
+
+            other.put("SQLCJ_DATABASE_USER", "nobody");
+
+            BuildResult options = runner(
+                other,
+                "verifySqlcj",
+                "--url",
+                url + "agreeing",
+                "--user",
+                postgres.getUsername()
+            ).build();
+
+            assertEquals(TaskOutcome.SUCCESS, outcome(options, VERIFY_TASK_PATH));
+
+            write("sql/queries.sql", "-- name: ListUsers :many\nSELECT * FROM users WHERE lowre(name) = 'x';\n");
+
+            assertVerificationFails(
+                runner(agreeing, "verifySqlcj").buildAndFail(),
+                "sqlcj: %s:1: Invalid query 'ListUsers': PostgreSQL rejects it: function lowre(text) does not exist"
+                    .formatted(project.resolve("sql/queries.sql"))
+            );
+        }
+
+        for (String directory : List.of(".gradle", "build")) {
+            assertHoldsNoPassword(project.resolve(directory));
+        }
+
+        assertFalse(Files.exists(project.resolve(OUTPUT_DIRECTORY)));
+    }
+
+    @Test
+    void shouldFailTheVerificationWithoutAUrl() throws Exception {
+        writeVerifiedProject("");
+
+        assertVerificationFails(
+            runner(Map.of(), "verifySqlcj").buildAndFail(),
+            "No database URL is given; set SQLCJ_DATABASE_URL"
+        );
+    }
+
+    @Test
+    void shouldRefuseAPasswordInTheUrlOfAVerificationWithoutShowingIt() throws Exception {
+        writeVerifiedProject("""
+            tasks.verifySqlcj {
+                url = "jdbc:postgresql://secret-host/app?password=%s"
+            }
+            """.formatted(PASSWORD));
+
+        BuildResult failed = runner(Map.of(), "verifySqlcj").buildAndFail();
+
+        assertVerificationFails(
+            failed,
+            "The database URL must not carry a password; set SQLCJ_DATABASE_PASSWORD instead"
+        );
+        assertFalse(failed.getOutput().contains("secret-host"), failed.getOutput());
     }
 
     @Test
@@ -656,6 +780,65 @@ class SqlcjPluginFunctionalTest {
         }
     }
 
+    static boolean dockerAvailable() {
+        return DockerClientFactory.instance().isDockerAvailable();
+    }
+
+    /** A project of one query over {@link #USERS}, which nothing generates. */
+    private void writeVerifiedProject(String configuration) throws IOException {
+        write("settings.gradle.kts", "rootProject.name = \"sqlcj-verify\"\n");
+        write("build.gradle.kts", buildScript() + configuration);
+        write("sqlcj.yaml", CONFIGURATION);
+        write("sql/migrations/V1__create_users.sql", USERS);
+        write("sql/queries.sql", "-- name: ListUsers :many\nSELECT * FROM users;\n");
+    }
+
+    private static void migrate(PostgreSQLContainer<?> postgres, String database, String sql) throws Exception {
+        for (
+            List<String> command : List.of(
+                List.of("createdb", "-U", postgres.getUsername(), database),
+                List.of("psql", "-U", postgres.getUsername(), "-d", database, "-c", sql)
+            )
+        ) {
+            Container.ExecResult result = postgres.execInContainer(command.toArray(String[]::new));
+
+            assertEquals(0, result.getExitCode(), result.getStderr());
+        }
+    }
+
+    /** A failing verification that reuses the configuration cache entry. */
+    private BuildResult reuse(Map<String, String> environment) {
+        BuildResult result = runner(environment, "verifySqlcj", "--configuration-cache").buildAndFail();
+
+        assertTrue(result.getOutput().contains("Reusing configuration cache"), result.getOutput());
+
+        return result;
+    }
+
+    private void assertVerificationFails(BuildResult result, String diagnostic) {
+        String output = result.getOutput();
+
+        assertEquals(TaskOutcome.FAILED, outcome(result, VERIFY_TASK_PATH));
+        assertTrue(output.contains(diagnostic), output);
+        assertTrue(output.contains("sqlcj verify failed; see the diagnostics above"), output);
+        assertFalse(output.contains(PASSWORD), output);
+    }
+
+    private static void assertHoldsNoPassword(Path directory) throws IOException {
+        if (!Files.exists(directory)) {
+            return;
+        }
+
+        try (Stream<Path> files = Files.walk(directory)) {
+            for (Path file : files.filter(Files::isRegularFile).toList()) {
+                assertFalse(
+                    Files.readString(file, StandardCharsets.ISO_8859_1).contains(PASSWORD),
+                    file.toString()
+                );
+            }
+        }
+    }
+
     /** A project that applies the plugin and resolves the matching runtime. */
     private String buildScript() {
         return """
@@ -730,6 +913,19 @@ class SqlcjPluginFunctionalTest {
             .withPluginClasspath()
             .withArguments(all)
             .forwardOutput();
+    }
+
+    /**
+     * A runner whose build sees this process's environment, with exactly the
+     * given sqlcj variables.
+     */
+    private GradleRunner runner(Map<String, String> variables, String... arguments) {
+        Map<String, String> environment = new HashMap<>(System.getenv());
+
+        environment.keySet().removeIf(name -> name.startsWith("SQLCJ_"));
+        environment.putAll(variables);
+
+        return runner(arguments).withEnvironment(environment);
     }
 
     private TaskOutcome outcome(BuildResult result) {
