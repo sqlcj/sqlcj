@@ -1,3 +1,7 @@
+---
+description: Write SQL query files for sqlcj, and see which Java parameters your placeholders become.
+---
+
 # Queries
 
 Use this page to look up how to write a query file and which Java parameters
@@ -26,8 +30,10 @@ the beginning of the line. One option,
 - A query name is unique in its file. Two queries must not give the same method
   name, as `GetUser` and `getUser` would.
 - The methods have the order of the queries in the file.
-- One query is one statement. sqlcj reads only the first one, so do not write a
-  second one in the same query.
+
+> [!WARNING]
+> One query is one statement. sqlcj reads only the first one, so do not write a
+> second one in the same query.
 
 ## Annotations
 
@@ -118,7 +124,7 @@ WHERE name ILIKE '%' || :term::text || '%';
 - A comparison with a function call or a subquery needs a cast, as in
   `lower(name) = :name::text`.
 
-For a list of values, use `= ANY`. `IN (:ids)` is a list with one value:
+For a list of values, use `= ANY`:
 
 ```sql
 -- name: ListUsersByIds :many
@@ -129,6 +135,9 @@ WHERE id = ANY(:ids);
 
 This gives `List<UsersRow> listUsersByIds(List<@Nullable Long> ids)`.
 For the opposite, write the cast: `id <> ALL(:ids::bigint[])`.
+
+> [!WARNING]
+> `IN (:ids)` is a list with one value.
 
 ## Parameter nullness
 

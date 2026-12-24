@@ -1,10 +1,13 @@
+---
+description: See which SQL files sqlcj can read as your PostgreSQL schema, such as Flyway migrations or a pg_dump file.
+---
+
 # Schema input
 
 Use this page to look up which SQL files sqlcj can read as your schema.
 
 sqlcj reads your tables from SQL files. It generates the code without connecting
-to a database, and it never runs a migration. Keep the files and the database the
-same, for example by reading the files that your migration tool applies.
+to a database, and it never runs a migration.
 
 ```yaml
 sql:
@@ -12,6 +15,10 @@ sql:
     schema: sql/migrations
     queries: sql/users.sql
 ```
+
+> [!WARNING]
+> Keep the files and the database the same, for example by reading the files that
+> your migration tool applies.
 
 ## Files and their order
 

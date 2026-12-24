@@ -1,3 +1,7 @@
+---
+description: Run several PostgreSQL writes in one transaction from plain Java, cancel it, or run it again after a conflict.
+---
+
 # Transactions
 
 After this page, you can store several writes together or not at all, and run a
@@ -32,10 +36,12 @@ Create `JdbcTransactions` from your `DataSource`:
 OrderService orderService = new OrderService(new JdbcTransactions(dataSource));
 ```
 
-- Create the repositories inside the callback, from `transaction.executor()`. A
-  repository from outside uses another connection, so its writes are not part of
-  the transaction.
-- The transaction is committed when the callback returns.
+The transaction is committed when the callback returns.
+
+> [!WARNING]
+> Create the repositories inside the callback, from `transaction.executor()`. A
+> repository from outside uses another connection, so its writes are not part of
+> the transaction.
 
 ## Cancel a transaction
 
@@ -78,8 +84,10 @@ for (int attempt = 1;; attempt++) {
 ```
 
 - Put the `try` around the transaction, not inside the callback.
-- The callback runs more than once, so do not send an email in it.
 - A conflict at the commit gives the same exception.
+
+> [!WARNING]
+> The callback runs more than once, so do not send an email in it.
 
 A deadlock is a conflict too, at every isolation level. By default, PostgreSQL
 does not report that another transaction changed the order between the read and

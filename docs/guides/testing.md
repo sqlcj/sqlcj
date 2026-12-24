@@ -1,3 +1,7 @@
+---
+description: Test your SQL queries against PostgreSQL with Testcontainers, and the Java code that calls them without a database.
+---
+
 # Testing
 
 After this page, you can test your queries against PostgreSQL, and test the code
@@ -61,9 +65,10 @@ private static void migrate(DataSource dataSource) throws Exception {
 }
 ```
 
-This applies the files by name, so it puts `V10` before `V2`. If you use Flyway,
-let it do the work: with the location `filesystem:sql/migrations`, it applies
-the directory in the order that sqlcj uses.
+> [!WARNING]
+> This applies the files by name, so it puts `V10` before `V2`. If you use
+> Flyway, let it do the work: with the location `filesystem:sql/migrations`, it
+> applies the directory in the order that sqlcj uses.
 
 Now test the methods as you call them:
 
@@ -144,7 +149,9 @@ assertEquals(List.of("FindUserByEmail [ada@example.com]"), executor.calls);
 - The parameters have the order of the `?` in the SQL that runs.
 - An enum arrives as `UntypedText[value=paid]`, because PostgreSQL must choose
   its type.
-- Such a test does not run your SQL. Keep the test against PostgreSQL for that.
+
+> [!NOTE]
+> Such a test does not run your SQL. Keep the test against PostgreSQL for that.
 
 ## Next steps
 

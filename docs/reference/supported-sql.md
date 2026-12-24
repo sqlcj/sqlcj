@@ -1,3 +1,7 @@
+---
+description: Check whether sqlcj supports a PostgreSQL query, and which type and nullness each result has.
+---
+
 # Supported SQL
 
 Use this page to look up whether sqlcj supports a query, and which type and
@@ -222,9 +226,12 @@ sqlcj checks names, not everything about a query. It does not check:
 - the types in an expression or a comparison, as in `WHERE name = 1`
 - the rules of `GROUP BY`, as in `SELECT id, name FROM users GROUP BY name`
 
-PostgreSQL rejects these when the query runs. To find them earlier, run
-[`verify`](../guides/checking-in-ci.md#check-the-queries-against-postgresql),
-or run each query once in a [test](../guides/testing.md).
+PostgreSQL rejects these when the query runs.
+
+> [!TIP]
+> To find them earlier, run
+> [`verify`](../guides/checking-in-ci.md#check-the-queries-against-postgresql),
+> or run each query once in a [test](../guides/testing.md).
 
 ## Sorting, limits, and grouping
 

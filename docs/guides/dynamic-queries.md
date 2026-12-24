@@ -1,10 +1,15 @@
+---
+description: Write one PostgreSQL query with optional filters, sorting, pages, and a total count, without building SQL at run time.
+---
+
 # Dynamic queries
 
 After this page, you can write one query for a search page whose filters are
 optional, with sorting, pages, and a total count.
 
-sqlcj never builds SQL at run time. The query stays the same, and a `null`
-argument turns a filter off.
+> [!NOTE]
+> sqlcj never builds SQL at run time. The query stays the same, and a `null`
+> argument turns a filter off.
 
 The examples use the tables of [Reading rows](reading-rows.md). `orders` also
 has a `status` column, of this type:
@@ -152,6 +157,9 @@ WHERE (:filter.statuses IS NULL OR status = ANY(:filter.statuses))
   AND (:filter.minTotal IS NULL OR total >= :filter.minTotal);
 ```
 
+> [!WARNING]
+> If you change one `WHERE`, change the other. sqlcj does not compare them.
+
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
 ```java
 Filter filter = new Filter(statuses, minTotal);
@@ -159,10 +167,10 @@ List<OrdersRow> orders = orderRepository.listMatchingOrders(filter, new Page(20,
 long total = orderRepository.countMatchingOrders(filter);
 ```
 
-- If you change one `WHERE`, change the other. sqlcj does not compare them.
-- PostgreSQL can use one plan for all combinations of filters. If a search is
-  slow, see
-  [the plan of a query](../reference/generated-code.md#the-plan-of-a-query).
+> [!TIP]
+> PostgreSQL can use one plan for all combinations of filters. If a search is
+> slow, see
+> [the plan of a query](../reference/generated-code.md#the-plan-of-a-query).
 
 ## Next steps
 

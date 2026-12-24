@@ -1,3 +1,7 @@
+---
+description: sqlcj generates type-safe Java code from your PostgreSQL queries, in a Maven or Gradle build or on the command line.
+---
+
 # Overview
 
 After this page, you know what sqlcj does and whether it fits your project.
@@ -73,8 +77,9 @@ sqlcj supports most common queries, but not all of PostgreSQL. See
 | PostgreSQL JDBC driver | | 42.7.15 |
 | Spring Boot, only for the starter | 4 | 4.0.9, 4.1.2 |
 
-sqlcj is pre-release. Until version 0.1.0 is published, you
-[build it from source](installation.md#build-sqlcj-from-source).
+> [!NOTE]
+> sqlcj is pre-release. Until version 0.1.0 is published, you
+> [build it from source](installation.md#build-sqlcj-from-source).
 
 ## Next steps
 

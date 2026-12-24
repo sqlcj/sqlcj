@@ -1,3 +1,7 @@
+---
+description: Let your CI build fail when a query does not fit your PostgreSQL schema, or when committed Java code is out of date.
+---
+
 # Checking in CI
 
 After this page, your CI build fails when a query does not fit your schema, or
@@ -61,7 +65,7 @@ export SQLCJ_DATABASE_USER="app"
 export SQLCJ_DATABASE_PASSWORD="$DB_PASSWORD"
 ```
 
-Then run the check. `mvn verify` and `gradle build` do not include it:
+Then run the check:
 
 ```bash
 mvn sqlcj:verify
@@ -70,6 +74,9 @@ mvn sqlcj:verify
 ```bash
 gradle verifySqlcj
 ```
+
+> [!NOTE]
+> `mvn verify` and `gradle build` do not include this check.
 
 If you write `WHERE name = 5` in `FindUserByEmail`, sqlcj still generates the
 code, but `verify` fails:
@@ -83,8 +90,7 @@ It also fails if a type in your schema files differs from the database. See
 
 ## Committed code
 
-Compare the committed code with what sqlcj would generate now. Do this before
-the build, because the build generates the code again:
+Compare the committed code with what sqlcj would generate now:
 
 ```bash
 mvn sqlcj:diff
@@ -95,6 +101,9 @@ mvn verify
 gradle diffSqlcj
 gradle build
 ```
+
+> [!WARNING]
+> Compare before the build, because the build generates the code again.
 
 If someone changed a query and did not commit the new code, the first command
 fails and lists the files:

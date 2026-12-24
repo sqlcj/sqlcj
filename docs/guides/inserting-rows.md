@@ -1,3 +1,7 @@
+---
+description: Insert a row into PostgreSQL from Java and get it back with its ID, or update the row if it already exists.
+---
+
 # Inserting rows
 
 After this page, you can store a new user and get it back, or update the user
@@ -22,10 +26,12 @@ RETURNING *;
 UsersRow user = userRepository.createUser("Alan Turing", "alan@example.com");
 ```
 
-The row has the `id` and the `created_at` that the database filled in. If a
-query has many parameters of the same type, the option
-[`params`](../reference/queries.md#one-record-for-all-parameters) turns them
-into one record with a builder.
+The row has the `id` and the `created_at` that the database filled in.
+
+> [!TIP]
+> If a query has many parameters of the same type, the option
+> [`params`](../reference/queries.md#one-record-for-all-parameters) turns them
+> into one record with a builder.
 
 ## Insert or update
 

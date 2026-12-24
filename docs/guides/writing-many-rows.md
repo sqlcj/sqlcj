@@ -1,3 +1,7 @@
+---
+description: Write a whole list of rows to PostgreSQL with one Java call, as a JDBC batch or as one INSERT statement.
+---
+
 # Writing many rows
 
 After this page, you can write a whole list with one call, and choose between
@@ -47,6 +51,10 @@ int count = orderRepository.importOrders(
 
 The first elements of the lists are the first row. Each list needs its cast.
 
+> [!WARNING]
+> The lists for `unnest` must have the same length. PostgreSQL fills a shorter
+> one with `NULL`.
+
 ## Which one to choose
 
 | You need | Use |
@@ -58,9 +66,6 @@ The first elements of the lists are the first row. Each list needs its cast.
 | A column that is an array | `:batchexec` |
 | The new rows or their IDs back | `unnest` with `:many` and `RETURNING` |
 | One statement for all rows | `unnest` |
-
-The lists for `unnest` must have the same length. PostgreSQL fills a shorter one
-with `NULL`.
 
 ## Next steps
 

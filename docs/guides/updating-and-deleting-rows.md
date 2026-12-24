@@ -1,3 +1,7 @@
+---
+description: Update and delete PostgreSQL rows through generated Java methods that return the number of affected rows.
+---
+
 # Updating and deleting rows
 
 After this page, you can change and delete rows, and see how many rows a query
@@ -25,8 +29,9 @@ row:
 int renamed = userRepository.renameUser("Alan M. Turing", user.id());
 ```
 
-The parameters have the order in which they first occur in the SQL, so the name
-comes before the ID.
+> [!NOTE]
+> The parameters have the order in which they first occur in the SQL, so the name
+> comes before the ID.
 
 ## Delete a row
 
