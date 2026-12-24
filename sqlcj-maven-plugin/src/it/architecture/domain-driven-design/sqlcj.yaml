@@ -1,0 +1,15 @@
+version: "1"
+sql:
+  - name: User
+    schema: sql/schema.sql
+    queries: sql/account.sql
+    java:
+      package: com.example.app.account.infrastructure.db
+  - name: Customer
+    schema: sql/schema.sql
+    queries: sql/ordering.sql
+    java:
+      package: com.example.app.ordering.infrastructure.db
+java:
+  package: com.example.app.db
+  out: target/generated-sources/sqlcj

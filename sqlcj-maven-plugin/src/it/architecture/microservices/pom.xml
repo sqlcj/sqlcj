@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.example</groupId>
+        <artifactId>sqlcj-architecture-it</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>microservices</artifactId>
+    <packaging>pom</packaging>
+
+    <!--
+        The two services share a parent only for this test. Your services can
+        each have a build, and a repository, of their own.
+    -->
+
+    <modules>
+        <module>order-service</module>
+        <module>user-service</module>
+    </modules>
+</project>
