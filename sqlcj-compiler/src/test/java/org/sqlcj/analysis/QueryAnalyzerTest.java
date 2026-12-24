@@ -3310,9 +3310,8 @@ class QueryAnalyzerTest {
 
     /**
      * The clause reaches the database as written, so a reference inside a
-     * compared aggregate that the level in scope does not have — a whole-row
-     * reference, a system column, and the qualifier of a counted wildcard no
-     * source exposes — states no type instead of being rejected, on the plain
+     * compared aggregate that reads no modeled column — a whole-row reference
+     * or a system column — states no type instead of being rejected, on the plain
      * and on the filtered-{@code COUNT} path alike. Such a comparison types
      * nothing, so the parameter and the executable SQL stay the ones the rest
      * of the query states.
@@ -3389,22 +3388,19 @@ class QueryAnalyzerTest {
             )
         );
 
-        assertEquals(
-            "Cannot infer the type of :n in count(x.*) > :n;"
-                + " state it with a cast, such as :n::<type>",
-            aggregateRejection(
-                "SELECT u.active FROM users u GROUP BY u.active HAVING count(x.*) > :n"
-            )
-        );
-
-        assertEquals(
-            "Cannot infer the type of :n in count(x.*) FILTER (WHERE u.active) > :n;"
-                + " state it with a cast, such as :n::<type>",
-            aggregateRejection(
-                "SELECT u.active FROM users u GROUP BY u.active"
-                    + " HAVING count(x.*) FILTER (WHERE u.active) > :n"
-            )
-        );
+        for (String filter : List.of("", " FILTER (WHERE u.active)")) {
+            assertEquals(
+                "Unknown source qualifier in query: x; the sources are u",
+                assertThrows(
+                    IllegalArgumentException.class,
+                    () -> analyzeAggregates(
+                        "SELECT u.active FROM users u GROUP BY u.active HAVING count(x.*)"
+                            + filter
+                            + " > :n"
+                    )
+                ).getMessage()
+            );
+        }
     }
 
     /**
@@ -3768,9 +3764,8 @@ class QueryAnalyzerTest {
      * A cast of any other operand stays nullable: a nullable column, an
      * aggregate other than {@code COUNT}, a {@code COUNT} over a window, which
      * reads {@code NULL} over no row, and a qualified {@code count}. An operand
-     * that resolves against no source, such as a system column or a column of
-     * an unknown qualifier, is unknown here rather than rejected, because it
-     * reaches the database as written.
+     * that resolves to no modeled column, such as a system column, is unknown
+     * here rather than rejected, because it reaches the database as written.
      */
     @ParameterizedTest
     @CsvSource(
@@ -3781,7 +3776,7 @@ class QueryAnalyzerTest {
             "SELECT COUNT(*) OVER ()::bigint AS v FROM users|BIGINT",
             "SELECT pg_catalog.count(*)::bigint AS v FROM users|BIGINT",
             "SELECT ctid::text AS v FROM users|TEXT",
-            "SELECT o.id::text AS v FROM users|TEXT"
+            "SELECT users.xmin::text AS v FROM users|TEXT"
         }
     )
     void shouldLeaveCastOfAnyOtherOperandNullable(String sql, ColumnType type) {
@@ -4703,10 +4698,10 @@ class QueryAnalyzerTest {
                 + "|Cannot infer the type of initcap(label) in SELECT;"
                 + " state it with a cast and an alias,"
                 + " such as initcap(label)::<type> AS n",
-            "SELECT initcap(missing) AS n FROM events"
-                + "|Cannot infer the type of initcap(missing) in SELECT;"
+            "SELECT initcap(xmin) AS n FROM events"
+                + "|Cannot infer the type of initcap(xmin) in SELECT;"
                 + " state it with a cast and an alias,"
-                + " such as initcap(missing)::<type> AS n",
+                + " such as initcap(xmin)::<type> AS n",
             "SELECT lower(DISTINCT label) AS n FROM events"
                 + "|Cannot infer the type of lower(DISTINCT label) in SELECT;"
                 + " state it with a cast and an alias,"
@@ -5088,7 +5083,7 @@ class QueryAnalyzerTest {
 
         assertEquals(
             List.of(new QueryColumn("x", ColumnType.TEXT, false)),
-            catalogueColumns("SELECT lower(count(missing)::text) AS x FROM events"),
+            catalogueColumns("SELECT lower(count(xmin)::text) AS x FROM events"),
             "a COUNT under a cast is non-null and resolves nothing"
         );
     }
@@ -5916,7 +5911,7 @@ class QueryAnalyzerTest {
             "SELECT (score > 1) FROM items;(score > 1)",
             "SELECT note IS NULL FROM items;note IS NULL",
             "SELECT NOT EXISTS (SELECT 1 FROM items i) FROM items;NOT EXISTS (SELECT 1 FROM items i)",
-            "SELECT d.v FROM (SELECT 1 FROM items) d;1"
+            "SELECT d.* FROM (SELECT 1 FROM items) d;1"
         }
     )
     void shouldRejectATypedProjectionWithoutAResultAlias(String sql, String written) {
@@ -6368,7 +6363,7 @@ class QueryAnalyzerTest {
             "SELECT label || 'x' FROM items;label || 'x'",
             "SELECT CASE WHEN active THEN label END FROM items;CASE WHEN active THEN label END",
             "SELECT (SELECT i.label FROM items i) FROM items;(SELECT i.label FROM items i)",
-            "SELECT d.v FROM (SELECT label || 'x' FROM items) d;label || 'x'",
+            "SELECT d.* FROM (SELECT label || 'x' FROM items) d;label || 'x'",
             "SELECT label || CASE WHEN active THEN 'x' END FROM items"
                 + ";label || CASE WHEN active THEN 'x' END"
         }
@@ -6623,7 +6618,7 @@ class QueryAnalyzerTest {
             "SELECT document -> 'k' FROM items;document -> 'k'",
             "SELECT document #> '{k}' FROM items;document #> '{k}'",
             "SELECT unnest(tags) FROM items;unnest(tags)",
-            "SELECT d.v FROM (SELECT unnest(tags) FROM items) d;unnest(tags)"
+            "SELECT d.* FROM (SELECT unnest(tags) FROM items) d;unnest(tags)"
         }
     )
     void shouldRejectAJsonElementOrUnnestItemWithoutAResultAlias(String sql, String written) {
@@ -6733,7 +6728,7 @@ class QueryAnalyzerTest {
     /**
      * Only {@code = ANY} and {@code <> ALL} of an array column state such a
      * type: every other quantified operator, a non-array column, a column the
-     * schema recorded without a mapped type, and a reference no source resolves
+     * schema recorded without a mapped type, and a system column
      * each leave the placeholder needing a cast.
      */
     @ParameterizedTest
@@ -6746,7 +6741,7 @@ class QueryAnalyzerTest {
             "SELECT id FROM items WHERE :p <> ANY(tags);:p <> ANY(tags)",
             "SELECT id FROM items WHERE :p = ANY(label);:p = ANY(label)",
             "SELECT id FROM items WHERE :p = ANY(docs);:p = ANY(docs)",
-            "SELECT id FROM items WHERE :p = ANY(missing);:p = ANY(missing)",
+            "SELECT id FROM items WHERE :p = ANY(ctid);:p = ANY(ctid)",
             "SELECT id FROM items WHERE :p = ANY(tags || topics);:p = ANY(tags || topics)"
         }
     )
@@ -8224,7 +8219,7 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Unknown source qualifier in query: u",
+            "Unknown source qualifier in query: u; the sources are p, o",
             exception.getMessage()
         );
     }
@@ -9389,7 +9384,7 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Unknown source qualifier in query: o",
+            "Unknown source qualifier in query: o; the sources are u, p",
             exception.getMessage()
         );
     }
@@ -9428,7 +9423,7 @@ class QueryAnalyzerTest {
         String sql = """
             SELECT u.id
             FROM users u
-            JOIN profiles p JOIN orders o ON o.user_id = u.id ON p.user_id = u.id
+            JOIN profiles p JOIN orders o ON o.user_id = p.user_id ON p.user_id = u.id
             """;
 
         Query query = new Query("ListIds", QueryType.MANY, sql);
@@ -10469,7 +10464,7 @@ class QueryAnalyzerTest {
             () -> analyzer.analyze(query, parsedSql, joinSchema)
         );
 
-        assertEquals("Unknown source qualifier in query: u", exception.getMessage());
+        assertEquals("Unknown source qualifier in query: u; the sources are p", exception.getMessage());
     }
 
     /**
@@ -10648,7 +10643,7 @@ class QueryAnalyzerTest {
             () -> analyzer.analyze(query, parsedSql, joinSchema)
         );
 
-        assertEquals("Unknown source qualifier in query: u", exception.getMessage());
+        assertEquals("Unknown source qualifier in query: u; the sources are p", exception.getMessage());
     }
 
     /**
@@ -15103,7 +15098,8 @@ class QueryAnalyzerTest {
                 + "|Column not found in sources invitations: missing",
             "INSERT INTO memberships (project_id, user_id)"
                 + " SELECT memberships.project_id, user_id FROM invitations"
-                + "|Unknown source qualifier in query: memberships"
+                + "|Unknown source qualifier in query: memberships;"
+                + " the sources are invitations"
         }
     )
     void shouldRejectAnInsertSelectItemOutsideItsSources(String sql, String message) {
@@ -15880,7 +15876,7 @@ class QueryAnalyzerTest {
             "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name WHERE version = $3|"
                 + "Ambiguous column reference 'version' in sources: users, EXCLUDED",
             "ON CONFLICT (name) WHERE EXCLUDED.active = $3 DO NOTHING|"
-                + "Unknown source qualifier in query: EXCLUDED"
+                + "Unknown source qualifier in query: EXCLUDED; the sources are users"
         }
     )
     void shouldRejectAConflictPredicateColumnOutsideItsScope(
@@ -16943,7 +16939,7 @@ class QueryAnalyzerTest {
     @CsvSource(
         delimiter = '|',
         value = {
-            "SELECT x.id FROM (users u JOIN active_users a ON a.id = u.id) x"
+            "SELECT x.* FROM (users u JOIN active_users a ON a.id = u.id) x"
                 + "|Only table sources are supported.",
             "SELECT u.id FROM users u JOIN (users b JOIN active_users a ON a.id = b.id) ON TRUE"
                 + "|Only table join sources are supported."
@@ -17291,7 +17287,7 @@ class QueryAnalyzerTest {
         delimiter = '|',
         quoteCharacter = '"',
         value = {
-            "SELECT t.tag FROM unnest(:tags::text[])"
+            "SELECT unnest.unnest FROM unnest(:tags::text[])"
                 + "|A function source requires an alias, such as unnest(...) AS t(value).",
             "SELECT t.tag FROM ROWS FROM (unnest(:tags::text[])) AS t(tag)"
                 + "|ROWS FROM (...) is not supported; write each function as a source of its"
@@ -17319,7 +17315,7 @@ class QueryAnalyzerTest {
                 + " cast, such as (label)::<type>[]",
             "SELECT t.tag FROM unnest(:tags::text[]) AS t(tag, extra)"
                 + "|The column list of t names 2 columns, but unnest(...) returns only 1.",
-            "SELECT t.unnest FROM unnest(:tags::text[], :ranks::integer[]) AS t"
+            "SELECT t.* FROM unnest(:tags::text[], :ranks::integer[]) AS t"
                 + "|Derived source t has more than one column named unnest; give each a"
                 + " distinct alias.",
             "SELECT t.doc FROM items, unnest(docs) AS t(doc)"
@@ -18425,7 +18421,7 @@ class QueryAnalyzerTest {
             () -> analyzer.analyze(query, parsedSql, joinSchema)
         );
 
-        assertEquals("Unknown source qualifier in query: u", exception.getMessage());
+        assertEquals("Unknown source qualifier in query: u; the sources are orders", exception.getMessage());
     }
 
     /**
@@ -18479,7 +18475,7 @@ class QueryAnalyzerTest {
             "MANY|WITH c (name) AS (SELECT id, name FROM users) SELECT * FROM c"
                 + "|Derived source c has more than one column named name;"
                 + " give each a distinct alias.",
-            "MANY|SELECT s.id FROM (SELECT id, name AS ID FROM users) s"
+            "MANY|SELECT s.* FROM (SELECT id, name AS ID FROM users) s"
                 + "|Derived source s has more than one column named ID;"
                 + " give each a distinct alias."
         }
@@ -19332,9 +19328,9 @@ class QueryAnalyzerTest {
         delimiter = '|',
         value = {
             "UPDATE users u SET name = $1 FROM profiles p JOIN orders o ON o.user_id = u.id"
-                + " WHERE u.id = p.user_id|u",
+                + " WHERE u.id = p.user_id|u; the sources are p, o",
             "UPDATE users u SET name = $1 FROM profiles p, orders o"
-                + " JOIN users x ON x.id = p.user_id WHERE u.id = o.user_id|p"
+                + " JOIN users x ON x.id = p.user_id WHERE u.id = o.user_id|p; the sources are o, x"
         }
     )
     void shouldRejectAnUpdateFromJoinConditionOutsideItsJoinGroup(String sql, String qualifier) {
@@ -19766,7 +19762,7 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Unknown source qualifier in query: old",
+            "Unknown source qualifier in query: old; the sources are u, p",
             exception.getMessage()
         );
     }
@@ -20776,7 +20772,7 @@ class QueryAnalyzerTest {
                 + " UNION SELECT parent_id FROM users ORDER BY name) s"
                 + "|ORDER BY name must name a result column of the set operation,"
                 + " such as ORDER BY id.",
-            "MANY|SELECT s.id FROM (SELECT id, parent_id AS ID FROM users"
+            "MANY|SELECT s.* FROM (SELECT id, parent_id AS ID FROM users"
                 + " UNION SELECT id, parent_id FROM users) s"
                 + "|Derived source s has more than one column named ID;"
                 + " give each a distinct alias."

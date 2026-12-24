@@ -7,6 +7,7 @@ import org.sqlcj.pgparser.nodes.SetOperation;
 import org.sqlcj.pgparser.nodes.SortBy;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.Schema;
+import org.sqlcj.sql.ScannedQuery;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -680,13 +681,22 @@ final class SetOperationResolver {
                     .anyMatch(resultColumn -> resultColumn.name().equalsIgnoreCase(columnName));
 
             if (!named) {
-                throw new UnsupportedOperationException(
-                    SET_OPERATION_ORDER_BY_REJECTION.formatted(
-                        scope.scanned().written(orderByElement),
-                        columns.get(0).name()
-                    )
-                );
+                throw unknownOrdering(scope.scanned(), orderByElement, columns.get(0).name());
             }
         }
+    }
+
+    /**
+     * The failure of one {@code ORDER BY} item of a set operation that names no
+     * result column, where {@code example} is an item that would.
+     */
+    static UnsupportedOperationException unknownOrdering(
+        ScannedQuery scanned,
+        SortBy item,
+        String example
+    ) {
+        return new UnsupportedOperationException(
+            SET_OPERATION_ORDER_BY_REJECTION.formatted(scanned.written(item), example)
+        );
     }
 }
