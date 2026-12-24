@@ -1,6 +1,6 @@
 # sqlcj
 
-[![Tests](https://github.com/sqlcj/sqlcj/actions/workflows/tests.yml/badge.svg)](https://github.com/sqlcj/sqlcj/actions/workflows/tests.yml)
+[![Tests](https://github.com/sqlcj/sqlcj/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/sqlcj/sqlcj/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Java 17+](https://img.shields.io/badge/Java-17%2B-blue)](docs/index.md#requirements)
 
