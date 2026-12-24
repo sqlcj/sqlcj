@@ -13,6 +13,12 @@ import org.sqlcj.pgparser.nodes.CollateClause;
 import org.sqlcj.pgparser.nodes.ColumnRef;
 import org.sqlcj.pgparser.nodes.FuncCall;
 import org.sqlcj.pgparser.nodes.GroupingFunc;
+import org.sqlcj.pgparser.nodes.JsonArrayAgg;
+import org.sqlcj.pgparser.nodes.JsonArrayConstructor;
+import org.sqlcj.pgparser.nodes.JsonArrayQueryConstructor;
+import org.sqlcj.pgparser.nodes.JsonIsPredicate;
+import org.sqlcj.pgparser.nodes.JsonObjectAgg;
+import org.sqlcj.pgparser.nodes.JsonObjectConstructor;
 import org.sqlcj.pgparser.nodes.MinMaxExpr;
 import org.sqlcj.pgparser.nodes.MinMaxOp;
 import org.sqlcj.pgparser.nodes.Node;
@@ -24,6 +30,8 @@ import org.sqlcj.pgparser.nodes.SelectStmt;
 import org.sqlcj.pgparser.nodes.StringValue;
 import org.sqlcj.pgparser.nodes.SubLink;
 import org.sqlcj.pgparser.nodes.TypeCast;
+import org.sqlcj.pgparser.nodes.XmlExpr;
+import org.sqlcj.pgparser.nodes.XmlSerialize;
 
 import java.util.List;
 import java.util.function.Function;
@@ -148,11 +156,36 @@ final class ResultNames {
             return own("grouping");
         }
 
+        if (node instanceof XmlExpr xml) {
+            return xmlFunction(xml);
+        }
+
+        if (node instanceof XmlSerialize) {
+            return own("xmlserialize");
+        }
+
+        if (node instanceof JsonObjectConstructor) {
+            return own("json_object");
+        }
+
+        if (node instanceof JsonArrayConstructor || node instanceof JsonArrayQueryConstructor) {
+            return own("json_array");
+        }
+
+        if (node instanceof JsonObjectAgg) {
+            return own("json_objectagg");
+        }
+
+        if (node instanceof JsonArrayAgg) {
+            return own("json_arrayagg");
+        }
+
         return node instanceof A_Const
             || node instanceof ParamRef
             || node instanceof BoolExpr
             || node instanceof NullTest
             || node instanceof BooleanTest
+            || node instanceof JsonIsPredicate
                 ? NONE
                 : null;
     }
@@ -188,6 +221,19 @@ final class ResultNames {
             case SVFOP_SESSION_USER -> own("session_user");
             case SVFOP_CURRENT_CATALOG -> own("current_catalog");
             case SVFOP_CURRENT_SCHEMA -> own("current_schema");
+            default -> null;
+        };
+    }
+
+    private Named xmlFunction(XmlExpr xml) {
+        return switch (xml.op()) {
+            case IS_XMLCONCAT -> own("xmlconcat");
+            case IS_XMLELEMENT -> own("xmlelement");
+            case IS_XMLFOREST -> own("xmlforest");
+            case IS_XMLPARSE -> own("xmlparse");
+            case IS_XMLPI -> own("xmlpi");
+            case IS_XMLROOT -> own("xmlroot");
+            case IS_DOCUMENT -> NONE;
             default -> null;
         };
     }
