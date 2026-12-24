@@ -214,7 +214,7 @@ UserRepository userRepository =
 - [PostgreSQL types](docs/reference/postgresql-types.md): Java types and
   overrides.
 - [Schema input](docs/reference/schema-input.md): which SQL files sqlcj reads.
-- [Commands and build plugins](docs/reference/commands.md): command line, Maven,
+- [Commands](docs/reference/commands.md): command line, Maven,
   and Gradle.
 - [Runtime](docs/reference/runtime.md): executors, transactions, and exceptions.
 

@@ -110,6 +110,6 @@ To look something up:
 - [Supported SQL](reference/supported-sql.md): what works, and what does not.
 - [PostgreSQL types](reference/postgresql-types.md): Java types and overrides.
 - [Schema input](reference/schema-input.md): which SQL files sqlcj reads.
-- [Commands and build plugins](reference/commands.md): command line, Maven, and
+- [Commands](reference/commands.md): command line, Maven, and
   Gradle.
 - [Runtime](reference/runtime.md): executors, transactions, and exceptions.

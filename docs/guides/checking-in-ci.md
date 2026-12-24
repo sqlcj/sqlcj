@@ -86,7 +86,7 @@ sqlcj: /app/sql/users.sql:11: Invalid query 'FindUserByEmail': PostgreSQL reject
 ```
 
 It also fails if a type in your schema files differs from the database. See
-[what it compares](../reference/commands.md#checking-against-postgresql).
+[what it compares](../reference/commands.md#verify).
 
 ## Committed code
 
@@ -130,7 +130,7 @@ date, so a script can tell the two apart.
 
 ## Next steps
 
-- [Commands and build plugins](../reference/commands.md): every command,
+- [Commands](../reference/commands.md): every command,
   setting, and exit code.
 - [What a new run changes](../reference/generated-code.md#what-a-new-run-changes):
   which files sqlcj deletes.
