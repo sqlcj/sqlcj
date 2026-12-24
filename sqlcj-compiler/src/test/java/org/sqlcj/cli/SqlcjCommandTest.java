@@ -85,6 +85,7 @@ class SqlcjCommandTest {
         assertTrue(usage.contains("generate"), usage);
         assertTrue(usage.contains("check"), usage);
         assertTrue(usage.contains("diff"), usage);
+        assertTrue(usage.contains("verify"), usage);
         assertFalse(usage.contains("-V"), usage);
     }
 

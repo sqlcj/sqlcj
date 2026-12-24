@@ -3,6 +3,7 @@ package org.sqlcj.cli;
 import org.sqlcj.cli.command.CheckCommand;
 import org.sqlcj.cli.command.DiffCommand;
 import org.sqlcj.cli.command.GenerateCommand;
+import org.sqlcj.cli.command.VerifyCommand;
 import org.sqlcj.cli.command.VersionCommand;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;
@@ -18,7 +19,8 @@ import picocli.CommandLine.Spec;
         VersionCommand.class,
         GenerateCommand.class,
         CheckCommand.class,
-        DiffCommand.class
+        DiffCommand.class,
+        VerifyCommand.class
     }
 )
 public class SqlcjCommand implements Runnable {

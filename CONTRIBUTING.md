@@ -128,6 +128,8 @@ PostgreSQL's rules live in:
 - `org.sqlcj.sql`, PostgreSQL's query syntax and its placeholders,
 - `org.sqlcj.analysis`, scoping, placeholder typing, implicit conversions, and
   the PostgreSQL type name of a parameter,
+- `org.sqlcj.verify`, the connection to a migrated database and the comparison of
+  its description of a statement with the analyzed query,
 - the runtime's `JdbcQueryExecutor`, including its mapping of PostgreSQL
   SQLSTATEs to the runtime's database-neutral exceptions.
 
