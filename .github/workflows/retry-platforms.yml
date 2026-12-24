@@ -1,0 +1,65 @@
+name: Retry Platforms
+
+# A job of 'platforms.yml' can be cancelled before it runs anything: GitHub has
+# no free macOS runner and gives up after about 15 minutes. This starts such a
+# job again, and no job that failed for any other reason.
+on:
+  workflow_run:
+    workflows:
+      - Platforms
+    types:
+      - completed
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    name: Start lost jobs again
+    # At most two retries, so an outage does not repeat a run without an end.
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Find the lost jobs and start them again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+        run: |
+          api="repos/${GITHUB_REPOSITORY}/actions"
+          # An older run shares its concurrency group with the newer one, so
+          # starting it again would cancel the newer run.
+          newest=$(gh api --method GET "${api}/workflows/${WORKFLOW_ID}/runs" \
+            -f "branch=${BRANCH}" -f event=pull_request -f per_page=1 \
+            --jq '.workflow_runs[0].id')
+          if [ "${newest}" != "${RUN_ID}" ]; then
+            echo "run ${newest} is newer, so nothing is started again"
+            exit 0
+          fi
+          jobs=$(gh api "${api}/runs/${RUN_ID}/jobs?per_page=100" --jq \
+            '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')
+          lost=()
+          for job in ${jobs}; do
+            messages=$(gh api \
+              "repos/${GITHUB_REPOSITORY}/check-runs/${job}/annotations" \
+              --jq '.[].message')
+            case "${messages}" in
+              *"was not acquired by Runner"*)
+                lost+=("${job}")
+                ;;
+            esac
+          done
+          echo "lost jobs: ${lost[*]:-none}"
+          # GitHub accepts one request for a run, so several lost jobs are
+          # started again together with every other failed job of the run.
+          case "${#lost[@]}" in
+            0) ;;
+            1) gh api --method POST "${api}/jobs/${lost[0]}/rerun" ;;
+            *) gh api --method POST "${api}/runs/${RUN_ID}/rerun-failed-jobs" ;;
+          esac
