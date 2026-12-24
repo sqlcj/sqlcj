@@ -5,6 +5,7 @@ import org.sqlcj.type.TypeOverride;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * One query group's schema model: the tables, enum types, domains, and views of
@@ -14,6 +15,12 @@ import java.util.Objects;
  *     names it, which is {@link #PUBLIC_NAMESPACE} when it names none
  * @param overrides the type overrides in effect for the group, by what each of
  *     them replaces; {@link #withOverrides(Map)} records them
+ * @param unmodeledRelations the names, as PostgreSQL stores them, of relations
+ *     the schema source creates whose columns are not modeled: a sequence, a
+ *     {@code SELECT INTO} table, a renamed view, and a view with a renamed
+ *     column
+ * @param functions the names, as PostgreSQL stores them, of the functions the
+ *     schema source creates or renames
  */
 public record Schema(
     List<Table> tables,
@@ -21,7 +28,9 @@ public record Schema(
     List<DomainType> domains,
     List<View> views,
     String namespace,
-    Map<OverrideTarget, TypeOverride> overrides
+    Map<OverrideTarget, TypeOverride> overrides,
+    Set<String> unmodeledRelations,
+    Set<String> functions
 ) {
 
     /** The namespace a query group models when its configuration names none. */
@@ -33,6 +42,8 @@ public record Schema(
         domains = List.copyOf(domains);
         views = List.copyOf(views);
         overrides = Map.copyOf(overrides);
+        unmodeledRelations = Set.copyOf(unmodeledRelations);
+        functions = Set.copyOf(functions);
     }
 
     /** A schema no type override applies to. */
@@ -43,7 +54,7 @@ public record Schema(
         List<View> views,
         String namespace
     ) {
-        this(tables, enums, domains, views, namespace, Map.of());
+        this(tables, enums, domains, views, namespace, Map.of(), Set.of(), Set.of());
     }
 
     /** An empty schema of one modeled namespace. */
@@ -96,7 +107,16 @@ public record Schema(
             )
             .toList();
 
-        return new Schema(overridden, enums, domains, views, namespace, effective);
+        return new Schema(
+            overridden,
+            enums,
+            domains,
+            views,
+            namespace,
+            effective,
+            unmodeledRelations,
+            functions
+        );
     }
 
     private static TypeOverride ownOverride(

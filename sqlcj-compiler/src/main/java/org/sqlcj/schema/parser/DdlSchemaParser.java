@@ -25,6 +25,7 @@ import org.sqlcj.sql.SyntaxReason;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public class DdlSchemaParser implements SchemaParser {
@@ -74,16 +75,26 @@ public class DdlSchemaParser implements SchemaParser {
         List<EnumType> enums = new ArrayList<>(schema.enums());
         List<DomainType> domains = new ArrayList<>(schema.domains());
         List<View> views = new ArrayList<>(schema.views());
+        UnmodeledNames unmodeled = new UnmodeledNames(schema, support);
 
         SchemaNamespace namespace = new SchemaNamespace(schema.namespace());
 
         try (PgParser parser = new PgParser()) {
             for (SourceStatement statement : SchemaSourceSplitter.split(parser, sql)) {
-                apply(parser, statement, tables, enums, domains, views, namespace);
+                apply(parser, statement, tables, enums, domains, views, unmodeled, namespace);
             }
         }
 
-        return new Schema(tables, enums, domains, views, schema.namespace());
+        return new Schema(
+            tables,
+            enums,
+            domains,
+            views,
+            schema.namespace(),
+            Map.of(),
+            unmodeled.relations(),
+            unmodeled.functions()
+        );
     }
 
     /**
@@ -108,6 +119,7 @@ public class DdlSchemaParser implements SchemaParser {
         List<EnumType> enums,
         List<DomainType> domains,
         List<View> views,
+        UnmodeledNames unmodeled,
         SchemaNamespace namespace
     ) {
         if (namesAVariableTable(statement.tokens())) {
@@ -132,6 +144,7 @@ public class DdlSchemaParser implements SchemaParser {
 
         for (RawStmt raw : parsed) {
             if (raw.stmt() != null) {
+                unmodeled.record(raw.stmt(), tables, views, namespace);
                 apply(raw.stmt(), statement, written, tables, enums, domains, views, namespace);
             }
         }
