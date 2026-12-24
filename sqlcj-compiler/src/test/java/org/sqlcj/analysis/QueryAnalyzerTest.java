@@ -487,8 +487,8 @@ class QueryAnalyzerTest {
 
     /**
      * A schema whose names PostgreSQL stores differently from the names sqlcj
-     * knows them by: {@code Mixed} was declared undelimited, so PostgreSQL
-     * folded it to {@code mixed}, while {@code Delimited}, {@code two words},
+     * knows them by: {@code Items} and {@code Mixed} were declared undelimited,
+     * so PostgreSQL folded them to {@code items} and {@code mixed}, while {@code Delimited}, {@code two words},
      * and {@code select} were declared delimited, so PostgreSQL stores each of
      * them as it is written.
      */
@@ -538,7 +538,9 @@ class QueryAnalyzerTest {
                         "select"
                     )
                 ),
-                List.of()
+                List.of(),
+                null,
+                "items"
             )
         )
     );
@@ -667,7 +669,8 @@ class QueryAnalyzerTest {
                 viewBaseSchema,
                 false,
                 true,
-                List.of()
+                List.of(),
+                "nullable_users"
             ),
             new View(
                 "mood_states",
@@ -680,7 +683,8 @@ class QueryAnalyzerTest {
                 List.of(
                     new View.EnumRename("mood", "feeling"),
                     new View.EnumRename("feeling", "emotion")
-                )
+                ),
+                "mood_states"
             )
         )
     );

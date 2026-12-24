@@ -350,7 +350,13 @@ final class EnumAndDomainParser {
             );
         }
 
-        return new Table(table.name(), columns, table.constraints(), table.partitionOf());
+        return new Table(
+            table.name(),
+            columns,
+            table.constraints(),
+            table.partitionOf(),
+            table.sqlName()
+        );
     }
 
     /** Renames the domain of every column of {@code oldName}. */
@@ -381,7 +387,13 @@ final class EnumAndDomainParser {
             );
         }
 
-        return new Table(table.name(), columns, table.constraints(), table.partitionOf());
+        return new Table(
+            table.name(),
+            columns,
+            table.constraints(),
+            table.partitionOf(),
+            table.sqlName()
+        );
     }
 
     /**

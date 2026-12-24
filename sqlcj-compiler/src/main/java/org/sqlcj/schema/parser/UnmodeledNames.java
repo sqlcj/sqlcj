@@ -205,7 +205,7 @@ final class UnmodeledNames {
 
     private void addOwnedSequences(Table table) {
         for (Column column : table.columns()) {
-            relations.add(table.name() + "_" + column.name() + "_seq");
+            relations.add(table.sqlName() + "_" + column.sqlName() + "_seq");
         }
     }
 

@@ -102,7 +102,8 @@ public record Schema(
                         .map(column -> column.withOverride(ownOverride(table, column, effective)))
                         .toList(),
                     table.constraints(),
-                    table.partitionOf()
+                    table.partitionOf(),
+                    table.sqlName()
                 )
             )
             .toList();

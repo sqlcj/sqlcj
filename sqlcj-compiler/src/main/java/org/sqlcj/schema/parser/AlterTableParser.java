@@ -336,7 +336,13 @@ final class AlterTableParser {
 
         tables.set(
             index,
-            new Table(newName, table.columns(), table.constraints(), table.partitionOf())
+            new Table(
+                newName,
+                table.columns(),
+                table.constraints(),
+                table.partitionOf(),
+                rename.newname()
+            )
         );
     }
 
@@ -455,7 +461,13 @@ final class AlterTableParser {
             .map(constraint -> renameConstraintColumn(constraint, oldName, newName))
             .toList();
 
-        return new Table(table.name(), columns, constraints, table.partitionOf());
+        return new Table(
+            table.name(),
+            columns,
+            constraints,
+            table.partitionOf(),
+            table.sqlName()
+        );
     }
 
     /** Names {@code newName} as the parent of a partition of {@code oldName}. */
@@ -464,7 +476,13 @@ final class AlterTableParser {
             return table;
         }
 
-        return new Table(table.name(), table.columns(), table.constraints(), newName);
+        return new Table(
+            table.name(),
+            table.columns(),
+            table.constraints(),
+            newName,
+            table.sqlName()
+        );
     }
 
     /**
@@ -634,7 +652,8 @@ final class AlterTableParser {
                 attached.constraints(),
                 command.subtype() == AlterTableType.AT_AttachPartition
                     ? table.name()
-                    : null
+                    : null,
+                attached.sqlName()
             )
         );
 
@@ -718,7 +737,13 @@ final class AlterTableParser {
         columns.add(column);
         constraints.addAll(parser.createTableParser.parseColumnConstraints(definition, written));
 
-        return new Table(table.name(), columns, constraints, table.partitionOf());
+        return new Table(
+            table.name(),
+            columns,
+            constraints,
+            table.partitionOf(),
+            table.sqlName()
+        );
     }
 
     /** Removes one column and every constraint that lists it. */
@@ -748,7 +773,13 @@ final class AlterTableParser {
             .filter(constraint -> !listsColumn(constraint, columnName))
             .toList();
 
-        return new Table(table.name(), columns, constraints, table.partitionOf());
+        return new Table(
+            table.name(),
+            columns,
+            constraints,
+            table.partitionOf(),
+            table.sqlName()
+        );
     }
 
     /**
@@ -806,7 +837,13 @@ final class AlterTableParser {
             )
         );
 
-        return new Table(table.name(), columns, table.constraints(), table.partitionOf());
+        return new Table(
+            table.name(),
+            columns,
+            table.constraints(),
+            table.partitionOf(),
+            table.sqlName()
+        );
     }
 
     /** Sets the nullability of each named column in its position. */
@@ -829,7 +866,13 @@ final class AlterTableParser {
             columns.set(index, parser.support.withNullability(columns.get(index), nullable));
         }
 
-        return new Table(table.name(), columns, table.constraints(), table.partitionOf());
+        return new Table(
+            table.name(),
+            columns,
+            table.constraints(),
+            table.partitionOf(),
+            table.sqlName()
+        );
     }
 
     /**

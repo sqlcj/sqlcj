@@ -160,7 +160,10 @@ final class ViewParser {
                 definingQuery(statement, written),
                 columnListNames(written, written.afterName(nameToken), columnCount),
                 new Schema(tables, enums, domains, views, namespace.name()),
-                recursive
+                recursive,
+                false,
+                List.of(),
+                relation.relname()
             ),
             views,
             ifNotExists
@@ -348,7 +351,8 @@ final class ViewParser {
                 view.schema(),
                 view.recursive(),
                 true,
-                view.enumRenames()
+                view.enumRenames(),
+                view.sqlName()
             )
         );
     }
@@ -372,7 +376,8 @@ final class ViewParser {
                 view.schema(),
                 view.recursive(),
                 view.columnsNullable(),
-                renames
+                renames,
+                view.sqlName()
             );
         });
     }
