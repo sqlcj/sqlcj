@@ -9,13 +9,22 @@ import java.util.List;
  * @param labels the labels of the type in PostgreSQL's sort order, which is the
  *               declared order with each added label in the position its
  *               {@code ALTER TYPE ... ADD VALUE} places it
+ * @param sqlName the name PostgreSQL stores for the type, which differs from
+ *                {@code name} only where the name is written undelimited with a
+ *                letter PostgreSQL folds
  */
 public record EnumType(
     String name,
-    List<String> labels
+    List<String> labels,
+    String sqlName
 ) {
 
     public EnumType {
         labels = List.copyOf(labels);
+    }
+
+    /** An enum type PostgreSQL stores under the name it is known by. */
+    public EnumType(String name, List<String> labels) {
+        this(name, labels, name);
     }
 }

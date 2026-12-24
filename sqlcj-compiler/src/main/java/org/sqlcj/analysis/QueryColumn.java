@@ -114,6 +114,14 @@ public record QueryColumn(
         );
     }
 
+    /**
+     * The PostgreSQL name of this plain column's type, which is the name of its
+     * element type for an array and an enum type's declared name.
+     */
+    public String scalarTypeName() {
+        return QueryParameter.scalarTypeName(type, enumType);
+    }
+
     /** Reports whether this component holds one table's complete row. */
     public boolean row() {
         return rowTable != null;

@@ -30,6 +30,9 @@ import org.sqlcj.type.TypeOverride;
  * @param override    the type override of the parameter's type, or of its
  *                    element type for an array, and {@code null} when none
  *                    applies
+ * @param rowCount    whether an uncast {@code LIMIT} or {@code OFFSET} value
+ *                    binds this parameter, which PostgreSQL reads as a
+ *                    {@code bigint} while sqlcj types it {@code INTEGER}
  */
 public record QueryParameter(
     int index,
@@ -40,8 +43,24 @@ public record QueryParameter(
     boolean blankPadded,
     boolean nullable,
     String group,
-    TypeOverride override
+    TypeOverride override,
+    boolean rowCount
 ) {
+
+    /** A parameter that counts no rows of a {@code LIMIT} or {@code OFFSET}. */
+    public QueryParameter(
+        int index,
+        String name,
+        ColumnType type,
+        String enumType,
+        boolean array,
+        boolean blankPadded,
+        boolean nullable,
+        String group,
+        TypeOverride override
+    ) {
+        this(index, name, type, enumType, array, blankPadded, nullable, group, override, false);
+    }
 
     /** A parameter no type override applies to. */
     public QueryParameter(
@@ -114,6 +133,14 @@ public record QueryParameter(
             return "bpchar";
         }
 
+        return scalarTypeName(type, enumType);
+    }
+
+    /**
+     * The PostgreSQL name of one type, and an enum type's declared name, which
+     * a parameter and a result column share.
+     */
+    static String scalarTypeName(ColumnType type, String enumType) {
         return switch (type) {
             case INTEGER -> "int4";
             case BIGINT -> "int8";
@@ -146,6 +173,13 @@ public record QueryParameter(
     public QueryParameter asNullable() {
         return nullable
             ? this
-            : new QueryParameter(index, name, type, enumType, array, blankPadded, true, group, override);
+            : new QueryParameter(index, name, type, enumType, array, blankPadded, true, group, override, rowCount);
+    }
+
+    /** The same parameter, bound by a {@code LIMIT} or an {@code OFFSET}. */
+    QueryParameter asRowCount() {
+        return rowCount
+            ? this
+            : new QueryParameter(index, name, type, enumType, array, blankPadded, nullable, group, override, true);
     }
 }

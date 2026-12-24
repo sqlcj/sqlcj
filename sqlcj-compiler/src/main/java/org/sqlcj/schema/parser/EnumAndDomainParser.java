@@ -84,7 +84,11 @@ final class EnumAndDomainParser {
             labels.add(value.sval());
         }
 
-        EnumType enumType = new EnumType(typeName, labels);
+        EnumType enumType = new EnumType(
+            typeName,
+            labels,
+            parser.support.modeledName(createEnum.typeName(), namespace)
+        );
 
         if (index < 0) {
             enums.add(enumType);
@@ -197,7 +201,7 @@ final class EnumAndDomainParser {
 
         labels.set(position, newLabel);
 
-        enums.set(index, new EnumType(enumType.name(), labels));
+        enums.set(index, new EnumType(enumType.name(), labels, enumType.sqlName()));
     }
 
     /**
@@ -232,6 +236,7 @@ final class EnumAndDomainParser {
 
         renameEnumType(
             newName,
+            rename.newname(),
             typeName,
             parser.support.indexOfEnum(enums, typeName),
             enums,
@@ -256,6 +261,7 @@ final class EnumAndDomainParser {
      */
     private void renameEnumType(
         String newName,
+        String storedName,
         String typeName,
         int index,
         List<EnumType> enums,
@@ -280,7 +286,7 @@ final class EnumAndDomainParser {
             }
         }
 
-        enums.set(renamed, new EnumType(newName, enums.get(renamed).labels()));
+        enums.set(renamed, new EnumType(newName, enums.get(renamed).labels(), storedName));
 
         tables.replaceAll(table -> renameColumnEnumType(table, typeName, newName));
 
@@ -431,7 +437,7 @@ final class EnumAndDomainParser {
 
         labels.add(labelPosition(alterEnum, enumType), label);
 
-        enums.set(index, new EnumType(enumType.name(), labels));
+        enums.set(index, new EnumType(enumType.name(), labels, enumType.sqlName()));
     }
 
     /** The position an added label takes among the type's existing labels. */

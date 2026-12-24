@@ -4027,6 +4027,35 @@ class DdlSchemaParserTest {
     }
 
     /**
+     * An enum keeps the name PostgreSQL stores beside the written one: folded
+     * for an undelimited name, as written for a delimited one, and kept by a
+     * changed label.
+     */
+    @Test
+    void shouldRecordTheNamePostgresStoresForAnEnumType() {
+        Schema schema = parser.parse(
+            new Schema(List.of()),
+            """
+                CREATE TYPE Mood AS ENUM ('ok');
+                CREATE TYPE public."Stage Mood" AS ENUM ('dim');
+                CREATE TYPE phase AS ENUM ('new');
+                ALTER TYPE Mood ADD VALUE 'sad';
+                ALTER TYPE Mood RENAME VALUE 'ok' TO 'happy';
+                ALTER TYPE phase RENAME TO Step;
+                """
+        );
+
+        assertEquals(
+            List.of(
+                new EnumType("Mood", List.of("happy", "sad"), "mood"),
+                new EnumType("Stage Mood", List.of("dim"), "Stage Mood"),
+                new EnumType("Step", List.of("new"), "step")
+            ),
+            schema.enums()
+        );
+    }
+
+    /**
      * A {@code CREATE TYPE ... AS ENUM} of a name a modeled enum already has
      * replaces that enum in its position, because the {@code DROP TYPE} that
      * freed the name is never seen.

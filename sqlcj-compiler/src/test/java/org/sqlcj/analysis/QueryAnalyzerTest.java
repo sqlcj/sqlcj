@@ -2316,8 +2316,8 @@ class QueryAnalyzerTest {
         assertEquals(
             List.of(
                 new QueryParameter(1, "name", ColumnType.VARCHAR),
-                new QueryParameter(2, "limit", ColumnType.INTEGER),
-                new QueryParameter(3, "offset", ColumnType.INTEGER)
+                rowCount(2, "limit"),
+                rowCount(3, "offset")
             ),
             model.parameters()
         );
@@ -2342,8 +2342,8 @@ class QueryAnalyzerTest {
 
         assertEquals(
             List.of(
-                new QueryParameter(1, "limit", ColumnType.INTEGER),
-                new QueryParameter(2, "offset", ColumnType.INTEGER)
+                rowCount(1, "limit"),
+                rowCount(2, "offset")
             ),
             model.parameters()
         );
@@ -2371,7 +2371,7 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            List.of(new QueryParameter(1, "offset", ColumnType.INTEGER)),
+            List.of(rowCount(1, "offset")),
             model.parameters()
         );
 
@@ -2416,7 +2416,7 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            List.of(new QueryParameter(1, "pageSize", ColumnType.INTEGER)),
+            List.of(rowCount(1, "pageSize")),
             model.parameters()
         );
 
@@ -3232,7 +3232,7 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            List.of(new QueryParameter(1, "n", ColumnType.INTEGER)),
+            List.of(rowCount(1, "n")),
             paged.parameters()
         );
 
@@ -3327,7 +3327,7 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            List.of(new QueryParameter(1, "n", ColumnType.INTEGER)),
+            List.of(rowCount(1, "n")),
             paged.parameters()
         );
 
@@ -11342,8 +11342,8 @@ class QueryAnalyzerTest {
             List.of(
                 new QueryParameter(1, "term", ColumnType.VARCHAR),
                 new QueryParameter(2, "minId", ColumnType.BIGINT),
-                new QueryParameter(3, "skip", ColumnType.INTEGER),
-                new QueryParameter(4, "pageSize", ColumnType.INTEGER)
+                rowCount(3, "skip"),
+                rowCount(4, "pageSize")
             ),
             model.parameters()
         );
@@ -11451,6 +11451,31 @@ class QueryAnalyzerTest {
     }
 
     /**
+     * One parameter of several clauses counts rows when any of them is a
+     * {@code LIMIT} or an {@code OFFSET}, whichever clause types it first.
+     */
+    @Test
+    void shouldKeepTheRowCountOfAParameterAnotherClauseAlsoBinds() {
+        for (
+            String sql : List.of(
+                "SELECT active FROM users WHERE visits = $1 LIMIT $1",
+                "SELECT active FROM users WHERE visits = $1 OFFSET $1"
+            )
+        ) {
+            assertEquals(List.of(rowCount(1, "visits")), analyzeAggregates(sql).parameters());
+        }
+
+        assertEquals(
+            List.of(
+                new QueryParameter(1, "n", ColumnType.INTEGER, null, false, false, true).asRowCount()
+            ),
+            analyzeAggregates(
+                "SELECT active FROM users WHERE (:n::int IS NULL OR visits = :n) LIMIT :n"
+            ).parameters()
+        );
+    }
+
+    /**
      * A placeholder name is the word written after the colon, whatever the SQL
      * parser makes of that word elsewhere, so a name spelled like a keyword is
      * a parameter of its own.
@@ -11469,7 +11494,7 @@ class QueryAnalyzerTest {
             List.of(
                 new QueryParameter(1, "limit", ColumnType.BIGINT),
                 new QueryParameter(2, "user", ColumnType.VARCHAR),
-                new QueryParameter(3, "year", ColumnType.INTEGER)
+                rowCount(3, "year")
             ),
             model.parameters()
         );
@@ -11505,7 +11530,7 @@ class QueryAnalyzerTest {
             List.of(
                 new QueryParameter(1, "name", ColumnType.TEXT, null, false, false, true, "criteria"),
                 new QueryParameter(2, "id", ColumnType.BIGINT, null, false, false, false, "criteria"),
-                new QueryParameter(3, "size", ColumnType.INTEGER, null, false, false, false, "page")
+                new QueryParameter(3, "size", ColumnType.INTEGER, null, false, false, false, "page").asRowCount()
             ),
             model.parameters()
         );
@@ -14743,7 +14768,7 @@ class QueryAnalyzerTest {
             List.of(
                 new QueryParameter(1, "name", ColumnType.VARCHAR),
                 new QueryParameter(2, "active", ColumnType.BOOLEAN),
-                new QueryParameter(3, "pageSize", ColumnType.INTEGER)
+                rowCount(3, "pageSize")
             ),
             model.parameters()
         );
@@ -19057,7 +19082,7 @@ class QueryAnalyzerTest {
             List.of(
                 new QueryParameter(1, "nickname", ColumnType.VARCHAR),
                 new QueryParameter(2, "total", ColumnType.DECIMAL),
-                new QueryParameter(3, "limit", ColumnType.INTEGER)
+                rowCount(3, "limit")
             ),
             model.parameters()
         );
@@ -20382,8 +20407,8 @@ class QueryAnalyzerTest {
             List.of(
                 new QueryParameter(1, "name", ColumnType.VARCHAR),
                 new QueryParameter(2, "nickname", ColumnType.VARCHAR),
-                new QueryParameter(3, "limit", ColumnType.INTEGER),
-                new QueryParameter(4, "offset", ColumnType.INTEGER)
+                rowCount(3, "limit"),
+                rowCount(4, "offset")
             ),
             model.parameters()
         );
@@ -20614,8 +20639,8 @@ class QueryAnalyzerTest {
         assertEquals(
             List.of(
                 new QueryParameter(1, "name", ColumnType.VARCHAR),
-                new QueryParameter(2, "limit", ColumnType.INTEGER),
-                new QueryParameter(3, "offset", ColumnType.INTEGER)
+                rowCount(2, "limit"),
+                rowCount(3, "offset")
             ),
             model.parameters()
         );
@@ -22482,6 +22507,11 @@ class QueryAnalyzerTest {
 
             overrides.values().remove(expected);
         }
+    }
+
+    /** The parameter of an uncast {@code LIMIT} or {@code OFFSET}. */
+    private static QueryParameter rowCount(int index, String name) {
+        return new QueryParameter(index, name, ColumnType.INTEGER).asRowCount();
     }
 
     private static Schema overriding(Map<OverrideTarget, TypeOverride> overrides) {
