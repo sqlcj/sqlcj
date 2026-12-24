@@ -318,8 +318,8 @@ public OrdersRow createOrder(String email, BigDecimal total) {
 
 The separate schema files help you keep this rule. `users` is not in
 `order-schema.sql`, so `SELECT * FROM users` in `order-queries.sql` stops the
-build. This check is partial: sqlcj does not check
-[every name](../reference/supported-sql.md#which-names-sqlcj-checks).
+build. The same is true for `users` in a join or a subquery, because sqlcj checks
+[every table name](../reference/supported-sql.md#which-names-sqlcj-checks).
 
 A foreign key to `users` still works in `order-schema.sql`, because sqlcj does not
 look up the table that `REFERENCES` names.

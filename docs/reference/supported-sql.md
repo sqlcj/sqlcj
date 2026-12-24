@@ -169,35 +169,68 @@ In `WHERE` and `ON`, sqlcj gives your
 
 ### Which names sqlcj checks
 
-sqlcj checks many names, but not all. It checks names in these places, with
-exceptions such as the ones below:
+sqlcj checks every table, alias, and column in your query, in every clause and
+every subquery. A wrong name stops the build. For this query:
 
-- the table you write to, and the tables in `FROM`, `JOIN`, and `USING`
-- columns in the `SELECT` list and in `RETURNING`
-- columns that an `INSERT` or an `UPDATE` writes
-- columns that you compare directly with a parameter or test with `IS NULL`
-- columns in an `ON` condition
+```sql
+-- name: ListUsers :many
+SELECT * FROM users ORDER BY nmae;
+```
 
-Among the names it does not check are:
+the message is:
 
-- a column in `ORDER BY`, or in a `WHERE` comparison without a parameter, such
-  as `WHERE nmae = 'Ada'`
-- a column inside a function that you compare with a parameter, as in
-  `lower(nmae) = :name::text`
-- in the `SELECT` list or `RETURNING`, a column inside a cast expression, an
-  `OVER` or `FILTER` clause, the `ORDER BY` of an aggregate, or the condition of
-  a `CASE`
-- the tables and columns of some subqueries, such as one in `ORDER BY`, inside a
-  cast expression, or as a value in `SET` or `VALUES`
+```text
+sqlcj: /app/sql/users.sql:1: Invalid query 'ListUsers': Column not found in sources users: nmae. Did you mean 'name'?
+```
 
-PostgreSQL rejects a wrong name there when the query runs, so run each query
-once in a test.
+A name that two tables of the query share is rejected too, if PostgreSQL cannot
+tell which one you mean.
+
+Letter case counts as in PostgreSQL. A name without double quotes is read in
+lower case, so `User` does not name a table that you created as `"User"`. Write
+the quotes in the query too.
+
+sqlcj accepts a wrong name in the places below. In most of them, your schema
+files do not tell it which names exist:
+
+- the columns of a sequence, of a table that `SELECT INTO` creates, and of a view
+  that you rename or whose column you rename
+- a sequence named like the one of a serial column, such as `users_name_seq`, if
+  `users` has a column `name` that is not serial
+- a table of another PostgreSQL schema, a table whose name starts with `pg_`,
+  and their columns
+- the columns of a function in `FROM`, such as `jsonb_each`, if it is not in the
+  [list of sources](#function-sources), and of `unnest` if its array may hold
+  rows
+- the columns of a `WITH` query with `SEARCH` or `CYCLE`, inside a subquery
+- the columns of a view that takes all columns of one of these
+- a function that you write like a column, such as `u.initials`, and any name
+  after the alias of a function in `FROM` that returns single values, such as
+  `n.total` for `generate_series(1, 3) n`
+- a field of a column or a row, such as `(u).nmae`, or `address.ctiy` in `SET`
+- a name in `ORDER BY` that two results have, if sqlcj cannot tell whether they
+  are the same value
+- the letter case of a PostgreSQL schema, such as `"PUBLIC".users`
+- the names `old` and `new` in `RETURNING`, as in `(old.name)::text AS n`.
+  PostgreSQL 18 has them, and earlier versions reject them. sqlcj does check the
+  column after them
+- the name of a window, a constraint, or a cursor
+
+sqlcj checks names, not everything about a query. It does not check:
+
+- function names, as in `WHERE lowr(name) = 'ada'`
+- the types in an expression or a comparison, as in `WHERE name = 1`
+- the rules of `GROUP BY`, as in `SELECT id, name FROM users GROUP BY name`
+
+PostgreSQL rejects these when the query runs, so run each query once in a
+[test](../guides/testing.md).
 
 ## Sorting, limits, and grouping
 
 - `ORDER BY`, `LIMIT`, and `OFFSET` are supported.
 - `GROUP BY`, `HAVING`, `DISTINCT`, `WINDOW`, and `FOR UPDATE` run as you wrote
-  them. PostgreSQL checks them when the query runs.
+  them. sqlcj checks [the names](#which-names-sqlcj-checks) in them, and
+  PostgreSQL checks the rest when the query runs.
 
 ## Set operations
 

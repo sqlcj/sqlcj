@@ -5,8 +5,11 @@ that calls them without a database.
 
 ## Test against PostgreSQL
 
-sqlcj does not check every name, and it never runs your SQL. If a test runs each
-query once, PostgreSQL rejects the wrong names that sqlcj missed.
+sqlcj checks the tables, aliases, and columns in your queries, but it never runs
+your SQL. It does
+[not check](../reference/supported-sql.md#which-names-sqlcj-checks) function
+names, the types in an expression, or the rules of `GROUP BY`. If a test runs
+each query once, PostgreSQL rejects these mistakes.
 
 [Testcontainers](https://testcontainers.com) starts a PostgreSQL in Docker for
 the test. Add it to `pom.xml`, next to JUnit and the PostgreSQL driver:
