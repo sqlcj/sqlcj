@@ -53,7 +53,17 @@ repositories {
 dependencies {
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
+    testImplementation("org.testcontainers:postgresql:1.21.4")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+
+    /*
+     * Testcontainers pulls commons-compress 1.24.0, which carries
+     * CVE-2024-25710 and CVE-2024-26308, so the reactor's version is required
+     * here too.
+     */
+    constraints {
+        testImplementation("org.apache.commons:commons-compress:1.28.0")
+    }
 }
 
 tasks.withType<JavaCompile>().configureEach {
