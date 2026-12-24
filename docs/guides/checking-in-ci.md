@@ -3,8 +3,8 @@
 After this page, your CI build fails when a query does not fit your schema, or
 when committed code is out of date.
 
-sqlcj reads files and does not connect to a database, so none of these commands
-needs PostgreSQL. Only your own [tests](testing.md) do.
+Only the check [against PostgreSQL](#check-the-queries-against-postgresql) and
+your own [tests](testing.md) need a database. The other commands read files.
 
 ## Choose where the generated code lives
 
@@ -45,6 +45,42 @@ mvn sqlcj:check
 gradle checkSqlcj
 ```
 
+## Check the queries against PostgreSQL
+
+`verify` needs a database that already has your migrations, so apply them in an
+earlier step. It runs no migration and none of your queries, and it changes
+nothing. It asks PostgreSQL about each query, and so finds mistakes that the
+other commands accept.
+
+Tell sqlcj how to connect. The password belongs in the secrets of your CI, here
+in one with the name `DB_PASSWORD`:
+
+```bash
+export SQLCJ_DATABASE_URL="jdbc:postgresql://localhost:5432/app"
+export SQLCJ_DATABASE_USER="app"
+export SQLCJ_DATABASE_PASSWORD="$DB_PASSWORD"
+```
+
+Then run the check. `mvn verify` and `gradle build` do not include it:
+
+```bash
+mvn sqlcj:verify
+```
+
+```bash
+gradle verifySqlcj
+```
+
+If you write `WHERE name = 5` in `FindUserByEmail`, sqlcj still generates the
+code, but `verify` fails:
+
+```text
+sqlcj: /app/sql/users.sql:11: Invalid query 'FindUserByEmail': PostgreSQL rejects it: operator does not exist: text = integer
+```
+
+It also fails if a type in your schema files differs from the database. See
+[what it compares](../reference/commands.md#checking-against-postgresql).
+
 ## Committed code
 
 Compare the committed code with what sqlcj would generate now. Do this before
@@ -77,9 +113,10 @@ The command line does the same:
 ```bash
 java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar check
 java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar diff
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar verify
 ```
 
-Both exit with `1` for an error. `diff` exits with `3` if the code is out of
+All three exit with `1` for an error. `diff` exits with `3` if the code is out of
 date, so a script can tell the two apart.
 
 ## Next steps

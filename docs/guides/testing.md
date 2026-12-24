@@ -11,6 +11,10 @@ your SQL. It does
 names, the types in an expression, or the rules of `GROUP BY`. If a test runs
 each query once, PostgreSQL rejects these mistakes.
 
+[`verify`](checking-in-ci.md#check-the-queries-against-postgresql) finds them
+too. Use both: `verify` covers every query without a test for each, but it runs
+none of them, so only a test finds a wrong result.
+
 [Testcontainers](https://testcontainers.com) starts a PostgreSQL in Docker for
 the test. Add it to `pom.xml`, next to JUnit and the PostgreSQL driver:
 

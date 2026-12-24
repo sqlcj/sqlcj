@@ -8,9 +8,10 @@ Gradle.
 | Generate the Java code | `generate` | `sqlcj:generate` | `generateSqlcj` |
 | Check the SQL, write nothing | `check` | `sqlcj:check` | `checkSqlcj` |
 | Fail if the generated code is out of date | `diff` | `sqlcj:diff` | `diffSqlcj` |
+| Compare the queries with a PostgreSQL database | `verify` | `sqlcj:verify` | `verifySqlcj` |
 
-All three read the same [`sqlcj.yaml`](configuration.md) and report the same
-errors.
+All four read the same [`sqlcj.yaml`](configuration.md) and report the same
+errors. Only `verify` also [connects to a database](#checking-against-postgresql).
 
 ## Command line
 
@@ -20,8 +21,10 @@ java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar check --config config/sqlcj.yaml
 java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar version
 ```
 
-- `--config <file>` works with `generate`, `check`, and `diff`. A relative path
-  starts at the current directory.
+- `--config <file>` works with `generate`, `check`, `diff`, and `verify`. A
+  relative path starts at the current directory.
+- `--url` and `--user` work with `verify` only. See
+  [Checking against PostgreSQL](#checking-against-postgresql).
 - `--help` or `-h` works with every command. `--version` or `-v` prints the
   version, as `version` does.
 
@@ -33,8 +36,8 @@ in `sqlcj/sqlcj-compiler/target`.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success. For `diff`, the generated code is up to date. |
-| `1` | An error in the configuration, the schema, or a query |
-| `2` | A wrong command or option |
+| `1` | An error in the configuration, the schema, or a query. For `verify`, also a difference from the database, or a failed connection. |
+| `2` | A wrong command or option. For `verify`, also a missing or refused URL. |
 | `3` | `diff` only: the generated code is out of date |
 
 ### Checking committed code
@@ -63,6 +66,8 @@ Run the other goals by name, as in `mvn sqlcj:check`.
 | `configFile` | `-Dsqlcj.config=...` | The configuration file. A relative path starts at the directory of the `pom.xml`. |
 | `skip` | `-Dsqlcj.skip` | Skips the goal. A skipped `generate` still adds `java.out` to your sources, so Maven compiles the code of an earlier run. |
 
+`sqlcj:verify` has [two more settings](#checking-against-postgresql).
+
 ```xml
 <configuration>
     <configFile>config/sqlcj.yaml</configFile>
@@ -88,8 +93,8 @@ main sources. So `gradle build` is all you need.
 
 - `generateSqlcj` runs before Java is compiled. If neither `sqlcj.yaml` nor the
   SQL files changed, it is `UP-TO-DATE`.
-- `checkSqlcj` and `diffSqlcj` run only when you call them. If a build also runs
-  `generateSqlcj`, they run first.
+- `checkSqlcj`, `diffSqlcj`, and `verifySqlcj` run only when you call them. If a
+  build also runs `generateSqlcj`, the first two run before it.
 - The plugin loads `sqlcj-compiler` from your project's repositories.
 
 To use another configuration file, set it in `build.gradle.kts`. A relative path
@@ -100,6 +105,31 @@ sqlcj {
     configFile = file("config/sqlcj.yaml")
 }
 ```
+
+## Checking against PostgreSQL
+
+`verify` compares each query with a database that already has your migrations.
+It does not run the queries and changes nothing. The guide
+[Checking in CI](../guides/checking-in-ci.md#check-the-queries-against-postgresql)
+has an example.
+
+| Variable | Command line | Maven | Gradle | Meaning |
+| --- | --- | --- | --- | --- |
+| `SQLCJ_DATABASE_URL` | `--url` | `url`, `-Dsqlcj.url` | `url`, `--url` | The JDBC URL, such as `jdbc:postgresql://localhost:5432/app` |
+| `SQLCJ_DATABASE_USER` | `--user` | `user`, `-Dsqlcj.user` | `user`, `--user` | The user |
+| `SQLCJ_DATABASE_PASSWORD` | | | | The password. It has no setting, and a URL that holds a password is refused. |
+
+A setting wins over its variable. In Gradle, `url` and `user` are properties of
+the task `verifySqlcj`.
+
+`verify` reports a query that PostgreSQL rejects. For every other query, it
+compares the number, the order, and the types of the parameters and the results.
+
+- A domain counts as its base type. `text`, `varchar`, and `char` count as one
+  type.
+- If an entry sets a [`namespace`](configuration.md#fields), PostgreSQL looks up
+  names there first.
+- It does not compare whether a value can be null, or the labels of an enum.
 
 ## Artifacts
 
@@ -114,7 +144,8 @@ All artifacts have the group `org.sqlcj`:
 | `sqlcj-compiler` | The command line. The build plugins use it. It is not part of your application. |
 | `sqlcj-bom` | The versions of the other artifacts |
 
-sqlcj does not include a JDBC driver. Add `org.postgresql:postgresql` yourself.
+`sqlcj-compiler` contains the PostgreSQL JDBC driver, but only for `verify`. Your
+application does not get it, so add `org.postgresql:postgresql` yourself.
 
 ## One version
 
