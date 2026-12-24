@@ -3,8 +3,9 @@ package org.sqlcj.compiler;
 import java.util.List;
 
 /**
- * Signals that configured SQL sources cannot be loaded or compiled, or that
- * their generated output cannot be written.
+ * Signals that configured SQL sources cannot be loaded or compiled, that their
+ * generated output cannot be written, or that they are not verified against a
+ * database.
  *
  * <p>A run reports every rejected query at once, so the failure carries an
  * ordered list of diagnostics rather than one message. Every other failure

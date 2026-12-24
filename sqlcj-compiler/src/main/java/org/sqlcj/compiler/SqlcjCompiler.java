@@ -131,6 +131,29 @@ public final class SqlcjCompiler {
     }
 
     /**
+     * Loads and analyzes every configured entry, in configuration order, with
+     * the diagnostics {@link #compile} has for its sources, and neither
+     * generates anything nor looks at the output directory.
+     */
+    public List<AnalyzedSource> analyze(Config config, Path configFile) {
+        List<Source> sources = sourceLoader.load(config);
+        List<QueryGroupModel> groups = analyzeSources(sources, config, configFile);
+        List<AnalyzedSource> analyzed = new ArrayList<>(sources.size());
+
+        for (int index = 0; index < sources.size(); index++) {
+            analyzed.add(
+                new AnalyzedSource(
+                    sources.get(index).queriesPath().toAbsolutePath(),
+                    config.sql().get(index).namespace(),
+                    groups.get(index)
+                )
+            );
+        }
+
+        return List.copyOf(analyzed);
+    }
+
+    /**
      * The files {@link #compile} would add, change, or remove, the manifests
      * included, sorted by path, and none exactly when it would leave the output
      * directory as it is. Fails as {@link #check} does, and writes nothing.
@@ -196,24 +219,14 @@ public final class SqlcjCompiler {
      * configuration file generated is never regenerated, and a file at a
      * generated path is overwritten only when it carries the generated-code
      * notice, whether or not the previous manifest lists it.
-     *
-     * <p>One SQL parser reads every query and every view query of the run and
-     * is closed when the run ends or fails, so no parser of PostgreSQL's
-     * grammar, and no thread of it, outlives a run.
      */
     private Output prepare(Config config, Path configFile) {
         List<Source> sources = sourceLoader.load(config);
 
-        Map<String, List<GeneratedFile>> packages;
-
-        try (SqlParser sqlParser = new SqlParser()) {
-            packages = generate(
-                sources,
-                configFile,
-                new TypeOverrideResolver(config, configFile, sqlParser),
-                queryAnalysis.of(sqlParser)
-            );
-        }
+        Map<String, List<GeneratedFile>> packages = generate(
+            sources,
+            analyzeSources(sources, config, configFile)
+        );
 
         Path outputDirectory = Path.of(config.java().out());
 
@@ -306,23 +319,34 @@ public final class SqlcjCompiler {
     }
 
     /**
-     * The files of each package, in generation order and keyed by the package's
-     * name, in the order the entries first state the packages.
+     * Analyzes every entry of one run, in configuration order.
      *
-     * <p>Generates one repository per configured query group, in configuration
-     * order and with the generator of its package, followed by the row records
-     * and the enum types the groups of each package share.
-     *
-     * <p>Every entry is analyzed before any is generated, so that one run
-     * reports every rejected query of every entry, in configuration order and
-     * then header-line order, and generates nothing when any query was
-     * rejected. A schema failure ends the run where it stands, because the
-     * queries of its own entry cannot be analyzed without its schema; the
-     * rejections of the entries analyzed before it are reported first. A type
-     * override that names nothing ends the run by itself, as every other
-     * failure of the configuration does.
+     * <p>One SQL parser reads every query and every view query of the run and
+     * is closed when the analysis ends or fails, so no parser of PostgreSQL's
+     * grammar, and no thread of it, outlives a run.
      */
-    private Map<String, List<GeneratedFile>> generate(
+    private List<QueryGroupModel> analyzeSources(List<Source> sources, Config config, Path configFile) {
+        try (SqlParser sqlParser = new SqlParser()) {
+            return analyzeSources(
+                sources,
+                configFile,
+                new TypeOverrideResolver(config, configFile, sqlParser),
+                queryAnalysis.of(sqlParser)
+            );
+        }
+    }
+
+    /**
+     * Analyzes every entry before any is generated, so that one run reports
+     * every rejected query of every entry, in configuration order and then
+     * header-line order, and generates nothing when any query was rejected. A
+     * schema failure ends the run where it stands, because the queries of its
+     * own entry cannot be analyzed without its schema; the rejections of the
+     * entries analyzed before it are reported first. A type override that names
+     * nothing ends the run by itself, as every other failure of the
+     * configuration does.
+     */
+    private List<QueryGroupModel> analyzeSources(
         List<Source> sources,
         Path configFile,
         TypeOverrideResolver typeOverrides,
@@ -358,6 +382,21 @@ public final class SqlcjCompiler {
             throw new CompilationException(diagnostics);
         }
 
+        return groups;
+    }
+
+    /**
+     * The files of each package, in generation order and keyed by the package's
+     * name, in the order the entries first state the packages.
+     *
+     * <p>Generates one repository per configured query group, in configuration
+     * order and with the generator of its package, followed by the row records
+     * and the enum types the groups of each package share.
+     */
+    private Map<String, List<GeneratedFile>> generate(
+        List<Source> sources,
+        List<QueryGroupModel> groups
+    ) {
         Map<String, CodeGenerator> generators = new LinkedHashMap<>();
         Map<String, List<GeneratedFile>> packages = new LinkedHashMap<>();
         Map<String, GeneratedRepository> generatedRepositories = new HashMap<>();

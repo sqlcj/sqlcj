@@ -94,7 +94,6 @@
                 <groupId>org.postgresql</groupId>
                 <artifactId>postgresql</artifactId>
                 <version>${postgresql.version}</version>
-                <scope>test</scope>
             </dependency>
             <!--
                 Error Prone hosts NullAway, which one test runs over the

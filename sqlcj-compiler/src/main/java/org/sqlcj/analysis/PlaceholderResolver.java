@@ -541,7 +541,7 @@ final class PlaceholderResolver {
      * accepted only when every occurrence resolves to the same Java type. It is
      * nullable when any of its occurrences is, because a {@code null} argument
      * is bound at every position of the index and one position giving it a
-     * meaning is enough.
+     * meaning is enough, and it counts rows when any of its occurrences does.
      */
     List<QueryParameter> toParameters(List<QueryParameter> occurrences, List<String> names) {
         Map<Integer, QueryParameter> parametersByIndex = new LinkedHashMap<>();
@@ -553,8 +553,14 @@ final class PlaceholderResolver {
                 requireSameParameterType(parameter, occurrence, names);
 
                 if (occurrence.nullable()) {
-                    parametersByIndex.put(parameter.index(), parameter.asNullable());
+                    parameter = parameter.asNullable();
                 }
+
+                if (occurrence.rowCount()) {
+                    parameter = parameter.asRowCount();
+                }
+
+                parametersByIndex.put(parameter.index(), parameter);
             }
         }
 
@@ -860,9 +866,9 @@ final class PlaceholderResolver {
 
     /**
      * Resolves one pagination value: a placeholder, which counts rows and is
-     * therefore an {@code INTEGER}, or a cast placeholder, which states its own
-     * type and keeps its clause's name. Every other value reaches the database
-     * as written.
+     * therefore an {@code INTEGER} no type override applies to, or a cast
+     * placeholder, which states its own type and keeps its clause's name. Every
+     * other value reaches the database as written.
      */
     private void resolvePaginationValue(
         Node value,
@@ -872,10 +878,18 @@ final class PlaceholderResolver {
         Placeholder placeholder = placeholders.of(value);
 
         if (placeholder != null) {
-            addPlainParameter(
+            placeholders.record(
                 placeholder,
-                new org.sqlcj.schema.Column(name, ColumnType.INTEGER, false),
-                placeholders
+                toParameter(
+                    placeholder,
+                    name,
+                    ColumnType.INTEGER,
+                    null,
+                    false,
+                    false,
+                    false,
+                    null
+                ).asRowCount()
             );
 
             return;
@@ -1944,7 +1958,7 @@ final class PlaceholderResolver {
     /**
      * Records one parameter occurrence typed from a column no type override
      * applies to, because the clause does not bind a value of the column's own
-     * kind: a pattern a value is matched with, and a count of rows.
+     * kind: a pattern a value is matched with.
      */
     private void addPlainParameter(
         Placeholder placeholder,

@@ -71,6 +71,21 @@
             <artifactId>pg-parser</artifactId>
         </dependency>
         <!--
+            The verify command asks a database to describe each query. The
+            driver is compiled against checker-qual's annotations and does not
+            need them to run.
+        -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.checkerframework</groupId>
+                    <artifactId>checker-qual</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <!--
             The runtime is not part of the command line tool. Tests use it to
             compile and execute generated source.
         -->
@@ -81,11 +96,6 @@
         </dependency>
         <dependency>
             <groupId>org.testcontainers</groupId>
-            <artifactId>postgresql</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
             <scope>test</scope>
         </dependency>
@@ -175,6 +185,11 @@
                                 </transformer>
                                 <transformer
                                     implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                                <!-- Each bundled library's license asks to stay with it. -->
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.AppendingTransformer">
+                                    <resource>META-INF/LICENSE</resource>
+                                </transformer>
                             </transformers>
                         </configuration>
                     </execution>
