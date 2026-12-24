@@ -50,7 +50,7 @@ Add two dependencies to `pom.xml`, the sqlcj runtime and the PostgreSQL driver:
 <dependency>
     <groupId>org.postgresql</groupId>
     <artifactId>postgresql</artifactId>
-    <version>42.7.14</version>
+    <version>42.7.15</version>
 </dependency>
 ```
 
@@ -111,7 +111,7 @@ Add the sqlcj runtime and the PostgreSQL driver, and name your main class:
 ```kotlin
 dependencies {
     implementation("org.sqlcj:sqlcj-runtime:0.1.0-SNAPSHOT")
-    implementation("org.postgresql:postgresql:42.7.14")
+    implementation("org.postgresql:postgresql:42.7.15")
 }
 
 application {
