@@ -1,27 +1,53 @@
 package org.sqlcj.analysis;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
- * One query level of the names check: the sources a name resolves against
- * there, the {@code WITH} items in scope, and the level around it, which is
- * {@code null} for the outermost.
+ * One query level of the names check.
+ *
+ * @param sources    the sources a name resolves against there
+ * @param unreadable the sources a {@code LATERAL} item sees and may not read:
+ *                   the target of a write, and the left side of a {@code RIGHT}
+ *                   or {@code FULL} join. A name one of them has goes to no
+ *                   level further out
+ * @param outer      the level around it, and {@code null} for the outermost
+ * @param withItems  the {@code WITH} items in scope
  */
-record NameScope(List<Relation> sources, NameScope outer, List<WithItem> withItems) {
+record NameScope(
+    List<Relation> sources,
+    List<Relation> unreadable,
+    NameScope outer,
+    List<WithItem> withItems
+) {
+
+    /** A level without a source out of its reach. */
+    NameScope(List<Relation> sources, NameScope outer, List<WithItem> withItems) {
+        this(sources, List.of(), outer, withItems);
+    }
 
     /** The same level with other sources. */
     NameScope of(List<Relation> visible) {
-        return new NameScope(visible, outer, withItems);
+        return of(visible, List.of());
+    }
+
+    /** The same level with other sources, some of them out of its reach. */
+    NameScope of(List<Relation> visible, List<Relation> outOfReach) {
+        return new NameScope(visible, outOfReach, outer, withItems);
     }
 
     /** The exposed names of every level that a diagnostic lists, from the innermost outward. */
     List<Name> sourceNames() {
         List<Name> names = new ArrayList<>();
+        Set<String> hidden = new HashSet<>();
 
         for (NameScope level = this; level != null; level = level.outer) {
+            level.unreadable.forEach(source -> hidden.add(source.stored()));
             level.sources.stream()
                 .filter(source -> source.name() != null && source.name().written() != null)
+                .filter(source -> !hidden.contains(source.stored()))
                 .forEach(source -> names.add(source.name()));
         }
 
@@ -31,17 +57,34 @@ record NameScope(List<Relation> sources, NameScope outer, List<WithItem> withIte
     /** The column names of every level, from the innermost outward. */
     List<Name> columnNames() {
         List<Name> names = new ArrayList<>();
+        Set<String> hidden = new HashSet<>();
 
         for (NameScope level = this; level != null; level = level.outer) {
-            level.sources.forEach(source -> names.addAll(source.columnNames()));
+            level.unreadable.forEach(
+                source -> source.columnNames().forEach(name -> hidden.add(name.stored()))
+            );
+            level.sources.stream()
+                .flatMap(source -> source.columnNames().stream())
+                .filter(name -> !hidden.contains(name.stored()))
+                .forEach(names::add);
         }
 
         return names;
     }
 
-    /** The sources the innermost level with a match holds for one qualifier. */
+    /**
+     * The sources the innermost level with a match holds for one qualifier, and
+     * none where that level may not read one of them.
+     */
     List<Relation> named(String schema, String name) {
         for (NameScope level = this; level != null; level = level.outer) {
+            if (
+                level.unreadable.stream()
+                    .anyMatch(source -> source.answers(schema) && name.equals(source.stored()))
+            ) {
+                return List.of();
+            }
+
             List<Relation> matches = level.sources.stream()
                 .filter(source -> source.answers(schema) && name.equals(source.stored()))
                 .toList();

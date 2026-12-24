@@ -613,7 +613,7 @@ final class NameChecker {
     /**
      * Checks the items of one {@code FROM} or {@code USING}, and reports the
      * sources of its level: the {@code target} of the write it belongs to, which
-     * no item sees, and then theirs.
+     * no item reads, and then theirs.
      */
     private List<Relation> checkSources(
         List<Node> items,
@@ -625,7 +625,7 @@ final class NameChecker {
         List<Relation> sources = new ArrayList<>(target);
 
         for (Node item : items) {
-            List<Relation> added = checkSource(item, List.copyOf(earlier), scope, named);
+            List<Relation> added = checkSource(item, scope.of(List.copyOf(earlier), target), scope, named);
 
             requireDistinctNames(sources, added);
             earlier.addAll(added);
@@ -804,21 +804,21 @@ final class NameChecker {
 
     /**
      * Checks one {@code FROM} item and reports the sources it adds to its level.
-     * {@code earlier} are the sources a {@code LATERAL} item reads, and every
+     * {@code lateral} is the level a {@code LATERAL} item reads, and every
      * source with a name is added to {@code named}.
      */
     private List<Relation> checkSource(
         Node item,
-        List<Relation> earlier,
+        NameScope lateral,
         NameScope scope,
         List<Relation> named
     ) {
         if (item instanceof JoinExpr join) {
-            return checkJoin(join, earlier, scope, named);
+            return checkJoin(join, lateral, scope, named);
         }
 
         if (item instanceof RangeTableSample sample) {
-            List<Relation> sampled = checkSource(sample.relation(), earlier, scope, named);
+            List<Relation> sampled = checkSource(sample.relation(), lateral, scope, named);
 
             sample.args().forEach(argument -> checkExpression(argument, scope));
             checkExpression(sample.repeatable(), scope);
@@ -834,17 +834,17 @@ final class NameChecker {
             source = subquery(
                 subquery,
                 subquery.lateral()
-                    ? scope.of(earlier)
+                    ? lateral
                     : scope
             );
         } else if (item instanceof RangeFunction function) {
-            checkExpression(function, scope.of(earlier));
+            checkExpression(function, lateral);
             source = function(function);
         } else if (item instanceof RangeTableFunc xml) {
-            checkExpression(xml, scope.of(earlier));
+            checkExpression(xml, lateral);
             source = unknownColumns(xml.alias(), "xmltable");
         } else if (item instanceof JsonTable json) {
-            checkExpression(json, scope.of(earlier));
+            checkExpression(json, lateral);
             source = unknownColumns(json.alias(), "json_table");
         } else {
             source = Relation.derived(null, List.of(), false);
@@ -896,22 +896,20 @@ final class NameChecker {
      */
     private List<Relation> checkJoin(
         JoinExpr join,
-        List<Relation> earlier,
+        NameScope lateral,
         NameScope scope,
         List<Relation> named
     ) {
-        List<Relation> left = checkSource(join.larg(), earlier, scope, named);
-        List<Relation> lateral = new ArrayList<>(earlier);
-
-        if (join.jointype() == JoinType.JOIN_INNER || join.jointype() == JoinType.JOIN_LEFT) {
-            lateral.addAll(left);
-        }
-
-        List<Relation> right = checkSource(join.rarg(), lateral, scope, named);
+        List<Relation> left = checkSource(join.larg(), lateral, scope, named);
+        boolean readable = join.jointype() == JoinType.JOIN_INNER || join.jointype() == JoinType.JOIN_LEFT;
+        NameScope beside = readable
+            ? lateral.of(concat(lateral.sources(), left), lateral.unreadable())
+            : lateral.of(lateral.sources(), concat(lateral.unreadable(), left));
+        List<Relation> right = checkSource(join.rarg(), beside, scope, named);
 
         requireDistinctNames(left, right);
 
-        List<Relation> sides = Stream.concat(left.stream(), right.stream()).toList();
+        List<Relation> sides = concat(left, right);
         Relation leftColumns = joinedColumns(left);
         Relation rightColumns = joinedColumns(right);
         List<NamedColumn> merged = mergedColumns(join, leftColumns, rightColumns);
@@ -970,6 +968,10 @@ final class NameChecker {
         }
 
         return List.copyOf(joined);
+    }
+
+    private static List<Relation> concat(List<Relation> first, List<Relation> second) {
+        return Stream.concat(first.stream(), second.stream()).toList();
     }
 
     /** The one source of a join's side whose columns the join joins. */
@@ -1468,6 +1470,8 @@ final class NameChecker {
     }
 
     private NamedColumn unqualifiedColumn(ColumnRef reference, NameScope scope, List<Name> others) {
+        String name = names(reference.fields()).get(0);
+
         for (NameScope level = scope; level != null; level = level.outer()) {
             List<NamedColumn> matches = levelMatches(reference, level);
 
@@ -1475,18 +1479,28 @@ final class NameChecker {
                 return matches.get(0);
             }
 
+            if (level.unreadable().stream().anyMatch(source -> readsColumn(source, name))) {
+                throw columnNotFound(reference, scope, others);
+            }
+
             if (isOpen(level)) {
                 return null;
             }
         }
 
-        String name = names(reference.fields()).get(0);
-
         if (!scope.named(null, name).isEmpty()) {
             return null;
         }
 
-        throw SourceResolver.columnNotFound(
+        throw columnNotFound(reference, scope, others);
+    }
+
+    private IllegalArgumentException columnNotFound(
+        ColumnRef reference,
+        NameScope scope,
+        List<Name> others
+    ) {
+        return SourceResolver.columnNotFound(
             WrittenNames.column(scanned, reference),
             shown(scope.sourceNames()),
             shown(Stream.concat(scope.columnNames().stream(), others.stream()).toList())
@@ -1499,16 +1513,26 @@ final class NameChecker {
             .anyMatch(source -> source.unqualified() && !source.complete());
     }
 
+    /** Whether an unqualified name is a known column of a source. */
+    private boolean readsColumn(Relation source, String name) {
+        return source.unqualified()
+            && (!source.matching(name).isEmpty() || isSystemColumn(source, name));
+    }
+
     /**
      * The columns of one level an unqualified name reads, and a rejection where
-     * PostgreSQL finds more than one.
+     * PostgreSQL finds more than one, one of a source out of reach included.
      */
     private List<NamedColumn> levelMatches(ColumnRef reference, NameScope level) {
         String name = names(reference.fields()).get(0);
         List<NamedColumn> matches = new ArrayList<>();
         List<List<Name>> sources = new ArrayList<>();
 
-        for (Relation source : level.sources()) {
+        List<Relation> searched = level.sources().stream().anyMatch(source -> readsColumn(source, name))
+            ? concat(level.sources(), level.unreadable())
+            : level.sources();
+
+        for (Relation source : searched) {
             if (!source.unqualified()) {
                 continue;
             }

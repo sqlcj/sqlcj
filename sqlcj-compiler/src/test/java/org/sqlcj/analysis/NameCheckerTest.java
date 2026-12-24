@@ -250,7 +250,10 @@ class NameCheckerTest {
             "SELECT tag FROM users u, unnest(u.tags) AS t(tag)",
             "SELECT tag FROM users, unnest(tags) AS tag",
             "SELECT (SELECT x.id FROM (SELECT u.id) x) FROM users u",
-            "SELECT (SELECT count(*) FROM orders TABLESAMPLE system (u.score)) FROM users u"
+            "SELECT (SELECT count(*) FROM orders TABLESAMPLE system (u.score)) FROM users u",
+            "SELECT 1 FROM teams t RIGHT JOIN (users u JOIN LATERAL (SELECT u.score) l ON true) ON true",
+            "SELECT 1 FROM (users u RIGHT JOIN teams t ON true) JOIN LATERAL (SELECT u.score) l ON true",
+            "SELECT (SELECT 1 FROM teams t RIGHT JOIN LATERAL (SELECT u.score) l ON true) FROM users u"
         }
     )
     void shouldScopeALateralSource(String sql) {
@@ -277,6 +280,42 @@ class NameCheckerTest {
         }
     )
     void shouldRejectASiblingASourceDoesNotSee(String sql, String message) {
+        assertEquals(message, rejection(sql));
+    }
+
+    /**
+     * A LATERAL item sees the target of a write and the left side of a RIGHT or
+     * FULL join and may not read them. A name such a source has is ambiguous with
+     * another match, and otherwise unknown, whatever the levels outside have.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "UPDATE users SET name = 'a' FROM orders o, LATERAL (SELECT id AS x) l"
+                + "|Ambiguous column reference 'id' in sources: o, users",
+            "SELECT 1 FROM orders o, users u RIGHT JOIN LATERAL (SELECT id AS x) l ON true"
+                + "|Ambiguous column reference 'id' in sources: o, u",
+            "DELETE FROM users USING orders o, generate_series(1, id) n"
+                + "|Ambiguous column reference 'id' in sources: o, users",
+            "UPDATE users SET name = 'a' FROM orders o, LATERAL (SELECT score AS x) l"
+                + "|Column not found in sources o: score",
+            "UPDATE users SET name = 'a' FROM audit.log g, LATERAL (SELECT score AS x) l"
+                + "|Column not found in sources g: score",
+            "UPDATE users SET name = 'a' FROM orders o, LATERAL (SELECT users.id AS x) l"
+                + "|Unknown source qualifier in query: users; the sources are o",
+            "SELECT (SELECT 1 FROM users u FULL JOIN unnest(tags) AS t(tag) ON true) FROM users v"
+                + "|Column not found in sources v: tags",
+            "SELECT (SELECT 1 FROM orders u RIGHT JOIN LATERAL (SELECT u.name AS x) l ON true)"
+                + " FROM users u"
+                + "|Unknown source qualifier in query: u",
+            "SELECT (SELECT 1 FROM orders u RIGHT JOIN LATERAL (SELECT u AS x) l ON true)"
+                + " FROM users u"
+                + "|Column not found: u"
+        }
+    )
+    void shouldRejectANameALateralSourceMayNotRead(String sql, String message) {
         assertEquals(message, rejection(sql));
     }
 
@@ -514,7 +553,12 @@ class NameCheckerTest {
             "SELECT s.current_date FROM (SELECT current_date) s",
             "SELECT s.id FROM (SELECT (SELECT id FROM orders LIMIT 1)) s",
             "SELECT s.\"row\" FROM (SELECT ROW(1, 2)) s",
-            "SELECT s.anything FROM (SELECT xmlelement(name anything) AS anything) s"
+            "SELECT s.xmlelement, s.xmlserialize FROM (SELECT xmlelement(name a),"
+                + " xmlserialize(content '<a/>' AS text)) s",
+            "SELECT s.json_object, s.json_array, s.\"?column?\" FROM (SELECT json_object('a': 1),"
+                + " json_array(1), '1' IS JSON) s",
+            "SELECT s.json_objectagg, s.json_arrayagg FROM (SELECT json_objectagg('a': 1),"
+                + " json_arrayagg(1)) s"
         }
     )
     void shouldNameAnUnaliasedResult(String sql) {
@@ -533,7 +577,9 @@ class NameCheckerTest {
             "SELECT s.text FROM (SELECT id::text FROM users) s"
                 + "|Column not found in table s: text",
             "SELECT s.total FROM (SELECT (SELECT id FROM orders LIMIT 1)) s"
-                + "|Column not found in table s: total"
+                + "|Column not found in table s: total",
+            "SELECT s.element FROM (SELECT xmlelement(name a)) s"
+                + "|Column not found in table s: element"
         }
     )
     void shouldRejectAnotherNameOfAnUnaliasedResult(String sql, String message) {
