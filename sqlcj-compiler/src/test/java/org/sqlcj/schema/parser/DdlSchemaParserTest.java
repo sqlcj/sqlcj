@@ -1349,6 +1349,64 @@ class DdlSchemaParserTest {
     }
 
     /**
+     * A table and a view keep the name PostgreSQL stores beside the written one,
+     * which every later statement and the overrides carry on, and a rename states
+     * both anew.
+     */
+    @Test
+    void shouldKeepTheStoredNameOfATableAndOfAView() {
+        Schema created = parser.parse("""
+            CREATE TYPE mood AS ENUM ('calm');
+            CREATE DOMAIN label AS TEXT;
+            CREATE TABLE Users (Id BIGINT, name TEXT, state mood, tag label);
+            CREATE TABLE "Orders" (id BIGINT);
+            CREATE TABLE Logs (id BIGINT) PARTITION BY RANGE (id);
+            CREATE TABLE LogsOld (id BIGINT);
+            CREATE VIEW Active AS SELECT id FROM users;
+            CREATE MATERIALIZED VIEW "Totals" AS SELECT id FROM users;
+            """);
+
+        assertEquals(List.of("Users", "Orders", "Logs", "LogsOld"), tableNames(created));
+        assertEquals(List.of("users", "Orders", "logs", "logsold"), storedTableNames(created));
+
+        Schema altered = parser.parse(created, """
+            ALTER TABLE users ADD COLUMN rank INTEGER;
+            ALTER TABLE users ADD PRIMARY KEY (id);
+            ALTER TABLE users ALTER COLUMN id DROP NOT NULL;
+            ALTER TABLE users ALTER COLUMN rank TYPE BIGINT;
+            ALTER TABLE users RENAME COLUMN rank TO position;
+            ALTER TABLE users DROP COLUMN name;
+            ALTER TABLE logs ATTACH PARTITION logsold FOR VALUES FROM (1) TO (2);
+            ALTER TYPE mood RENAME TO feeling;
+            ALTER DOMAIN label RENAME TO title;
+            """).withOverrides(Map.of());
+
+        assertEquals(tableNames(created), tableNames(altered));
+        assertEquals(storedTableNames(created), storedTableNames(altered));
+        assertEquals(
+            List.of("Active", "Totals"),
+            altered.views().stream().map(View::name).toList()
+        );
+        assertEquals(
+            List.of("active", "Totals"),
+            altered.views().stream().map(View::sqlName).toList()
+        );
+
+        Schema renamed = parser.parse(altered, """
+            ALTER TABLE users RENAME TO "People";
+            ALTER TABLE "Orders" RENAME TO Purchases;
+            ALTER TABLE logs RENAME TO Journal;
+            """);
+
+        assertEquals(List.of("People", "Purchases", "Journal", "LogsOld"), tableNames(renamed));
+        assertEquals(List.of("People", "purchases", "journal", "logsold"), storedTableNames(renamed));
+    }
+
+    private static List<String> storedTableNames(Schema schema) {
+        return schema.tables().stream().map(Table::sqlName).toList();
+    }
+
+    /**
      * An identity column may name its sequence itself, in every statement that
      * declares one. A sequence of another schema is no name of the modeled one.
      */

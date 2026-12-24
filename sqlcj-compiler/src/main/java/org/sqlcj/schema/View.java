@@ -46,6 +46,8 @@ import java.util.List;
  * @param enumRenames     the enum type renames stated after the statement, in
  *                        their order, which rename the enum type of the view's
  *                        columns
+ * @param sqlName         the name PostgreSQL stores for the view, as
+ *                        {@link Column} states it for a column
  */
 public record View(
     String name,
@@ -55,7 +57,8 @@ public record View(
     Schema schema,
     boolean recursive,
     boolean columnsNullable,
-    List<EnumRename> enumRenames
+    List<EnumRename> enumRenames,
+    String sqlName
 ) {
 
     public View {
@@ -63,7 +66,10 @@ public record View(
         enumRenames = List.copyOf(enumRenames);
     }
 
-    /** A view no later statement of the schema source reaches. */
+    /**
+     * A view no later statement of the schema source reaches, and that
+     * PostgreSQL stores under the name it is known by.
+     */
     public View(
         String name,
         boolean materialized,
@@ -80,7 +86,8 @@ public record View(
             schema,
             recursive,
             false,
-            List.of()
+            List.of(),
+            name
         );
     }
 

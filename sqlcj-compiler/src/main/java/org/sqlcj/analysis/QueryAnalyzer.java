@@ -212,9 +212,9 @@ public final class QueryAnalyzer {
 
         Node statement = parsedSql.statement();
 
-        if (statement instanceof SelectStmt select) {
-            new NameChecker(this, parsedSql.scanned(), schema).check(select);
+        new NameChecker(this, parsedSql.scanned(), schema).check(statement);
 
+        if (statement instanceof SelectStmt select) {
             return analyzeSelectStatement(query, parsedSql, select, schema);
         }
 

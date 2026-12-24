@@ -487,8 +487,8 @@ class QueryAnalyzerTest {
 
     /**
      * A schema whose names PostgreSQL stores differently from the names sqlcj
-     * knows them by: {@code Mixed} was declared undelimited, so PostgreSQL
-     * folded it to {@code mixed}, while {@code Delimited}, {@code two words},
+     * knows them by: {@code Items} and {@code Mixed} were declared undelimited,
+     * so PostgreSQL folded them to {@code items} and {@code mixed}, while {@code Delimited}, {@code two words},
      * and {@code select} were declared delimited, so PostgreSQL stores each of
      * them as it is written.
      */
@@ -538,7 +538,9 @@ class QueryAnalyzerTest {
                         "select"
                     )
                 ),
-                List.of()
+                List.of(),
+                null,
+                "items"
             )
         )
     );
@@ -667,7 +669,8 @@ class QueryAnalyzerTest {
                 viewBaseSchema,
                 false,
                 true,
-                List.of()
+                List.of(),
+                "nullable_users"
             ),
             new View(
                 "mood_states",
@@ -680,7 +683,8 @@ class QueryAnalyzerTest {
                 List.of(
                     new View.EnumRename("mood", "feeling"),
                     new View.EnumRename("feeling", "emotion")
-                )
+                ),
+                "mood_states"
             )
         )
     );
@@ -9083,9 +9087,9 @@ class QueryAnalyzerTest {
             "SELECT * FROM Items"
                 + "|SELECT \"items\".\"mixed\", \"items\".\"Delimited\","
                 + " \"items\".\"two words\", \"items\".\"select\" FROM Items",
-            "SELECT * FROM \"Items\""
-                + "|SELECT \"Items\".\"mixed\", \"Items\".\"Delimited\","
-                + " \"Items\".\"two words\", \"Items\".\"select\" FROM \"Items\"",
+            "SELECT * FROM \"items\""
+                + "|SELECT \"items\".\"mixed\", \"items\".\"Delimited\","
+                + " \"items\".\"two words\", \"items\".\"select\" FROM \"items\"",
             "SELECT I.* FROM Items I"
                 + "|SELECT \"i\".\"mixed\", \"i\".\"Delimited\","
                 + " \"i\".\"two words\", \"i\".\"select\" FROM Items I",
@@ -15552,6 +15556,30 @@ class QueryAnalyzerTest {
     }
 
     /**
+     * An undelimited name matches in any letter case, and the generated names
+     * keep the spelling of the query and of the schema.
+     */
+    @Test
+    void shouldAnalyzeAWriteWhoseNamesDifferInLetterCase() {
+        String sql = "UPDATE Users SET Name = $1 WHERE ID = $2";
+
+        QueryModel model = analyzer.analyze(
+            new Query("RenameUser", QueryType.EXEC, sql),
+            PARSER.parse(sql),
+            writeSchema
+        );
+
+        assertEquals("Users", model.table());
+        assertEquals(
+            List.of(
+                new QueryParameter(1, "name", ColumnType.VARCHAR).asNullable(),
+                new QueryParameter(2, "id", ColumnType.BIGINT)
+            ),
+            model.parameters()
+        );
+    }
+
+    /**
      * A named upsert numbers its parameters by first occurrence, so a name
      * repeated by the action binds the parameter the {@code VALUES} row
      * introduced, and a cast placeholder inside an assigned expression is typed
@@ -15564,7 +15592,7 @@ class QueryAnalyzerTest {
             VALUES (:id, :name)
             ON CONFLICT (id) DO UPDATE
             SET name = :name,
-                bio = COALESCE(:bio::text, bio)""";
+                bio = COALESCE(:bio::text, users.bio)""";
 
         QueryModel model = analyzer.analyze(
             new Query("UpsertUser", QueryType.EXEC, sql),
@@ -16710,7 +16738,7 @@ class QueryAnalyzerTest {
         value = {
             "INSERT INTO active_users (name) VALUES ($1)|active_users|view",
             "INSERT INTO public.active_users (name) VALUES ($1)|active_users|view",
-            "INSERT INTO \"ACTIVE_USERS\" (name) VALUES ($1)|ACTIVE_USERS|view",
+            "INSERT INTO ACTIVE_USERS (name) VALUES ($1)|ACTIVE_USERS|view",
             "UPDATE active_users SET name = $1 WHERE id = $2|active_users|view",
             "DELETE FROM active_users WHERE id = $1|active_users|view",
             "INSERT INTO user_totals (total) VALUES ($1)|user_totals|materialized view",

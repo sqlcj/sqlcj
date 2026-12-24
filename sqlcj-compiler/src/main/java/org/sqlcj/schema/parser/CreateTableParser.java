@@ -155,7 +155,13 @@ final class CreateTableParser {
         markPrimaryKeyColumnsNonNull(columns, tableConstraints);
         constraints.addAll(tableConstraints);
 
-        return new Table(tableName, columns, constraints, partitionOf);
+        return new Table(
+            tableName,
+            columns,
+            constraints,
+            partitionOf,
+            createTable.relation().relname()
+        );
     }
 
     /**
