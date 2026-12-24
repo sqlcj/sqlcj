@@ -6,7 +6,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.sqlcj.parser.Query;
 import org.sqlcj.parser.QueryType;
-import org.sqlcj.pgparser.nodes.SelectStmt;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.DdlSchemaParser;
@@ -20,9 +19,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * Checks the names of a read apart from the typed analysis, which does not
+ * Checks the names of a statement apart from the typed analysis, which does not
  * support every form a valid name stands in. PostgreSQL 16 accepts and rejects
- * the statements here as the tests do.
+ * the statements here as the tests do, except for the old and new rows of a
+ * RETURNING, which PostgreSQL 18 has, and for the names the check leaves to the
+ * database: a constraint, and a schema qualifier in another letter case.
  */
 class NameCheckerTest {
 
@@ -48,6 +49,20 @@ class NameCheckerTest {
             CREATE FUNCTION full_name(u users) RETURNS text LANGUAGE sql AS 'SELECT u.name';
             CREATE FUNCTION old_label(u users) RETURNS text LANGUAGE sql AS 'SELECT u.name';
             ALTER FUNCTION old_label(users) RENAME TO new_label;
+            """
+    );
+
+    /** Names declared with and without delimiters, which PostgreSQL stores differently. */
+    private static final Schema CASED = new DdlSchemaParser().parse(
+        new Schema(Schema.PUBLIC_NAMESPACE),
+        """
+            CREATE TABLE users (id bigserial, name text);
+            CREATE TABLE Teams (Id bigint, Title text);
+            CREATE TABLE "User" (id bigint, "Name" text, "first name" text, "a""b" text, "user" text);
+            CREATE TABLE "Ticket" ("No" bigserial);
+            CREATE VIEW "Active" AS SELECT "Name" FROM "User";
+            CREATE VIEW listed ("Label") AS SELECT name FROM users;
+            CREATE FUNCTION "Shout"(u users) RETURNS text LANGUAGE sql AS 'SELECT u.name';
             """
     );
 
@@ -331,7 +346,7 @@ class NameCheckerTest {
     @ParameterizedTest
     @CsvSource(
         delimiter = '|',
-        quoteCharacter = '"',
+        quoteCharacter = '`',
         value = {
             "SELECT lower(name) AS label FROM users ORDER BY label = 'x'"
                 + "|Column not found in sources users: label",
@@ -356,7 +371,7 @@ class NameCheckerTest {
             "SELECT id FROM users OFFSET (SELECT max(totl) FROM orders)"
                 + "|Column not found in sources orders, users: totl. Did you mean 'total'?",
             "VALUES (1, 2), (3, 4) ORDER BY column3"
-                + "|Column not found in sources *VALUES*: column3. Did you mean 'column1'?",
+                + "|Column not found in sources \"*VALUES*\": column3. Did you mean 'column1'?",
             "VALUES (nmae)"
                 + "|Column not found: nmae"
         }
@@ -754,6 +769,430 @@ class NameCheckerTest {
         assertEquals(message, rejection(sql));
     }
 
+    /** The names of a write are checked before its types and its unsupported forms. */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "UPDATE users SET name = upper(nmae) WHERE id = :id"
+                + "|Column not found in sources users: nmae. Did you mean 'name'?",
+            "UPDATE users SET name = 'a' WHERE nmae = 'x'"
+                + "|Column not found in sources users: nmae. Did you mean 'name'?",
+            "UPDATE users SET name = 'a' WHERE id = 1 RETURNING upper(nmae)::text AS n"
+                + "|Column not found in sources users: nmae. Did you mean 'name'?",
+            "DELETE FROM users WHERE nmae = 'x'"
+                + "|Column not found in sources users: nmae. Did you mean 'name'?",
+            "INSERT INTO users (name) VALUES (upper(nmae))"
+                + "|Column not found: nmae",
+            "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET "
+                + "name = coalesce(excluded.nmae, users.name)"
+                + "|Column not found in table users: nmae. Did you mean 'name'?",
+            "INSERT INTO users (id) VALUES (1) RETURNING upper(nmae)::text AS n"
+                + "|Column not found in sources users: nmae. Did you mean 'name'?"
+        }
+    )
+    void shouldRejectAMisspelledNameInAWrite(String sql, String message) {
+        ParsedSql parsed = PARSER.parse(sql);
+        Query query = new Query("Write", QueryType.EXEC, sql);
+
+        assertEquals(
+            message,
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> analyzer.analyze(query, parsed, SCHEMA)
+            ).getMessage()
+        );
+    }
+
+    /**
+     * The target of a write is a table or a view even where a WITH item has its
+     * name, which every other source of that name reads.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "WITH users AS (SELECT 1 AS x) UPDATE users SET name = 'a' WHERE id = 1",
+            "WITH users AS (SELECT 1 AS x) UPDATE users SET name = 'a' WHERE id IN "
+                + "(SELECT x FROM users)",
+            "WITH users AS (SELECT 1 AS x) DELETE FROM users WHERE name = 'a'",
+            "INSERT INTO listed (label) VALUES ('a')",
+            "UPDATE audit.log SET line = 'a' WHERE other = 1",
+            "UPDATE users u SET name = 'a' WHERE u.id = 1 AND u.ctid = '(0,1)'",
+            "DELETE FROM users WHERE CURRENT OF cursor_name"
+        }
+    )
+    void shouldResolveTheTargetOfAWrite(String sql) {
+        assertDoesNotThrow(() -> check(sql));
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "INSERT INTO usrs (name) VALUES ('a')"
+                + "|Table not found in schema: usrs. Did you mean 'users'?",
+            "WITH recent AS (SELECT 1 AS x) UPDATE recent SET x = 1"
+                + "|Table not found in schema: recent",
+            "DELETE FROM ordres"
+                + "|Table not found in schema: ordres. Did you mean 'orders'?",
+            "UPDATE users u SET name = 'a' WHERE users.id = 1"
+                + "|Unknown source qualifier in query: users; the sources are u",
+            "WITH a AS (SELECT nmae FROM users) DELETE FROM orders"
+                + "|Column not found in sources users: nmae. Did you mean 'name'?"
+        }
+    )
+    void shouldRejectAnUnknownTargetOfAWrite(String sql, String message) {
+        assertEquals(message, rejection(sql));
+    }
+
+    /**
+     * The rows of an INSERT read the WITH items and their own sources. A column
+     * may state a subscript, whose expression sees what the values see.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "INSERT INTO users (name, tags[1]) VALUES (:name, 'a')",
+            "INSERT INTO users DEFAULT VALUES",
+            "WITH a AS (SELECT 1 AS x) INSERT INTO users (id) WITH b AS (SELECT x FROM "
+                + "a) SELECT x FROM b",
+            "INSERT INTO users (name) SELECT note FROM orders WHERE total > 1",
+            "INSERT INTO users (id) VALUES ((SELECT max(user_id) FROM orders))"
+        }
+    )
+    void shouldResolveTheRowsOfAnInsert(String sql) {
+        assertDoesNotThrow(() -> check(sql));
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "INSERT INTO users (nmae) VALUES ('a')"
+                + "|Column not found in table users: nmae. Did you mean 'name'?",
+            "INSERT INTO users (ctid) VALUES ('(0,1)')"
+                + "|Column not found in table users: ctid. Did you mean 'id'?",
+            "INSERT INTO users (name) VALUES (name)"
+                + "|Column not found: name",
+            "INSERT INTO users (name) VALUES (users.name)"
+                + "|Unknown source qualifier in query: users",
+            "INSERT INTO users (name) SELECT nte FROM orders"
+                + "|Column not found in sources orders: nte. Did you mean 'note'?",
+            "INSERT INTO orders (id, total) SELECT id, total FROM users"
+                + "|Column not found in sources users: total",
+            "INSERT INTO users (tags[score]) VALUES ('a')"
+                + "|Column not found: score"
+        }
+    )
+    void shouldRejectANameAnInsertDoesNotSee(String sql, String message) {
+        assertEquals(message, rejection(sql));
+    }
+
+    /**
+     * The conflict target reads the inserted table alone. DO UPDATE reads
+     * EXCLUDED too, which has the table's columns and row, and no system column.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) WHERE users.score > 1 "
+                + "AND name = 'a' DO NOTHING",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (lower(name)) DO NOTHING",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT ON CONSTRAINT any_name DO "
+                + "NOTHING",
+            "INSERT INTO users AS u (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name "
+                + "= excluded.name, score = u.score + EXCLUDED.score WHERE u.id = excluded.id",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = "
+                + "excluded.to_jsonb::text || excluded::text || excluded.full_name",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = "
+                + "ctid::text",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET (name, "
+                + "email) = (SELECT note, users.name FROM orders WHERE user_id = excluded.id)",
+            "INSERT INTO teams (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = "
+                + "excluded.name",
+            "INSERT INTO audit.log (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET line = "
+                + "excluded.line"
+        }
+    )
+    void shouldResolveAConflict(String sql) {
+        assertDoesNotThrow(() -> check(sql));
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (idd) DO NOTHING"
+                + "|Column not found in table users: idd. Did you mean 'id'?",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (lower(nmae)) DO NOTHING"
+                + "|Column not found in sources users: nmae. Did you mean 'name'?",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) WHERE excluded.id > 1 DO "
+                + "NOTHING"
+                + "|Unknown source qualifier in query: excluded; the sources are users",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = "
+                + "name"
+                + "|Ambiguous column reference 'name' in sources: users, EXCLUDED",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = 'a' "
+                + "WHERE score > 1"
+                + "|Ambiguous column reference 'score' in sources: users, EXCLUDED",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET nmae = 'a'"
+                + "|Column not found in table users: nmae. Did you mean 'name'?",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = "
+                + "excluded.ctid::text"
+                + "|Column not found in table users: ctid. Did you mean 'id'?",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = 'a' "
+                + "WHERE x.id = 1"
+                + "|Unknown source qualifier in query: x; the sources are users, EXCLUDED",
+            "INSERT INTO users AS u (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name "
+                + "= users.name"
+                + "|Unknown source qualifier in query: users; the sources are u, EXCLUDED",
+            "INSERT INTO users AS excluded (id) VALUES (1) ON CONFLICT (id) DO UPDATE "
+                + "SET name = excluded.name"
+                + "|Duplicate source name in query: EXCLUDED",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = 'a' "
+                + "RETURNING excluded.name"
+                + "|Unknown source qualifier in query: excluded; the sources are users"
+        }
+    )
+    void shouldRejectANameAConflictDoesNotSee(String sql, String message) {
+        assertEquals(message, rejection(sql));
+    }
+
+    /**
+     * The items of a FROM or a USING do not see the target. Every other clause
+     * sees it before them.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "UPDATE users SET name = title FROM teams t WHERE t.id = users.id",
+            "UPDATE users SET (name, email) = (SELECT note, users.name FROM orders WHERE "
+                + "user_id = users.id)",
+            "UPDATE users SET tags[1] = 'a'",
+            "UPDATE users SET tags[score] = 'a'",
+            "UPDATE users SET name = 'a' FROM orders o, LATERAL (SELECT o.user_id AS k) "
+                + "x WHERE k = users.id",
+            "UPDATE users SET name = 'a' FROM audit.users WHERE public.users.id = 1",
+            "DELETE FROM users u USING orders o JOIN teams t ON t.id = o.id WHERE u.id = "
+                + "user_id"
+        }
+    )
+    void shouldResolveTheSourcesOfAWrite(String sql) {
+        assertDoesNotThrow(() -> check(sql));
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "UPDATE users SET u.name = 'a'"
+                + "|Column not found in table users: u",
+            "UPDATE users SET (name, emial) = (SELECT 'a', 'b')"
+                + "|Column not found in table users: emial. Did you mean 'email'?",
+            "UPDATE users SET (name, email) = (SELECT nmae, 'b')"
+                + "|Column not found in sources users: nmae. Did you mean 'name'?",
+            "UPDATE users SET tags[scoer] = 'a'"
+                + "|Column not found in sources users: scoer. Did you mean 'score'?",
+            "UPDATE users SET title = 'a' FROM teams"
+                + "|Column not found in table users: title",
+            "UPDATE users SET name = 'a' FROM orders WHERE id = 1"
+                + "|Ambiguous column reference 'id' in sources: users, orders",
+            "UPDATE users SET name = 'a' FROM orders o JOIN teams t ON t.id = users.id"
+                + "|Unknown source qualifier in query: users; the sources are o, t",
+            "UPDATE users SET name = 'a' FROM LATERAL (SELECT users.id) x"
+                + "|Unknown source qualifier in query: users",
+            "UPDATE users SET name = 'a' FROM orders o, (SELECT o.id) x"
+                + "|Unknown source qualifier in query: o",
+            "UPDATE users SET name = 'a' FROM orders AS users"
+                + "|Duplicate source name in query: users",
+            "UPDATE users SET name = 'a' FROM audit.users WHERE users.id = 1"
+                + "|Duplicate source name in query: users",
+            "DELETE FROM users USING users"
+                + "|Duplicate source name in query: users",
+            "DELETE FROM users USING ordres WHERE true"
+                + "|Table not found in schema: ordres. Did you mean 'orders'?",
+            "DELETE FROM users USING orders WHERE totl > 1"
+                + "|Column not found in sources users, orders: totl. Did you mean 'total'?"
+        }
+    )
+    void shouldRejectANameAWriteDoesNotSee(String sql, String message) {
+        assertEquals(message, rejection(sql));
+    }
+
+    /**
+     * RETURNING reads the sources of its write, and the rows before and after it
+     * by qualifier, unless a source has their name.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "UPDATE users SET name = 'a' RETURNING old.name, new.name, old.ctid, old.*, "
+                + "new",
+            "UPDATE users SET name = 'a' RETURNING WITH (OLD AS o, NEW AS n) o.name, "
+                + "n.name",
+            "UPDATE users SET name = 'a' RETURNING WITH (OLD AS o) o.name, new.name",
+            "UPDATE users SET name = 'a' FROM orders AS old RETURNING old.total, "
+                + "new.name",
+            "INSERT INTO users (id) VALUES (1) RETURNING *, users.ctid, (SELECT count(*) "
+                + "FROM orders WHERE user_id = users.id)",
+            "DELETE FROM users u USING orders o WHERE o.user_id = u.id RETURNING o.*, "
+                + "name, total",
+            "WITH a AS (SELECT 1 AS x) DELETE FROM users RETURNING (SELECT x FROM a)"
+        }
+    )
+    void shouldResolveAReturnedName(String sql) {
+        assertDoesNotThrow(() -> check(sql));
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "UPDATE users SET name = 'a' RETURNING old.nmae"
+                + "|Column not found in table users: nmae. Did you mean 'name'?",
+            "UPDATE users SET name = 'a' RETURNING odl.name"
+                + "|Unknown source qualifier in query: odl; the sources are users",
+            "UPDATE users SET name = 'a' RETURNING WITH (OLD AS o) old.name"
+                + "|Unknown source qualifier in query: old; the sources are users",
+            "UPDATE users SET name = 'a' FROM orders AS old RETURNING old.name"
+                + "|Column not found in table orders: name. Did you mean 'note'?",
+            "UPDATE users SET name = 'a' WHERE old.name = 'b'"
+                + "|Unknown source qualifier in query: old; the sources are users",
+            "INSERT INTO users AS u (id) VALUES (1) RETURNING users.id"
+                + "|Unknown source qualifier in query: users; the sources are u",
+            "DELETE FROM users RETURNING id AS k, k + 1"
+                + "|Column not found in sources users: k",
+            "DELETE FROM users USING orders RETURNING ctid"
+                + "|Ambiguous column reference 'ctid' in sources: users, orders"
+        }
+    )
+    void shouldRejectANameAReturningDoesNotSee(String sql, String message) {
+        assertEquals(message, rejection(sql));
+    }
+
+    /**
+     * A name matches as PostgreSQL stores it: one without delimiters in lower
+     * case, and one with them in its own letters.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "UPDATE Users SET Name = 'a' WHERE ID = 1",
+            "SELECT TITLE, \"title\", tEAMS.id FROM \"teams\"",
+            "SELECT \"Name\", \"User\".id FROM \"User\"",
+            "SELECT \"Name\" FROM \"Active\"",
+            "SELECT \"Label\" FROM Listed",
+            "SELECT \"U\".id, U.name FROM users \"U\", \"User\" x, listed U(name)",
+            "WITH \"Recent\" AS (SELECT 1 AS \"X\") SELECT \"X\" FROM \"Recent\"",
+            "WITH \"Users\" AS (SELECT 1 AS x) SELECT name, x FROM users, \"Users\"",
+            "SELECT id AS Label FROM users ORDER BY LABEL",
+            "SELECT id AS \"Label\" FROM users GROUP BY \"Label\" ORDER BY \"Label\"",
+            "SELECT 1 FROM (SELECT 1 AS \"Id\") a NATURAL JOIN (SELECT 2 AS id) b",
+            "SELECT id FROM users \"U\" FOR UPDATE OF \"U\"",
+            "SELECT u.\"Shout\", CTID FROM users u",
+            "SELECT last_value FROM \"Ticket_No_seq\"",
+            "SELECT id FROM PUBLIC.users WHERE \"PUBLIC\".users.id = 1",
+            "INSERT INTO \"User\" (id, \"Name\") VALUES (1, 'a') ON CONFLICT (\"Name\") DO "
+                + "UPDATE SET \"Name\" = EXCLUDED.\"Name\" RETURNING \"Name\""
+        }
+    )
+    void shouldMatchAStoredName(String sql) {
+        assertDoesNotThrow(() -> check(sql, CASED));
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "SELECT \"Name\" FROM users"
+                + "|Column not found in sources users: Name. Did you mean 'name'?",
+            "SELECT id FROM \"Users\""
+                + "|Table not found in schema: Users. Did you mean 'users'?",
+            "SELECT \"ID\" FROM users"
+                + "|Column not found in sources users: ID. Did you mean 'id'?",
+            "SELECT 1 FROM Ticket"
+                + "|Table not found in schema: Ticket. Did you mean '\"Ticket\"'?",
+            "DELETE FROM public.User"
+                + "|Table not found in schema: User. Did you mean '\"User\"'?",
+            "SELECT 1 FROM active"
+                + "|Table not found in schema: active. Did you mean '\"Active\"'?",
+            "SELECT name FROM \"User\""
+                + "|Column not found in sources \"User\": name. Did you mean '\"Name\"'?",
+            "SELECT \"User\".name FROM \"User\""
+                + "|Column not found in table \"User\": name. Did you mean '\"Name\"'?",
+            "SELECT label FROM listed"
+                + "|Column not found in sources listed: label. Did you mean '\"Label\"'?",
+            "SELECT U.id FROM users \"U\""
+                + "|Unknown source qualifier in query: U; the sources are \"U\". Did you mean "
+                + "'\"U\"'?",
+            "WITH \"Recent\" AS (SELECT 1 AS x) SELECT x FROM Recent"
+                + "|Table not found in schema: Recent. Did you mean '\"Recent\"'?",
+            "SELECT id AS \"Label\" FROM users ORDER BY label"
+                + "|Column not found in sources users: label. Did you mean '\"Label\"'?",
+            "SELECT id AS \"Label\" FROM users GROUP BY label"
+                + "|Column not found in sources users: label. Did you mean '\"Label\"'?",
+            "SELECT DISTINCT ON (label) id AS \"Label\" FROM users"
+                + "|Column not found in sources users: label. Did you mean '\"Label\"'?",
+            "SELECT id AS \"Label\" FROM users UNION SELECT id FROM teams ORDER BY label"
+                + "|ORDER BY label must name a result column of the set operation, such as "
+                + "ORDER BY \"Label\".",
+            "SELECT 1 FROM (SELECT 1 AS \"Id\") a JOIN users USING (id)"
+                + "|USING column id does not exist in the left side of the join.",
+            "SELECT id FROM users \"U\" FOR UPDATE OF u"
+                + "|Unknown source qualifier in query: u; the sources are \"U\". Did you mean "
+                + "'\"U\"'?",
+            "SELECT \"CTID\" FROM users"
+                + "|Column not found in sources users: CTID. Did you mean 'id'?",
+            "SELECT u.shout FROM users u"
+                + "|Column not found in table users: shout",
+            "UPDATE users SET \"Name\" = 'a'"
+                + "|Column not found in table users: Name. Did you mean 'name'?",
+            "INSERT INTO \"User\" (name) VALUES ('a')"
+                + "|Column not found in table \"User\": name. Did you mean '\"Name\"'?",
+            "INSERT INTO \"User\" (id) VALUES (1) ON CONFLICT (name) DO NOTHING"
+                + "|Column not found in table \"User\": name. Did you mean '\"Name\"'?",
+            "DELETE FROM users USING \"User\" RETURNING \"USER\".id"
+                + "|Unknown source qualifier in query: USER; the sources are users, \"User\". "
+                + "Did you mean '\"User\"'?"
+        }
+    )
+    void shouldRejectANameInAnotherLetterCase(String sql, String message) {
+        assertEquals(message, rejection(sql, CASED));
+    }
+
+    /**
+     * A suggestion keeps the spelling of the declaration, and is delimited where
+     * PostgreSQL would read that spelling as anything else.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "SELECT \"Title\" FROM teams"
+                + "|Column not found in sources teams: Title. Did you mean 'title'?",
+            "SELECT \"TITLE\" FROM teams"
+                + "|Column not found in sources teams: TITLE. Did you mean 'Title'?",
+            "SELECT \"first nam\" FROM \"User\""
+                + "|Column not found in sources \"User\": first nam. Did you mean '\"first "
+                + "name\"'?",
+            "SELECT \"a\"\"bc\" FROM \"User\""
+                + "|Column not found in sources \"User\": a\"bc. Did you mean '\"a\"\"b\"'?",
+            "SELECT usr FROM \"User\""
+                + "|Column not found in sources \"User\": usr. Did you mean '\"user\"'?"
+        }
+    )
+    void shouldSuggestANameAsAQueryMustWriteIt(String sql, String message) {
+        assertEquals(message, rejection(sql, CASED));
+    }
+
     /**
      * PostgreSQL's tree holds the argument of a type as a column reference,
      * which names nothing the query reads.
@@ -776,12 +1215,20 @@ class NameCheckerTest {
     }
 
     private void check(String sql) {
+        check(sql, SCHEMA);
+    }
+
+    private void check(String sql, Schema schema) {
         ParsedSql parsed = PARSER.parse(sql);
 
-        new NameChecker(analyzer, parsed.scanned(), SCHEMA).check((SelectStmt) parsed.statement());
+        new NameChecker(analyzer, parsed.scanned(), schema).check(parsed.statement());
     }
 
     private String rejection(String sql) {
-        return assertThrows(RuntimeException.class, () -> check(sql)).getMessage();
+        return rejection(sql, SCHEMA);
+    }
+
+    private String rejection(String sql, Schema schema) {
+        return assertThrows(RuntimeException.class, () -> check(sql, schema)).getMessage();
     }
 }

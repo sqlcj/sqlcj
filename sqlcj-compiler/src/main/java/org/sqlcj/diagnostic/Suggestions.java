@@ -1,5 +1,7 @@
 package org.sqlcj.diagnostic;
 
+import org.sqlcj.sql.SqlTokens;
+
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -31,6 +33,9 @@ public final class Suggestions {
      * answered with an unrelated one. A tie goes to the first candidate given,
      * which makes the suggestion deterministic, and the candidate is returned
      * exactly as given. No candidate is close enough for an empty result.
+     *
+     * <p>A candidate given in its SQL identifier delimiters is compared without
+     * them.
      */
     public static Optional<String> closest(String written, List<String> candidates) {
         String lowered = written.toLowerCase(Locale.ROOT);
@@ -39,7 +44,10 @@ public final class Suggestions {
         int smallest = Integer.MAX_VALUE;
 
         for (String candidate : candidates) {
-            int distance = distance(lowered, candidate.toLowerCase(Locale.ROOT));
+            int distance = distance(
+                lowered,
+                SqlTokens.unquote(candidate).toLowerCase(Locale.ROOT)
+            );
 
             if (distance <= MAXIMUM_DISTANCE && distance < written.length() && distance < smallest) {
                 closest = candidate;

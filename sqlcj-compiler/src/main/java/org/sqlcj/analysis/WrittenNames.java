@@ -18,8 +18,8 @@ import java.util.List;
  * folds an undelimited name to lower case and drops the delimiters of a
  * delimited one. A diagnostic quotes a name as the query writes it and the
  * generated API names a table as the query writes it, so both are read from the
- * tokens at the position the tree reports, while matching stays
- * case-insensitive.
+ * tokens at the position the tree reports, and never decide a match of the names
+ * check.
  */
 final class WrittenNames {
 

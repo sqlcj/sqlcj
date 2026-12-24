@@ -24,6 +24,7 @@ import org.sqlcj.schema.parser.SchemaNamespace;
 import org.sqlcj.sql.NodeWalk;
 import org.sqlcj.sql.ParsedSql;
 import org.sqlcj.sql.ScannedQuery;
+import org.sqlcj.sql.StoredName;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -2223,9 +2224,17 @@ final class SourceResolver {
      * The sentence a diagnostic that names an unknown table or column appends
      * when one of the names in reach is close enough to the written one, and
      * the empty text when none is.
+     *
+     * <p>A closest name spelled as the written one is was written in
+     * delimiters, so it is suggested as PostgreSQL stores it.
      */
     private static String suggestion(String written, List<String> candidates) {
         return Suggestions.closest(written, candidates)
+            .map(
+                closest -> closest.equals(written)
+                    ? StoredName.of(closest)
+                    : closest
+            )
             .map(closest -> ". Did you mean '" + closest + "'?")
             .orElse("");
     }

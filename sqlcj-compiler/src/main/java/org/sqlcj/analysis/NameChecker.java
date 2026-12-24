@@ -1,5 +1,6 @@
 package org.sqlcj.analysis;
 
+import org.sqlcj.analysis.NameScope.Name;
 import org.sqlcj.analysis.NameScope.NamedColumn;
 import org.sqlcj.analysis.NameScope.Relation;
 import org.sqlcj.analysis.NameScope.WithItem;
@@ -11,14 +12,19 @@ import org.sqlcj.pgparser.nodes.Alias;
 import org.sqlcj.pgparser.nodes.CoercionForm;
 import org.sqlcj.pgparser.nodes.ColumnRef;
 import org.sqlcj.pgparser.nodes.CommonTableExpr;
+import org.sqlcj.pgparser.nodes.DeleteStmt;
 import org.sqlcj.pgparser.nodes.FuncCall;
 import org.sqlcj.pgparser.nodes.GroupingSet;
+import org.sqlcj.pgparser.nodes.IndexElem;
+import org.sqlcj.pgparser.nodes.InferClause;
+import org.sqlcj.pgparser.nodes.InsertStmt;
 import org.sqlcj.pgparser.nodes.JoinExpr;
 import org.sqlcj.pgparser.nodes.JoinType;
 import org.sqlcj.pgparser.nodes.JsonTable;
 import org.sqlcj.pgparser.nodes.LockingClause;
 import org.sqlcj.pgparser.nodes.Node;
 import org.sqlcj.pgparser.nodes.NodeList;
+import org.sqlcj.pgparser.nodes.OnConflictClause;
 import org.sqlcj.pgparser.nodes.ParamRef;
 import org.sqlcj.pgparser.nodes.RangeFunction;
 import org.sqlcj.pgparser.nodes.RangeSubselect;
@@ -26,6 +32,9 @@ import org.sqlcj.pgparser.nodes.RangeTableFunc;
 import org.sqlcj.pgparser.nodes.RangeTableSample;
 import org.sqlcj.pgparser.nodes.RangeVar;
 import org.sqlcj.pgparser.nodes.ResTarget;
+import org.sqlcj.pgparser.nodes.ReturningClause;
+import org.sqlcj.pgparser.nodes.ReturningOption;
+import org.sqlcj.pgparser.nodes.ReturningOptionKind;
 import org.sqlcj.pgparser.nodes.RowExpr;
 import org.sqlcj.pgparser.nodes.SelectStmt;
 import org.sqlcj.pgparser.nodes.SetOperation;
@@ -33,6 +42,7 @@ import org.sqlcj.pgparser.nodes.SortBy;
 import org.sqlcj.pgparser.nodes.StringValue;
 import org.sqlcj.pgparser.nodes.TypeCast;
 import org.sqlcj.pgparser.nodes.TypeName;
+import org.sqlcj.pgparser.nodes.UpdateStmt;
 import org.sqlcj.pgparser.nodes.WithClause;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.Table;
@@ -41,6 +51,7 @@ import org.sqlcj.schema.parser.SchemaNamespace;
 import org.sqlcj.sql.NodeWalk;
 import org.sqlcj.sql.ParsedSql;
 import org.sqlcj.sql.ScannedQuery;
+import org.sqlcj.sql.SqlParseException;
 import org.sqlcj.sql.SqlTokens;
 import org.sqlcj.sql.StoredName;
 
@@ -53,8 +64,10 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 /**
- * Checks every table, alias, and column name a {@code SELECT} writes, in every
- * clause and at every depth, in the scope PostgreSQL resolves it in.
+ * Checks every table, alias, and column name a statement writes, in every
+ * clause and at every depth, in the scope PostgreSQL resolves it in. A name
+ * matches as PostgreSQL stores it, letter case included; only a schema
+ * qualifier matches regardless of it, as the configured namespace does.
  *
  * <p>The check knows names alone: it types nothing, and it rejects nothing for
  * a type or for a form sqlcj does not support, which the typed analysis after
@@ -118,6 +131,17 @@ final class NameChecker {
     /** The name PostgreSQL's own diagnostics give a subquery without an alias. */
     private static final String UNNAMED_SUBQUERY = "unnamed_subquery";
 
+    /**
+     * The source of the row an insert proposed, as a diagnostic writes it and
+     * as PostgreSQL stores it.
+     */
+    private static final Name EXCLUDED = new Name("EXCLUDED", "excluded");
+
+    /** The names {@code RETURNING} reads the row before and after a write by. */
+    private static final String OLD_ROW = "old";
+
+    private static final String NEW_ROW = "new";
+
     private final QueryAnalyzer analyzer;
 
     private final ScannedQuery scanned;
@@ -156,8 +180,185 @@ final class NameChecker {
     }
 
     /** Rejects the first unknown or ambiguous name of one statement. */
-    void check(SelectStmt statement) {
-        checkSelect(statement, null, null);
+    void check(Node statement) {
+        if (statement instanceof SelectStmt select) {
+            checkSelect(select, null, null);
+        } else if (statement instanceof InsertStmt insert) {
+            checkInsert(insert);
+        } else if (statement instanceof UpdateStmt update) {
+            checkUpdate(update);
+        } else if (statement instanceof DeleteStmt delete) {
+            checkDelete(delete);
+        }
+    }
+
+    /**
+     * Checks one {@code INSERT}, whose rows do not see its target. The clauses
+     * after them do.
+     */
+    private void checkInsert(InsertStmt insert) {
+        NameScope scope = checkWithItems(insert.withClause(), null);
+        Relation target = target(insert.relation());
+
+        for (Node node : insert.cols()) {
+            checkAssigned((ResTarget) node, target, scope);
+        }
+
+        checkExpression(insert.selectStmt(), scope);
+        checkConflict(insert.onConflictClause(), target, scope);
+        checkReturning(insert.returningClause(), target, List.of(target), scope);
+    }
+
+    /**
+     * Checks one {@code ON CONFLICT}, whose target reads the inserted table
+     * alone, and whose {@code DO UPDATE} reads the proposed row too.
+     */
+    private void checkConflict(OnConflictClause conflict, Relation target, NameScope scope) {
+        if (conflict == null) {
+            return;
+        }
+
+        InferClause infer = conflict.infer();
+
+        if (infer != null) {
+            NameScope inserted = scope.of(List.of(target));
+
+            for (Node node : infer.indexElems()) {
+                IndexElem element = (IndexElem) node;
+
+                if (element.expr() == null) {
+                    requireTargetColumn(element.name(), element.name(), target);
+                } else {
+                    checkExpression(element.expr(), inserted);
+                }
+            }
+
+            checkExpression(infer.whereClause(), inserted);
+        }
+
+        Relation excluded = new Relation(
+            EXCLUDED,
+            null,
+            target.table(),
+            owned(EXCLUDED, target.columns()),
+            target.complete(),
+            false,
+            true,
+            false,
+            List.of()
+        );
+        NameScope updating = scope.of(List.of(target, excluded));
+
+        checkAssignments(conflict.targetList(), target, updating);
+        checkExpression(conflict.whereClause(), updating);
+    }
+
+    private void checkUpdate(UpdateStmt update) {
+        NameScope scope = checkWithItems(update.withClause(), null);
+        Relation target = target(update.relation());
+        List<Relation> sources = checkSources(update.fromClause(), List.of(target), scope, new ArrayList<>());
+        NameScope level = scope.of(sources);
+
+        checkAssignments(update.targetList(), target, level);
+        checkExpression(update.whereClause(), level);
+        checkReturning(update.returningClause(), target, sources, scope);
+    }
+
+    private void checkDelete(DeleteStmt delete) {
+        NameScope scope = checkWithItems(delete.withClause(), null);
+        Relation target = target(delete.relation());
+        List<Relation> sources = checkSources(delete.usingClause(), List.of(target), scope, new ArrayList<>());
+
+        checkExpression(delete.whereClause(), scope.of(sources));
+        checkReturning(delete.returningClause(), target, sources, scope);
+    }
+
+    /** Resolves the relation a statement writes, which is never a {@code WITH} item. */
+    private Relation target(RangeVar table) {
+        return relation(table, new NameScope(List.of(), null, List.of()));
+    }
+
+    private void checkAssignments(List<Node> assignments, Relation target, NameScope level) {
+        for (Node node : assignments) {
+            ResTarget assignment = (ResTarget) node;
+
+            checkAssigned(assignment, target, level);
+            checkExpression(assignment.val(), level);
+        }
+    }
+
+    /**
+     * Checks one column a write assigns, and the names its subscripts read. A
+     * field after it is left to the database.
+     */
+    private void checkAssigned(ResTarget assigned, Relation target, NameScope level) {
+        List<String> written = WrittenNames.parts(scanned, assigned.location());
+
+        requireTargetColumn(
+            assigned.name(),
+            written.isEmpty()
+                ? assigned.name()
+                : written.get(0),
+            target
+        );
+        assigned.indirection().forEach(part -> checkExpression(part, level));
+    }
+
+    private void requireTargetColumn(String name, String written, Relation target) {
+        if (target.complete() && target.matching(name).isEmpty()) {
+            throw SourceResolver.columnNotFoundInTable(
+                written,
+                shown(target.table()),
+                shown(target.columnNames())
+            );
+        }
+    }
+
+    /**
+     * Checks one {@code RETURNING}. The rows before and after the write are a
+     * level around the sources, so that a source of the same name hides them.
+     */
+    private void checkReturning(
+        ReturningClause returning,
+        Relation target,
+        List<Relation> sources,
+        NameScope scope
+    ) {
+        if (returning == null) {
+            return;
+        }
+
+        String before = OLD_ROW;
+        String after = NEW_ROW;
+
+        for (Node node : returning.options()) {
+            ReturningOption option = (ReturningOption) node;
+
+            if (option.option() == ReturningOptionKind.RETURNING_OPTION_OLD) {
+                before = option.value();
+            } else {
+                after = option.value();
+            }
+        }
+
+        NameScope rows = scope.of(List.of(returnedRow(before, target), returnedRow(after, target)));
+
+        checkTargets(returning.exprs(), new NameScope(sources, rows, scope.withItems()));
+    }
+
+    /** The row {@code RETURNING} reads by one name, which no diagnostic lists. */
+    private Relation returnedRow(String name, Relation target) {
+        return new Relation(
+            new Name(null, name),
+            null,
+            target.table(),
+            target.columns(),
+            target.complete(),
+            target.system(),
+            false,
+            false,
+            List.of()
+        );
     }
 
     /**
@@ -176,17 +377,11 @@ final class NameChecker {
     private record Result(List<ResultColumn> columns, boolean complete) {
 
         List<ResultColumn> named(String name) {
-            List<ResultColumn> exact = columns.stream()
-                .filter(column -> column.name().equals(name))
-                .toList();
-
-            return exact.isEmpty()
-                ? columns.stream().filter(column -> column.name().equalsIgnoreCase(name)).toList()
-                : exact;
+            return columns.stream().filter(column -> column.name().equals(name)).toList();
         }
 
-        List<String> names() {
-            return columns.stream().map(ResultColumn::name).toList();
+        List<Name> names() {
+            return columns.stream().map(column -> Name.of(column.name())).toList();
         }
     }
 
@@ -242,7 +437,10 @@ final class NameChecker {
             CommonTableExpr item = (CommonTableExpr) node;
 
             declared.add(
-                new WithItem(item.ctename(), listed(item.ctename(), names(item.aliascolnames())))
+                new WithItem(
+                    item.ctename(),
+                    listed(Name.of(item.ctename()), names(item.aliascolnames()))
+                )
             );
         }
 
@@ -280,8 +478,10 @@ final class NameChecker {
     }
 
     private void define(WithItem item, Result result) {
+        Name name = Name.of(item.name());
+
         item.define(
-            renamed(item.name(), columns(item.name(), result), result.complete(), storedNames(item.columns())),
+            renamed(name, columns(name, result), result.complete(), storedNames(item.columns())),
             result.complete()
         );
     }
@@ -333,7 +533,7 @@ final class NameChecker {
             ? result.named(names.get(0))
             : List.of();
 
-        if (matches.size() > 1 && sameName(matches)) {
+        if (matches.size() > 1) {
             throw ambiguousResult(WrittenNames.column(scanned, (ColumnRef) item.node()));
         }
 
@@ -343,7 +543,7 @@ final class NameChecker {
                 item,
                 result.columns().isEmpty() || ResultNames.UNNAMED.equals(result.columns().get(0).name())
                     ? "1"
-                    : result.columns().get(0).name()
+                    : shown(Name.of(result.columns().get(0).name()))
             );
         }
     }
@@ -362,7 +562,13 @@ final class NameChecker {
 
         Result result = new Result(columns, true);
         NameScope level = scope.of(
-            List.of(Relation.derived(VALUES_SOURCE, columns(VALUES_SOURCE, result), true))
+            List.of(
+                Relation.derived(
+                    Name.of(VALUES_SOURCE),
+                    columns(Name.of(VALUES_SOURCE), result),
+                    true
+                )
+            )
         );
 
         checkOrdering(select, level, result);
@@ -373,18 +579,9 @@ final class NameChecker {
     }
 
     private Result checkPlainSelect(SelectStmt select, NameScope scope) {
-        List<Relation> sources = new ArrayList<>();
         List<Relation> named = new ArrayList<>();
-
-        for (Node item : select.fromClause()) {
-            List<Relation> added = checkSource(item, List.copyOf(sources), scope, named);
-
-            requireDistinctNames(sources, added);
-            sources.addAll(added);
-        }
-
-        NameScope level = scope.of(List.copyOf(sources));
-        Result result = checkTargets(select, level);
+        NameScope level = scope.of(checkSources(select.fromClause(), List.of(), scope, named));
+        Result result = checkTargets(select.targetList(), level);
 
         checkExpression(select.whereClause(), level);
 
@@ -413,11 +610,37 @@ final class NameChecker {
         return result;
     }
 
-    private Result checkTargets(SelectStmt select, NameScope level) {
+    /**
+     * Checks the items of one {@code FROM} or {@code USING}, and reports the
+     * sources of its level: the {@code target} of the write it belongs to, which
+     * no item sees, and then theirs.
+     */
+    private List<Relation> checkSources(
+        List<Node> items,
+        List<Relation> target,
+        NameScope scope,
+        List<Relation> named
+    ) {
+        List<Relation> earlier = new ArrayList<>();
+        List<Relation> sources = new ArrayList<>(target);
+
+        for (Node item : items) {
+            List<Relation> added = checkSource(item, List.copyOf(earlier), scope, named);
+
+            requireDistinctNames(sources, added);
+            earlier.addAll(added);
+            sources.addAll(added);
+        }
+
+        return List.copyOf(sources);
+    }
+
+    /** Checks the items of one select list or {@code RETURNING}. */
+    private Result checkTargets(List<Node> targets, NameScope level) {
         List<ResultColumn> columns = new ArrayList<>();
         boolean complete = true;
 
-        for (Node node : select.targetList()) {
+        for (Node node : targets) {
             ResTarget item = (ResTarget) node;
             Node value = item.val();
 
@@ -532,15 +755,11 @@ final class NameChecker {
     private boolean namesResult(ColumnRef reference, Result result) {
         List<ResultColumn> matches = result.named(names(reference.fields()).get(0));
 
-        if (sameName(matches) && certainlyDiffer(matches)) {
+        if (certainlyDiffer(matches)) {
             throw ambiguousResult(WrittenNames.column(scanned, reference));
         }
 
         return !matches.isEmpty() || !result.complete();
-    }
-
-    private boolean sameName(List<ResultColumn> matches) {
-        return matches.stream().map(ResultColumn::name).distinct().count() == 1;
     }
 
     /**
@@ -574,10 +793,10 @@ final class NameChecker {
         for (Node node : clause.lockedRels()) {
             RangeVar locked = (RangeVar) node;
 
-            if (named.stream().noneMatch(source -> locked.relname().equalsIgnoreCase(source.stored()))) {
+            if (named.stream().noneMatch(source -> locked.relname().equals(source.stored()))) {
                 throw SourceResolver.unknownSourceQualifier(
                     WrittenNames.relation(scanned, locked),
-                    named.stream().map(Relation::name).toList()
+                    shown(named.stream().map(Relation::name).toList())
                 );
             }
         }
@@ -639,9 +858,11 @@ final class NameChecker {
     }
 
     private Relation unknownColumns(Alias alias, String unaliased) {
-        String name = alias == null
-            ? unaliased
-            : alias.aliasname();
+        Name name = Name.of(
+            alias == null
+                ? unaliased
+                : alias.aliasname()
+        );
 
         return Relation.derived(name, listed(name, columnList(alias)), false);
     }
@@ -649,15 +870,15 @@ final class NameChecker {
     private Relation subquery(RangeSubselect subquery, NameScope scope) {
         Result result = checkSelect((SelectStmt) subquery.subquery(), scope, null);
         Alias alias = subquery.alias();
-        String name = alias == null
+        Name name = alias == null
             ? null
-            : alias.aliasname();
+            : Name.of(alias.aliasname());
 
         return Relation.derived(
             name,
             renamed(
                 name == null
-                    ? UNNAMED_SUBQUERY
+                    ? Name.of(UNNAMED_SUBQUERY)
                     : name,
                 columns(name, result),
                 result.complete(),
@@ -711,7 +932,7 @@ final class NameChecker {
         }
 
         if (join.joinUsingAlias() != null) {
-            String name = join.joinUsingAlias().aliasname();
+            Name name = Name.of(join.joinUsingAlias().aliasname());
             Relation using = Relation.derived(name, merged, true).hidden();
 
             requireDistinctNames(sides, List.of(using));
@@ -723,7 +944,7 @@ final class NameChecker {
         }
 
         if (join.alias() != null) {
-            String name = join.alias().aliasname();
+            Name name = Name.of(join.alias().aliasname());
             Relation aliased = Relation.derived(
                 name,
                 renamed(name, columns, complete, columnList(join.alias())),
@@ -735,7 +956,6 @@ final class NameChecker {
         } else {
             joined.add(
                 new Relation(
-                    null,
                     null,
                     null,
                     null,
@@ -761,12 +981,12 @@ final class NameChecker {
     }
 
     /** The sources a join joins, without the joined columns of a join inside it. */
-    private List<String> memberNames(List<Relation> sides) {
+    private List<Name> memberNames(List<Relation> sides) {
         return sides.stream()
             .filter(side -> side.members().isEmpty())
             .map(
                 side -> side.name() == null
-                    ? UNNAMED_SUBQUERY
+                    ? Name.of(UNNAMED_SUBQUERY)
                     : side.name()
             )
             .toList();
@@ -791,7 +1011,7 @@ final class NameChecker {
             requireJoinColumn(name, left, "left", SourceResolver.USING_LEFT_COLUMN_REJECTION);
             requireJoinColumn(name, right, "right", SourceResolver.USING_RIGHT_COLUMN_REJECTION);
 
-            merged.add(new NamedColumn(name, name, null, false));
+            merged.add(new NamedColumn(Name.of(name), null, false));
         }
 
         return merged;
@@ -804,21 +1024,15 @@ final class NameChecker {
             throw new UnsupportedOperationException(missing.formatted(name));
         }
 
-        if (areSameName(matches)) {
+        if (matches.size() > 1) {
             throw new UnsupportedOperationException(
                 SourceResolver.REPEATED_JOIN_COLUMN_REJECTION.formatted(name, sideName)
             );
         }
     }
 
-    /** Whether several columns have the one name PostgreSQL stores. */
-    private boolean areSameName(List<NamedColumn> matches) {
-        return matches.size() > 1
-            && matches.stream().map(NamedColumn::stored).distinct().count() == 1;
-    }
-
     private boolean sameColumn(NamedColumn merged, NamedColumn column) {
-        return merged.stored().equalsIgnoreCase(column.stored());
+        return merged.stored().equals(column.stored());
     }
 
     /**
@@ -833,7 +1047,7 @@ final class NameChecker {
                     && !source.schema().equalsIgnoreCase(other.schema());
 
                 if (source.name() != null && source.stored().equals(other.stored()) && !differentTables) {
-                    throw SourceResolver.duplicateSource(source.name());
+                    throw SourceResolver.duplicateSource(shown(source.name()));
                 }
             }
         }
@@ -855,11 +1069,7 @@ final class NameChecker {
             for (int index = scope.withItems().size() - 1; index >= 0; index--) {
                 WithItem item = scope.withItems().get(index);
 
-                // A name that differs in letter case leaves the table of that name visible.
-                if (
-                    item.name().equals(table.relname())
-                        || (modeled == null && item.name().equalsIgnoreCase(table.relname()))
-                ) {
+                if (item.name().equals(table.relname())) {
                     return source(table, null, item.columns(), item.complete(), false);
                 }
             }
@@ -872,9 +1082,8 @@ final class NameChecker {
                 modeled.columns().stream()
                     .map(
                         column -> new NamedColumn(
-                            column.name(),
-                            column.sqlName(),
-                            modeled.name(),
+                            new Name(column.name(), column.sqlName()),
+                            new Name(modeled.name(), modeled.sqlName()),
                             column.type() != null
                         )
                     )
@@ -893,7 +1102,7 @@ final class NameChecker {
         }
 
         for (View view : schema.views()) {
-            if (view.name().equalsIgnoreCase(table.relname())) {
+            if (view.sqlName().equals(table.relname())) {
                 Result result = viewResult(view);
 
                 return source(
@@ -908,16 +1117,19 @@ final class NameChecker {
 
         throw SourceResolver.tableNotFound(
             WrittenNames.relation(scanned, table),
-            Stream.concat(
-                schema.tables().stream().map(Table::name),
-                scope.withItems().stream().map(WithItem::name)
-            ).toList()
+            shown(
+                Stream.of(
+                    schema.tables().stream().map(modelTable -> new Name(modelTable.name(), modelTable.sqlName())),
+                    schema.views().stream().map(view -> new Name(view.name(), view.sqlName())),
+                    scope.withItems().stream().map(item -> Name.of(item.name()))
+                ).flatMap(names -> names).toList()
+            )
         );
     }
 
     private Table modeledTable(String name) {
         return schema.tables().stream()
-            .filter(table -> table.name().equalsIgnoreCase(name))
+            .filter(table -> table.sqlName().equals(name))
             .findFirst()
             .orElse(null);
     }
@@ -929,13 +1141,13 @@ final class NameChecker {
      */
     private boolean isUnmodeled(String name) {
         return name.startsWith(CATALOG_PREFIX)
-            || reading.unmodeledRelations().stream().anyMatch(name::equalsIgnoreCase)
+            || reading.unmodeledRelations().contains(name)
             || schema.tables().stream()
                 .anyMatch(
                     table -> table.columns().stream()
                         .anyMatch(
-                            column -> name.equalsIgnoreCase(
-                                table.name() + "_" + column.name() + "_seq"
+                            column -> name.equals(
+                                table.sqlName() + "_" + column.sqlName() + "_seq"
                             )
                         )
                 );
@@ -950,7 +1162,12 @@ final class NameChecker {
         boolean system
     ) {
         Alias alias = table.alias();
-        String name = WrittenNames.exposed(scanned, table);
+        Name name = new Name(
+            WrittenNames.exposed(scanned, table),
+            alias == null
+                ? table.relname()
+                : alias.aliasname()
+        );
         Table modeled = system && complete
             ? modeledTable(table.relname())
             : null;
@@ -958,14 +1175,11 @@ final class NameChecker {
         return new Relation(
             name,
             alias == null
-                ? table.relname()
-                : alias.aliasname(),
-            alias == null
                 ? sourceSchema
                 : null,
             modeled == null
                 ? name
-                : modeled.name(),
+                : new Name(modeled.name(), modeled.sqlName()),
             renamed(name, owned(name, columns), complete, columnList(alias)),
             complete,
             system,
@@ -1005,10 +1219,11 @@ final class NameChecker {
     }
 
     private List<NamedColumn> renamedView(View view, Result result) {
+        Name name = new Name(view.name(), view.sqlName());
         List<NamedColumn> columns = new ArrayList<>(
             renamed(
-                view.name(),
-                columns(view.name(), result),
+                name,
+                columns(name, result),
                 result.complete(),
                 view.columnNames().stream().map(StoredName::of).toList()
             )
@@ -1021,8 +1236,7 @@ final class NameChecker {
             columns.set(
                 index,
                 new NamedColumn(
-                    SqlTokens.unquote(view.columnNames().get(index)),
-                    column.stored(),
+                    new Name(SqlTokens.unquote(view.columnNames().get(index)), column.stored()),
                     column.source(),
                     column.mapped()
                 )
@@ -1065,12 +1279,13 @@ final class NameChecker {
             names.add("ordinality");
         }
 
+        Name exposed = Name.of(name);
+
         return new Relation(
-            name,
-            name,
+            exposed,
             null,
-            name,
-            renamed(name, listed(name, names), true, columnList(source.alias())),
+            exposed,
+            renamed(exposed, listed(exposed, names), true, columnList(source.alias())),
             true,
             false,
             true,
@@ -1154,7 +1369,7 @@ final class NameChecker {
     }
 
     private boolean isCreatedFunction(String name) {
-        return reading.functions().stream().anyMatch(name::equalsIgnoreCase);
+        return reading.functions().contains(name);
     }
 
     /**
@@ -1193,7 +1408,7 @@ final class NameChecker {
      * {@code others} are the names other than source columns a suggestion may
      * name.
      */
-    private NamedColumn checkColumn(ColumnRef reference, NameScope scope, List<String> others) {
+    private NamedColumn checkColumn(ColumnRef reference, NameScope scope, List<Name> others) {
         NamedColumn column = isBare(reference)
             ? unqualifiedColumn(reference, scope, others)
             : qualifiedColumn(reference, scope);
@@ -1213,10 +1428,10 @@ final class NameChecker {
         for (Relation source : sources) {
             List<NamedColumn> matches = source.matching(name);
 
-            if (areSameName(matches)) {
+            if (matches.size() > 1) {
                 throw SourceResolver.ambiguousColumn(
                     WrittenNames.column(scanned, reference),
-                    List.of(source.name())
+                    List.of(shown(source.name()))
                 );
             }
 
@@ -1231,8 +1446,8 @@ final class NameChecker {
 
         throw SourceResolver.columnNotFoundInTable(
             WrittenNames.column(scanned, reference),
-            sources.get(0).table(),
-            sources.get(0).columnNames()
+            shown(sources.get(0).table()),
+            shown(sources.get(0).columnNames())
         );
     }
 
@@ -1252,14 +1467,12 @@ final class NameChecker {
         return source.system() && SYSTEM_COLUMNS.contains(name);
     }
 
-    private NamedColumn unqualifiedColumn(ColumnRef reference, NameScope scope, List<String> others) {
+    private NamedColumn unqualifiedColumn(ColumnRef reference, NameScope scope, List<Name> others) {
         for (NameScope level = scope; level != null; level = level.outer()) {
             List<NamedColumn> matches = levelMatches(reference, level);
 
             if (!matches.isEmpty()) {
-                return matches.size() == 1
-                    ? matches.get(0)
-                    : null;
+                return matches.get(0);
             }
 
             if (isOpen(level)) {
@@ -1275,8 +1488,8 @@ final class NameChecker {
 
         throw SourceResolver.columnNotFound(
             WrittenNames.column(scanned, reference),
-            scope.sourceNames(),
-            Stream.concat(scope.columnNames().stream(), others.stream()).toList()
+            shown(scope.sourceNames()),
+            shown(Stream.concat(scope.columnNames().stream(), others.stream()).toList())
         );
     }
 
@@ -1293,7 +1506,7 @@ final class NameChecker {
     private List<NamedColumn> levelMatches(ColumnRef reference, NameScope level) {
         String name = names(reference.fields()).get(0);
         List<NamedColumn> matches = new ArrayList<>();
-        List<String> sources = new ArrayList<>();
+        List<List<Name>> sources = new ArrayList<>();
 
         for (Relation source : level.sources()) {
             if (!source.unqualified()) {
@@ -1302,19 +1515,19 @@ final class NameChecker {
 
             for (NamedColumn column : source.matching(name)) {
                 matches.add(column);
-                sources.add(source.sourceOf(column));
+                sources.add(source.sourcesOf(column));
             }
 
             if (isSystemColumn(source, name)) {
-                matches.add(new NamedColumn(name, name, source.name(), false));
-                sources.add(source.name());
+                matches.add(new NamedColumn(Name.of(name), source.name(), false));
+                sources.add(List.of(source.name()));
             }
         }
 
-        if (matches.stream().filter(match -> match.stored().equals(name)).count() > 1) {
+        if (matches.size() > 1) {
             throw SourceResolver.ambiguousColumn(
                 WrittenNames.column(scanned, reference),
-                sources.stream().distinct().toList()
+                sources.stream().distinct().map(joined -> String.join(" JOIN ", shown(joined))).toList()
             );
         }
 
@@ -1338,6 +1551,10 @@ final class NameChecker {
             qualifier.get(last)
         );
 
+        if (last == 0 && sources.size() > 1) {
+            throw SourceResolver.duplicateSource(shown(sources.get(1).name()));
+        }
+
         if (!sources.isEmpty()) {
             return sources;
         }
@@ -1351,17 +1568,16 @@ final class NameChecker {
                     ? written.subList(0, qualifier.size())
                     : qualifier
             ),
-            scope.sourceNames()
+            shown(scope.sourceNames())
         );
     }
 
     /** The result columns of a query as the columns of the source it is. */
-    private List<NamedColumn> columns(String source, Result result) {
+    private List<NamedColumn> columns(Name source, Result result) {
         return result.columns().stream()
             .map(
                 column -> new NamedColumn(
-                    column.name(),
-                    column.name(),
+                    Name.of(column.name()),
                     source,
                     column.read() != null && column.read().mapped()
                 )
@@ -1370,15 +1586,15 @@ final class NameChecker {
     }
 
     /** The same columns as columns of one source under its exposed name. */
-    private List<NamedColumn> owned(String source, List<NamedColumn> columns) {
+    private List<NamedColumn> owned(Name source, List<NamedColumn> columns) {
         return columns.stream()
-            .map(column -> new NamedColumn(column.name(), column.stored(), source, column.mapped()))
+            .map(column -> new NamedColumn(column.name(), source, column.mapped()))
             .toList();
     }
 
-    private List<NamedColumn> listed(String source, List<String> names) {
+    private List<NamedColumn> listed(Name source, List<String> names) {
         return names.stream()
-            .map(name -> new NamedColumn(name, name, source, false))
+            .map(name -> new NamedColumn(Name.of(name), source, false))
             .toList();
     }
 
@@ -1388,7 +1604,7 @@ final class NameChecker {
      * names remain known.
      */
     private List<NamedColumn> renamed(
-        String source,
+        Name source,
         List<NamedColumn> columns,
         boolean complete,
         List<String> names
@@ -1406,11 +1622,39 @@ final class NameChecker {
         for (int index = 0; index < Math.min(names.size(), columns.size()); index++) {
             renamed.set(
                 index,
-                new NamedColumn(names.get(index), names.get(index), source, columns.get(index).mapped())
+                new NamedColumn(Name.of(names.get(index)), source, columns.get(index).mapped())
             );
         }
 
         return renamed;
+    }
+
+    private List<String> shown(List<Name> names) {
+        return names.stream().map(this::shown).toList();
+    }
+
+    /**
+     * One name as a diagnostic lists it, which is as its declaration writes it,
+     * and in SQL identifier delimiters where it names something else without.
+     */
+    private String shown(Name name) {
+        return readsAs(name)
+            ? name.written()
+            : "\"" + name.stored().replace("\"", "\"\"") + "\"";
+    }
+
+    /** Whether PostgreSQL's grammar reads the written name as the stored one. */
+    private boolean readsAs(Name name) {
+        try {
+            return analyzer.sqlParser.parse("SELECT " + name.written()).statement() instanceof SelectStmt select
+                && select.targetList().size() == 1
+                && select.targetList().get(0) instanceof ResTarget item
+                && item.val() instanceof ColumnRef reference
+                && reference.fields().size() == 1
+                && names(reference.fields()).equals(List.of(name.stored()));
+        } catch (SqlParseException rejected) {
+            return false;
+        }
     }
 
     private List<String> columnList(Alias alias) {
