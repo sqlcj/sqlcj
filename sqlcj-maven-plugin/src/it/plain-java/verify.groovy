@@ -97,6 +97,13 @@ if (neverGenerated.exists()) {
     fail("sqlcj:diff wrote ${neverGenerated}")
 }
 
+// 'sqlcj:verify' reached the driver of the plugin's own class path.
+String connectionFailure = 'sqlcj: The database connection failed: '
+
+if (!logLines.any { it.contains(connectionFailure) }) {
+    fail("build.log does not hold '${connectionFailure}'")
+}
+
 // The tests ran, and none failed, errored, or was skipped.
 File reportsDirectory = new File(basedir, 'target/surefire-reports')
 List<File> reports = (reportsDirectory.listFiles() ?: [] as File[]).findAll {

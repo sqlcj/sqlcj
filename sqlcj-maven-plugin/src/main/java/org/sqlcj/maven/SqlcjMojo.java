@@ -49,7 +49,8 @@ abstract class SqlcjMojo extends AbstractMojo {
      * Skips the goal, writing and deleting nothing. A skipped {@code generate}
      * still reads the configuration and registers its output directory as a
      * compile source root, so that a build compiles what an earlier run
-     * generated. A skipped {@code check} or {@code diff} reads nothing.
+     * generated. A skipped {@code check}, {@code diff}, or {@code verify} reads
+     * nothing.
      */
     @Parameter(property = "sqlcj.skip", defaultValue = "false")
     boolean skip;
