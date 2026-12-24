@@ -35,10 +35,15 @@ jobs:
           - windows-latest
           - windows-11-arm
         include:
+          # The arm64 runners take their JDK from Microsoft's Build of OpenJDK.
           # Temurin publishes no JDK 17 for Windows on arm64, where its first
-          # release is 21. Microsoft's Build of OpenJDK publishes 17 for that
-          # platform, so this one runner takes its JDK from there and the
-          # other five stay on Temurin, as the rest of CI does.
+          # release is 21. The other two runner images do not always carry
+          # Temurin 17, and downloading it fails while Adoptium's API is
+          # offline. The other three stay on Temurin, as the rest of CI does.
+          - runner: ubuntu-24.04-arm
+            java-distribution: microsoft
+          - runner: macos-latest
+            java-distribution: microsoft
           - runner: windows-11-arm
             java-distribution: microsoft
     env:

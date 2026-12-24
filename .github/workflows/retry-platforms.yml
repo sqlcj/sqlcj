@@ -1,9 +1,8 @@
 name: Retry Platforms
 
-# A job of 'platforms.yml' can fail before it runs anything of sqlcj's: GitHub
-# has no free macOS runner and cancels it after about 15 minutes, or the JDK
-# download is down. This starts such a job again, and no job that failed for
-# any other reason.
+# A job of 'platforms.yml' can be cancelled before it runs anything: GitHub has
+# no free macOS runner and gives up after about 15 minutes. This starts such a
+# job again, and no job that failed for any other reason.
 on:
   workflow_run:
     workflows:
@@ -51,7 +50,7 @@ jobs:
               "repos/${GITHUB_REPOSITORY}/check-runs/${job}/annotations" \
               --jq '.[].message')
             case "${messages}" in
-              *"was not acquired by Runner"* | *"Adoptium API temporarily offline"*)
+              *"was not acquired by Runner"*)
                 lost+=("${job}")
                 ;;
             esac
