@@ -32,6 +32,8 @@ class DocumentedExamplesTest {
 
     private static final Path REPOSITORY = Path.of("..");
 
+    private static final String INSTALLATION_PAGE = "docs/installation.md";
+
     private static final String QUICKSTART_PAGE = "docs/quickstart.md";
 
     private static final String QUICKSTART = "sqlcj-maven-plugin/src/it/quickstart/";
@@ -54,13 +56,17 @@ class DocumentedExamplesTest {
         strings = {
             "README.md",
             "docs/index.md",
+            INSTALLATION_PAGE,
             QUICKSTART_PAGE,
-            "docs/guides/writing-queries.md",
-            "docs/guides/filters-sorting-pagination.md",
-            "docs/guides/inserts-updates-batches.md",
+            "docs/guides/reading-rows.md",
+            "docs/guides/inserting-rows.md",
+            "docs/guides/updating-and-deleting-rows.md",
+            "docs/guides/joining-tables.md",
+            "docs/guides/dynamic-queries.md",
+            "docs/guides/writing-many-rows.md",
             "docs/guides/transactions.md",
-            "docs/guides/type-overrides.md",
             "docs/guides/spring-boot.md",
+            "docs/guides/type-overrides.md",
             "docs/guides/testing.md",
             "docs/guides/checking-in-ci.md",
             "docs/guides/application-architecture.md"
@@ -125,7 +131,7 @@ class DocumentedExamplesTest {
     @Test
     void shouldInstallThePinnedParser() throws Exception {
         assertTrue(
-            Files.readAllLines(REPOSITORY.resolve(QUICKSTART_PAGE))
+            Files.readAllLines(REPOSITORY.resolve(INSTALLATION_PAGE))
                 .contains("git -C pg-parser checkout " + reactorValue("pg-parser.commit"))
         );
     }

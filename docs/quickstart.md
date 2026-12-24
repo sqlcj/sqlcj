@@ -5,115 +5,22 @@ back through code that sqlcj generated.
 
 You need:
 
-- a Maven or Gradle project for Java 17 or later
-- Maven 3.8.7 or later, or Gradle 8.14 or later
+- a Maven or Gradle project, with the [versions](index.md#requirements) that
+  sqlcj needs
 - Docker, to run PostgreSQL
-
-## Install sqlcj
-
-sqlcj is not published yet, so you build it once from source. Run this outside
-your project:
-
-```bash
-git clone https://github.com/sqlcj/pg-parser.git
-git -C pg-parser checkout e6942b5cbe21ff2f3b4b5649e55379daab3c9ce3
-(cd pg-parser && ./mvnw install -DskipTests)
-
-git clone https://github.com/sqlcj/sqlcj.git
-mvn -f sqlcj/pom.xml install -DskipTests "-Dinvoker.skip=true"
-```
-
-This step needs Maven, also when your own project uses Gradle. It also needs a
-recent JDK: 17.0.19 or later, or 21.0.8 or later.
-
-For a Gradle project, install the Gradle plugin too:
-
-```bash
-gradle --project-dir sqlcj/sqlcj-gradle-plugin publishToMavenLocal
-```
 
 ## Add sqlcj to your build
 
-Follow the part for your build tool.
+First [build sqlcj from source](installation.md#build-sqlcj-from-source). Then
+follow the part for [Maven](installation.md#maven) or
+[Gradle](installation.md#gradle). This page shows the `sqlcj.yaml` and the SQL
+files that those parts ask for.
 
-### Maven
-
-Add two dependencies to `pom.xml`, the sqlcj runtime and the PostgreSQL driver:
-
-<!-- example: sqlcj-maven-plugin/src/it/quickstart/pom.xml -->
-```xml
-<dependency>
-    <groupId>org.sqlcj</groupId>
-    <artifactId>sqlcj-runtime</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
-</dependency>
-<dependency>
-    <groupId>org.postgresql</groupId>
-    <artifactId>postgresql</artifactId>
-    <version>42.7.15</version>
-</dependency>
-```
-
-Add the plugin under `<build>` and `<plugins>`, not under `<pluginManagement>`:
-
-<!-- example: sqlcj-maven-plugin/src/it/quickstart/pom.xml -->
-```xml
-<plugin>
-    <groupId>org.sqlcj</groupId>
-    <artifactId>sqlcj-maven-plugin</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
-    <executions>
-        <execution>
-            <goals>
-                <goal>generate</goal>
-            </goals>
-        </execution>
-    </executions>
-</plugin>
-```
-
-### Gradle
-
-Put this at the top of `settings.gradle.kts`, so that Gradle finds the plugin
-you installed:
-
-```kotlin
-pluginManagement {
-    repositories {
-        mavenLocal()
-        gradlePluginPortal()
-    }
-}
-```
-
-In `build.gradle.kts`, add the plugin:
+With Gradle, also add `application` to the `plugins` block, and name your main
+class:
 
 <!-- example: sqlcj-gradle-plugin/src/it/gradle-check/build.gradle.kts -->
 ```kotlin
-plugins {
-    application
-    id("org.sqlcj") version "0.1.0-SNAPSHOT"
-}
-```
-
-Add your local Maven repository:
-
-```kotlin
-repositories {
-    mavenLocal()
-    mavenCentral()
-}
-```
-
-Add the sqlcj runtime and the PostgreSQL driver, and name your main class:
-
-<!-- example: sqlcj-gradle-plugin/src/it/gradle-check/build.gradle.kts -->
-```kotlin
-dependencies {
-    implementation("org.sqlcj:sqlcj-runtime:0.1.0-SNAPSHOT")
-    implementation("org.postgresql:postgresql:42.7.15")
-}
-
 application {
     mainClass = "com.example.app.App"
 }
@@ -251,7 +158,7 @@ docker rm -f -v sqlcj-quickstart
 
 ## Next steps
 
-- [Writing queries](guides/writing-queries.md) shows more kinds of queries.
+- [Reading rows](guides/reading-rows.md) shows more about these queries.
 - [Spring Boot](guides/spring-boot.md) shows how to inject a repository.
 - [Application architecture](guides/application-architecture.md) shows where the
   generated code belongs in a larger application.

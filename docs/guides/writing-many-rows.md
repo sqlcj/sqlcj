@@ -1,80 +1,9 @@
-# Inserts, updates, and batches
+# Writing many rows
 
-After this page, you can create, change, and delete rows, and write many rows at
-once.
+After this page, you can write a whole list with one call, and choose between
+the two ways to do it.
 
-## Insert a row and get it back
-
-Add `RETURNING *` and use `:one`:
-
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
-```sql
--- name: CreateUser :one
-INSERT INTO users (name, email)
-VALUES (:name, :email)
-RETURNING *;
-```
-
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
-```java
-UsersRow user = userRepository.createUser("Alan Turing", "alan@example.com");
-```
-
-The row has the `id` and the `created_at` that the database filled in. If a
-query has many parameters of the same type, the option
-[`params`](../reference/queries.md#one-record-for-all-parameters) turns them
-into one record with a builder.
-
-## Update and delete
-
-Use `:exec` for a write that returns no rows:
-
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
-```sql
--- name: RenameUser :exec
-UPDATE users
-SET name = :name
-WHERE id = :id;
-```
-
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/orders.sql -->
-```sql
--- name: DeleteOrder :exec
-DELETE FROM orders
-WHERE id = :id;
-```
-
-The method returns the number of affected rows. It is `0` if there is no such
-row:
-
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
-```java
-int renamed = userRepository.renameUser("Alan M. Turing", user.id());
-```
-
-The parameters have the order in which they first occur in the SQL, so the name
-comes before the ID.
-
-## Insert or update
-
-Use `ON CONFLICT` to update the row if it already exists:
-
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
-```sql
--- name: SaveUser :one
-INSERT INTO users (name, email)
-VALUES (:name, :email)
-ON CONFLICT (email) DO UPDATE
-    SET name = EXCLUDED.name
-RETURNING *;
-```
-
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
-```java
-UsersRow saved = userRepository.saveUser("Alan", "alan@example.com");
-```
-
-With `DO NOTHING`, use `:optional`, because an existing row is not returned.
+The examples use the tables of [Reading rows](reading-rows.md).
 
 ## Write many rows as a batch
 

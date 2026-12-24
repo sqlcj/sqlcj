@@ -50,7 +50,7 @@ sqlcj fits if you want to:
 Choose another tool if you need:
 
 - **SQL that is built at run time.** Every query is fixed. An
-  [optional filter](guides/filters-sorting-pagination.md) works, but a report
+  [optional filter](guides/dynamic-queries.md) works, but a report
   whose columns the user picks does not.
 - **Entities that save themselves.** sqlcj has no change tracking, no lazy
   loading, and no cache.
@@ -74,18 +74,24 @@ sqlcj supports most common queries, but not all of PostgreSQL. See
 | Spring Boot, only for the starter | 4 | 4.0.9, 4.1.2 |
 
 sqlcj is pre-release. Until version 0.1.0 is published, you
-[build it from source](quickstart.md#install-sqlcj).
+[build it from source](installation.md#build-sqlcj-from-source).
 
 ## Next steps
 
+- [Installation](installation.md): Maven, Gradle, Spring Boot, or plain Java.
 - [Quickstart](quickstart.md): run your first query.
-- [Writing queries](guides/writing-queries.md): parameters, results, and joins.
-- [Filters, sorting, and pagination](guides/filters-sorting-pagination.md): one
-  query for a search page.
-- [Inserts, updates, and batches](guides/inserts-updates-batches.md): change data.
+- [Reading rows](guides/reading-rows.md): one row, an optional row, or a list.
+- [Inserting rows](guides/inserting-rows.md): get the new row back.
+- [Updating and deleting rows](guides/updating-and-deleting-rows.md): change
+  data.
+- [Joining tables](guides/joining-tables.md): several tables, and your own
+  columns.
+- [Dynamic queries](guides/dynamic-queries.md): optional filters, sorting, and
+  pages.
+- [Writing many rows](guides/writing-many-rows.md): a whole list with one call.
 - [Transactions](guides/transactions.md): several writes together.
-- [Type overrides](guides/type-overrides.md): your own Java types.
 - [Spring Boot](guides/spring-boot.md): inject the repositories.
+- [Type overrides](guides/type-overrides.md): your own Java types.
 - [Testing](guides/testing.md): with and without a database.
 - [Checking in CI](guides/checking-in-ci.md): find a wrong query in each change.
 - [Application architecture](guides/application-architecture.md): where the

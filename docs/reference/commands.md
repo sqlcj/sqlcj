@@ -28,8 +28,7 @@ java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar version
 - `--help` or `-h` works with every command. `--version` or `-v` prints the
   version, as `version` does.
 
-After you [build sqlcj from source](../quickstart.md#install-sqlcj), the file is
-in `sqlcj/sqlcj-compiler/target`.
+To get this file, see [Plain Java](../installation.md#plain-java).
 
 ### Exit codes
 
@@ -55,7 +54,7 @@ generates code. After it, there is nothing left to report.
 
 ## Maven
 
-Add the runtime and the plugin as in the [quickstart](../quickstart.md#maven).
+Add the runtime and the plugin as in [Installation](../installation.md#maven).
 The goal `generate` runs in the phase `generate-sources`, before Java is
 compiled, and adds `java.out` to your sources. So `mvn compile` is all you need.
 
@@ -87,7 +86,7 @@ Maven 3.8.7 uses an old version of the compiler plugin, which ignores
 
 ## Gradle
 
-Add the plugin and the runtime as in the [quickstart](../quickstart.md#gradle).
+Add the plugin and the runtime as in [Installation](../installation.md#gradle).
 The plugin applies Gradle's `java` plugin and adds the generated code to your
 main sources. So `gradle build` is all you need.
 

@@ -10,9 +10,10 @@
 
     <!--
         The project of docs/quickstart.md, whose files the page shows and whose
-        program the test runs against PostgreSQL. The '@...@' tokens are
-        replaced with the reactor's values when the invoker clones this
-        project, and by the test that compares this file with the page.
+        program the test runs against PostgreSQL. docs/installation.md shows
+        the build parts. The '@...@' tokens are replaced with the reactor's
+        values when the invoker clones this project, and by the test that
+        compares this file with that page.
     -->
 
     <properties>

@@ -1,7 +1,7 @@
-# Writing queries
+# Reading rows
 
-After this page, you can write queries that read users and their orders, and
-call them from Java.
+After this page, you can read one user, an optional user, or a list of users
+from Java.
 
 The guides use two tables:
 
@@ -86,49 +86,6 @@ List<String> emails = userRepository.listEmails();
 A query for all columns of a table returns the row record of the table. A query
 for one column that is never null returns the values themselves.
 
-## Return your own columns
-
-For any other result, sqlcj writes a record for the query:
-
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
-```sql
--- name: CountOrdersByUser :many
-SELECT u.name, count(o.id) AS orders
-FROM users u
-         LEFT JOIN orders o ON o.user_id = u.id
-GROUP BY u.id
-ORDER BY u.id;
-```
-
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
-```java
-for (CountOrdersByUserResult result : userRepository.countOrdersByUser()) {
-    System.out.println(result.name() + ": " + result.orders());
-}
-```
-
-The alias `orders` names the component. sqlcj knows the types of columns, of
-`count`, and of [many other functions](../reference/supported-sql.md#functions).
-For another expression, write the type as a cast, as in
-`(total * 2)::numeric AS doubled`.
-
-## Read a join
-
-Select `u.*` and `o.*` to get the rows of both tables:
-
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
-```sql
--- name: ListUsersWithOrders :many
-SELECT u.*, o.*
-FROM users u
-         LEFT JOIN orders o ON o.user_id = u.id
-ORDER BY u.id, o.id;
-```
-
-The result has two components, a `UsersRow u` and an `OrdersRow o`. For a user
-without orders, `o` is `null`. A user with two orders is two elements of the
-list, because the database returns two rows.
-
 ## When sqlcj rejects a query
 
 If you write `WHERE emial = :email`, the build stops and writes no code:
@@ -149,7 +106,7 @@ If sqlcj does not support a query, you can still run it as
 
 ## Next steps
 
-- [Filters, sorting, and pagination](filters-sorting-pagination.md)
-- [Inserts, updates, and batches](inserts-updates-batches.md)
+- [Inserting rows](inserting-rows.md)
+- [Joining tables](joining-tables.md): read two tables, or your own columns.
 - [Queries](../reference/queries.md): all rules for headers and parameters.
 - [Supported SQL](../reference/supported-sql.md): what works, and what does not.

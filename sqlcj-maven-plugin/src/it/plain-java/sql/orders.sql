@@ -36,12 +36,19 @@ WHERE user_id = :userId
 ORDER BY CASE WHEN :sort::text = 'total' THEN total END, id
 LIMIT :page.size OFFSET :page.offset;
 
--- name: CountSearchedOrders :one
+-- name: ListMatchingOrders :many
+SELECT *
+FROM orders
+WHERE (:filter.statuses IS NULL OR status = ANY(:filter.statuses))
+  AND (:filter.minTotal IS NULL OR total >= :filter.minTotal)
+ORDER BY id
+LIMIT :page.size OFFSET :page.offset;
+
+-- name: CountMatchingOrders :one
 SELECT count(*) AS total
 FROM orders
-WHERE user_id = :userId
-  AND (:statuses IS NULL OR status = ANY(:statuses))
-  AND (:minTotal IS NULL OR total >= :minTotal);
+WHERE (:filter.statuses IS NULL OR status = ANY(:filter.statuses))
+  AND (:filter.minTotal IS NULL OR total >= :filter.minTotal);
 
 -- name: SetOrderStatus :exec
 UPDATE orders
