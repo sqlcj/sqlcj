@@ -17,7 +17,13 @@ class UserServiceTest {
 
     @Test
     void showsTheNameOfAUser() {
-        UsersRow ada = new UsersRow(1L, "Ada Lovelace", "ada@example.com", OffsetDateTime.now());
+        UsersRow ada = new UsersRow(
+            1L,
+            "Ada Lovelace",
+            "ada@example.com",
+            OffsetDateTime.now(),
+            36
+        );
         FakeExecutor executor = new FakeExecutor(ada);
         UserService userService = new UserService(new UserRepository(executor));
 

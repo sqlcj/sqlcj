@@ -57,7 +57,7 @@ Describe your table in `sql/schema.sql`:
 ```sql
 CREATE TABLE users
 (
-    id         BIGSERIAL PRIMARY KEY,
+    id         BIGSERIAL   PRIMARY KEY,
     name       TEXT        NOT NULL,
     email      TEXT        NOT NULL UNIQUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -104,6 +104,7 @@ Create `src/main/java/com/example/app/App.java`:
 package com.example.app;
 
 import com.example.app.db.repositories.UserRepository;
+import com.example.app.db.rows.UsersRow;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.sqlcj.runtime.JdbcQueryExecutor;
 
@@ -111,9 +112,14 @@ public class App {
     public static void main(String[] args) {
         PGSimpleDataSource dataSource = new PGSimpleDataSource();
         dataSource.setUrl(args[0]);
-        UserRepository userRepository = new UserRepository(new JdbcQueryExecutor(dataSource));
-        System.out.println(userRepository.findUserByEmail("ada@example.com")
-            .orElseGet(() -> userRepository.createUser("Ada Lovelace", "ada@example.com")));
+        UserRepository userRepository =
+            new UserRepository(new JdbcQueryExecutor(dataSource));
+        UsersRow user = userRepository.findUserByEmail("ada@example.com")
+            .orElseGet(() -> userRepository.createUser(
+                "Ada Lovelace",
+                "ada@example.com"
+            ));
+        System.out.println(user);
     }
 }
 ```

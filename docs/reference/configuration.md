@@ -60,7 +60,7 @@ sqlcj reads `sqlcj.yaml` or `sqlcj.yml`:
 - the Gradle plugin looks in the project directory
 
 It is an error if both files exist, or neither. To use another file, see
-[Commands and build plugins](commands.md).
+[Commands](commands.md).
 
 A relative path in the file starts at the directory of the file, not at the
 directory you run sqlcj from. This is true for `schema`, `queries`, and `out`.

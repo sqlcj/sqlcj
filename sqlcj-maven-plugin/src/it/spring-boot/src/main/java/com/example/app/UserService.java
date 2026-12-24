@@ -15,13 +15,20 @@ public class UserService {
     private final UserRepository userRepository;
     private final OrderRepository orderRepository;
 
-    public UserService(UserRepository userRepository, OrderRepository orderRepository) {
+    public UserService(
+        UserRepository userRepository,
+        OrderRepository orderRepository
+    ) {
         this.userRepository = userRepository;
         this.orderRepository = orderRepository;
     }
 
     @Transactional
-    public UsersRow createUserWithOrder(String name, String email, BigDecimal total) {
+    public UsersRow createUserWithOrder(
+        String name,
+        String email,
+        BigDecimal total
+    ) {
         UsersRow user = userRepository.createUser(name, email);
         orderRepository.createOrder(user.id(), total);
         return user;

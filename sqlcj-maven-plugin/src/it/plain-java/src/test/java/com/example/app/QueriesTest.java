@@ -2,20 +2,20 @@ package com.example.app;
 
 import com.example.app.db.enums.OrderStatus;
 import com.example.app.db.repositories.OrderRepository;
-import com.example.app.db.repositories.OrderRepository.Filter;
-import com.example.app.db.repositories.OrderRepository.InsertOrdersParams;
-import com.example.app.db.repositories.OrderRepository.Page;
 import com.example.app.db.repositories.UserRepository;
 import com.example.app.db.repositories.UserRepository.CountOrdersByUserResult;
+import com.example.app.db.repositories.UserRepository.Filter;
+import com.example.app.db.repositories.UserRepository.InsertUsersParams;
 import com.example.app.db.repositories.UserRepository.ListUsersWithOrdersResult;
+import com.example.app.db.repositories.UserRepository.Page;
 import com.example.app.db.rows.OrdersRow;
 import com.example.app.db.rows.UsersRow;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.sqlcj.runtime.JdbcQueryExecutor;
-import org.sqlcj.runtime.exception.ForeignKeyViolationException;
 import org.sqlcj.runtime.exception.NotNullViolationException;
 import org.sqlcj.runtime.exception.QueryCardinalityException;
+import org.sqlcj.runtime.exception.UniqueViolationException;
 
 import java.math.BigDecimal;
 import java.util.Arrays;
@@ -67,7 +67,10 @@ class QueriesTest {
         assertEquals(List.of(ada, grace), users);
         assertEquals(List.of("ada@example.com", "grace@example.com"), emails);
         assertThrows(QueryCardinalityException.class, () -> userRepository.getUser(-1L));
-        assertEquals(Optional.empty(), userRepository.findUserByEmail("nobody@example.com"));
+        assertEquals(
+            Optional.empty(),
+            userRepository.findUserByEmail("nobody@example.com")
+        );
         assertEquals(List.of(grace), userRepository.listUsersByIds(List.of(grace.id(), -1L)));
         assertEquals(List.of(), userRepository.listUsersByIds(List.of()));
     }
@@ -92,72 +95,78 @@ class QueriesTest {
 
     @Test
     void shouldFilterOnlyByWhatIsGiven() {
-        List<UsersRow> matching = userRepository.searchUsers("love");
-        List<UsersRow> all = userRepository.searchUsers(null);
+        List<UsersRow> matching = userRepository.findUsersByName("love");
+        List<UsersRow> all = userRepository.findUsersByName(null);
 
         assertEquals(List.of(ada), matching);
         assertEquals(List.of(ada, grace), all);
+
+        List<UsersRow> chosen = userRepository.listUsersByNames(
+            List.of("Ada Lovelace", "Grace Hopper")
+        );
+
+        assertEquals(List.of(ada, grace), chosen);
+        assertEquals(List.of(grace), userRepository.listUsersByNames(List.of("Grace Hopper", "Nobody")));
+        assertEquals(List.of(ada, grace), userRepository.listUsersByNames(null));
+        assertEquals(List.of(), userRepository.listUsersByNames(List.of()));
     }
 
     @Test
-    void shouldFilterSortAndPageOrders() {
-        OrdersRow first = orderRepository.createOrder(ada.id(), new BigDecimal("20.00"));
-        OrdersRow second = orderRepository.createOrder(ada.id(), new BigDecimal("9.99"));
-        OrdersRow third = orderRepository.createOrder(ada.id(), new BigDecimal("15.00"));
+    void shouldFilterSortAndPageUsers() throws Exception {
+        UsersRow ada = addUser("Ada", 36);
+        UsersRow alan = addUser("Alan", 41);
+        UsersRow young = addUser("Ada", 20);
 
-        orderRepository.createOrder(grace.id(), new BigDecimal("50.00"));
-        orderRepository.setOrderStatus(OrderStatus.SHIPPED, second.id());
-        second = orderRepository.getOrder(second.id());
+        List<UsersRow> youngestFirst = userRepository.listUsersSorted("age");
+        List<UsersRow> secondPage = userRepository.listUsersByPage(new Page(2, 2));
 
-        List<OrdersRow> unshipped = orderRepository.listOrdersByStatus(
-            List.of(OrderStatus.OPEN, OrderStatus.PAID));
-        List<OrdersRow> cheapestFirst = orderRepository.listOrdersSorted("total");
-        List<OrdersRow> secondPage = orderRepository.listOrders(new Page(2, 2));
+        assertEquals(List.of(young, ada, alan), youngestFirst.subList(0, 3));
+        assertEquals("Ada", userRepository.listUsersSorted("name").get(0).name());
+        assertEquals(1L, userRepository.listUsersSorted("unknown").get(0).id());
+        assertThrows(NullPointerException.class, () -> userRepository.listUsersSorted(null));
+        assertEquals(List.of(ada, alan), secondPage);
 
-        assertEquals(3, unshipped.size());
-        assertEquals(4, orderRepository.listOrdersByStatus(null).size());
-        assertEquals(0, orderRepository.listOrdersByStatus(List.of()).size());
-        assertEquals(second, cheapestFirst.get(0));
-        assertEquals(second, orderRepository.listOrdersSorted("status").get(3));
-        assertEquals(first, orderRepository.listOrdersSorted("unknown").get(0));
-        assertThrows(NullPointerException.class, () -> orderRepository.listOrdersSorted(null));
-        assertEquals(List.of(third.id(), 4L), secondPage.stream().map(OrdersRow::id).toList());
+        String name = "Ada";
+        String email = null;
+        Integer age = 36;
 
-        Long userId = ada.id();
-        List<OrderStatus> statuses = List.of(OrderStatus.OPEN);
-        BigDecimal minTotal = new BigDecimal("10.00");
+        List<UsersRow> users = userRepository.searchUsers(
+            name,
+            email,
+            age,
+            new Page(20, 0)
+        );
 
-        List<OrdersRow> orders = orderRepository.searchOrders(
-            userId, statuses, minTotal, "total", new Page(20, 0));
-
-        assertEquals(List.of(third, first), orders);
-        assertEquals(3, orderRepository.searchOrders(userId, null, null, "id", new Page(20, 0)).size());
+        assertEquals(List.of(ada), users);
+        assertEquals(List.of(alan), userRepository.searchUsers(null, alan.email(), null, new Page(20, 0)));
+        assertEquals(5, userRepository.searchUsers(null, null, null, new Page(20, 0)).size());
     }
 
     @Test
-    void shouldCountWithTheFiltersOfTheSearch() {
-        OrdersRow first = orderRepository.createOrder(ada.id(), new BigDecimal("20.00"));
+    void shouldCountWithTheFiltersOfTheSearch() throws Exception {
+        UsersRow ada = addUser("Ada", 36);
 
-        orderRepository.createOrder(ada.id(), new BigDecimal("9.99"));
+        addUser("Ada", 12);
+        addUser("Alan", 41);
 
-        OrdersRow shipped = orderRepository.createOrder(grace.id(), new BigDecimal("15.00"));
+        String name = "Ada";
+        String email = null;
+        Integer age = 36;
 
-        orderRepository.setOrderStatus(OrderStatus.SHIPPED, shipped.id());
+        Filter filter = new Filter(name, email, age);
+        List<UsersRow> users = userRepository.listMatchingUsers(
+            filter,
+            new Page(20, 0)
+        );
+        long total = userRepository.countMatchingUsers(filter);
 
-        List<OrderStatus> statuses = List.of(OrderStatus.OPEN);
-        BigDecimal minTotal = new BigDecimal("10.00");
-
-        Filter filter = new Filter(statuses, minTotal);
-        List<OrdersRow> orders = orderRepository.listMatchingOrders(filter, new Page(20, 0));
-        long total = orderRepository.countMatchingOrders(filter);
-
-        assertEquals(List.of(first), orders);
+        assertEquals(List.of(ada), users);
         assertEquals(1, total);
 
-        Filter everything = new Filter(null, null);
+        Filter everything = new Filter(null, null, null);
 
-        assertEquals(1, orderRepository.listMatchingOrders(everything, new Page(1, 0)).size());
-        assertEquals(3, orderRepository.countMatchingOrders(everything));
+        assertEquals(1, userRepository.listMatchingUsers(everything, new Page(1, 0)).size());
+        assertEquals(5, userRepository.countMatchingUsers(everything));
     }
 
     @Test
@@ -169,7 +178,7 @@ class QueriesTest {
         assertNotNull(user.createdAt());
         assertEquals(1, renamed);
         assertEquals(0, userRepository.renameUser("Nobody", -1L));
-        assertEquals(new UsersRow(user.id(), "Alan", user.email(), user.createdAt()), saved);
+        assertEquals(new UsersRow(user.id(), "Alan", user.email(), user.createdAt(), null), saved);
 
         OrdersRow order = orderRepository.createOrder(user.id(), new BigDecimal("9.99"));
 
@@ -180,39 +189,46 @@ class QueriesTest {
         assertNotNull(orderRepository.getOrder(order.id()).updatedAt());
         assertEquals(1, orderRepository.deleteOrder(order.id()));
         assertEquals(0, orderRepository.deleteOrder(order.id()));
+
+        int deleted = userRepository.deleteUser(user.id());
+
+        assertEquals(1, deleted);
+        assertEquals(0, userRepository.deleteUser(user.id()));
     }
 
     @Test
     void shouldWriteManyRows() {
-        int[] counts = orderRepository.insertOrders(List.of(
-            new InsertOrdersParams(1L, new BigDecimal("9.99")),
-            new InsertOrdersParams(2L, new BigDecimal("20.00"))));
+        int[] counts = userRepository.insertUsers(List.of(
+            new InsertUsersParams("Alan Turing", "alan@example.com"),
+            new InsertUsersParams("Edsger Dijkstra", "edsger@example.com")
+        ));
 
-        int count = orderRepository.importOrders(
-            List.of(1L, 2L),
-            List.of(new BigDecimal("9.99"), new BigDecimal("20.00")));
+        int count = userRepository.importUsers(
+            List.of("Barbara Liskov", "Donald Knuth"),
+            List.of("barbara@example.com", "donald@example.com")
+        );
 
         assertArrayEquals(new int[] {1, 1}, counts);
         assertEquals(2, count);
-        assertEquals(4, orderRepository.listOrdersByStatus(null).size());
+        assertEquals(6, userRepository.listUsers().size());
 
         // A failed row stores none of either form.
-        assertThrows(ForeignKeyViolationException.class, () -> orderRepository.insertOrders(List.of(
-            new InsertOrdersParams(1L, BigDecimal.ONE),
-            new InsertOrdersParams(-1L, BigDecimal.ONE))));
-        assertThrows(ForeignKeyViolationException.class, () -> orderRepository.importOrders(
-            List.of(1L, -1L),
-            List.of(BigDecimal.ONE, BigDecimal.ONE)));
+        assertThrows(UniqueViolationException.class, () -> userRepository.insertUsers(List.of(
+            new InsertUsersParams("New", "new@example.com"),
+            new InsertUsersParams("Ada", "ada@example.com"))));
+        assertThrows(UniqueViolationException.class, () -> userRepository.importUsers(
+            List.of("New", "Ada"),
+            List.of("new@example.com", "ada@example.com")));
 
         // A shorter list, and a null element, become a NULL that the table rejects.
-        assertThrows(NotNullViolationException.class, () -> orderRepository.importOrders(
-            List.of(1L, 2L),
-            List.of(BigDecimal.ONE)));
-        assertThrows(NotNullViolationException.class, () -> orderRepository.importOrders(
-            List.of(1L),
-            Arrays.asList((BigDecimal) null)));
-        assertThrows(NullPointerException.class, () -> new InsertOrdersParams(1L, null));
-        assertEquals(4, orderRepository.listOrdersByStatus(null).size());
+        assertThrows(NotNullViolationException.class, () -> userRepository.importUsers(
+            List.of("New", "Newer"),
+            List.of("new@example.com")));
+        assertThrows(NotNullViolationException.class, () -> userRepository.importUsers(
+            List.of("New"),
+            Arrays.asList((String) null)));
+        assertThrows(NullPointerException.class, () -> new InsertUsersParams("New", null));
+        assertEquals(6, userRepository.listUsers().size());
     }
 
     /**
@@ -250,5 +266,14 @@ class QueriesTest {
                 List.of(BigDecimal.ONE, BigDecimal.TEN)
             )
         );
+    }
+
+    /** Adds a user with an age, which the guides' own insert does not write. */
+    private UsersRow addUser(String name, int age) {
+        UsersRow user = userRepository.createUser(name, name + age + "@example.com");
+
+        executor.execute("Test", "SetAge", "UPDATE users SET age = ? WHERE id = ?", List.of(age, user.id()));
+
+        return userRepository.getUser(user.id());
     }
 }

@@ -43,7 +43,10 @@ public class UserService {
     private final UserRepository userRepository;
     private final OrderRepository orderRepository;
 
-    public UserService(UserRepository userRepository, OrderRepository orderRepository) {
+    public UserService(
+        UserRepository userRepository,
+        OrderRepository orderRepository
+    ) {
         this.userRepository = userRepository;
         this.orderRepository = orderRepository;
     }
@@ -61,7 +64,11 @@ Generated methods take part in Spring's transactions:
 <!-- example: sqlcj-maven-plugin/src/it/spring-boot/src/main/java/com/example/app/UserService.java -->
 ```java
 @Transactional
-public UsersRow createUserWithOrder(String name, String email, BigDecimal total) {
+public UsersRow createUserWithOrder(
+    String name,
+    String email,
+    BigDecimal total
+) {
     UsersRow user = userRepository.createUser(name, email);
     orderRepository.createOrder(user.id(), total);
     return user;
@@ -113,8 +120,11 @@ public class SqlcjConfiguration {
     @Bean
     QueryExecutor queryExecutor(DataSource dataSource) {
         return new ExceptionTranslatingQueryExecutor(
-            new JdbcQueryExecutor(new TransactionAwareDataSourceProxy(dataSource)),
-            new JdbcTemplate(dataSource).getExceptionTranslator());
+            new JdbcQueryExecutor(
+                new TransactionAwareDataSourceProxy(dataSource)
+            ),
+            new JdbcTemplate(dataSource).getExceptionTranslator()
+        );
     }
 }
 ```

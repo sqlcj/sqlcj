@@ -15,7 +15,8 @@ A repository runs its queries through a `QueryExecutor`. `JdbcQueryExecutor` is
 the one for JDBC:
 
 ```java
-UserRepository userRepository = new UserRepository(new JdbcQueryExecutor(dataSource));
+UserRepository userRepository =
+    new UserRepository(new JdbcQueryExecutor(dataSource));
 ```
 
 | Constructor | Connection |
@@ -37,7 +38,10 @@ JdbcTransactions transactions = new JdbcTransactions(dataSource);
 
 UsersRow user = transactions.inTransaction(transaction -> {
     UserRepository userRepository = new UserRepository(transaction.executor());
-    UsersRow created = userRepository.createUser("Ada Lovelace", "ada@example.com");
+    UsersRow created = userRepository.createUser(
+        "Ada Lovelace",
+        "ada@example.com"
+    );
     userRepository.createOrder(created.id(), new BigDecimal("9.99"));
     return created;
 });
@@ -107,8 +111,13 @@ looks like this:
 
 ```java
 @Override
-public <T> T queryOne(String repository, String query, String sql,
-        List<? extends @Nullable Object> parameters, RowMapper<T> mapper) {
+public <T> T queryOne(
+    String repository,
+    String query,
+    String sql,
+    List<? extends @Nullable Object> parameters,
+    RowMapper<T> mapper
+) {
     long started = System.nanoTime();
     try {
         return delegate.queryOne(repository, query, sql, parameters, mapper);
@@ -123,7 +132,8 @@ Use the class for transactions too:
 ```java
 JdbcTransactions transactions = new JdbcTransactions(
     dataSource,
-    connection -> new TimedQueryExecutor(new JdbcQueryExecutor(connection)));
+    connection -> new TimedQueryExecutor(new JdbcQueryExecutor(connection))
+);
 ```
 
 ## Exceptions

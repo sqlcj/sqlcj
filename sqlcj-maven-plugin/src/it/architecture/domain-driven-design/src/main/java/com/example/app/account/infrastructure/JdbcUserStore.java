@@ -16,6 +16,10 @@ public class JdbcUserStore implements UserStore {
     @Override
     public Optional<User> findByEmail(String email) {
         return userRepository.findUserByEmail(email)
-            .map(usersRow -> new User(usersRow.id(), usersRow.name(), usersRow.email()));
+            .map(usersRow -> new User(
+                usersRow.id(),
+                usersRow.name(),
+                usersRow.email()
+            ));
     }
 }

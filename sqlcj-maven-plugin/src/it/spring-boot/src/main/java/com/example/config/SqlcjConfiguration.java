@@ -24,7 +24,10 @@ public class SqlcjConfiguration {
     @Bean
     QueryExecutor queryExecutor(DataSource dataSource) {
         return new ExceptionTranslatingQueryExecutor(
-            new JdbcQueryExecutor(new TransactionAwareDataSourceProxy(dataSource)),
-            new JdbcTemplate(dataSource).getExceptionTranslator());
+            new JdbcQueryExecutor(
+                new TransactionAwareDataSourceProxy(dataSource)
+            ),
+            new JdbcTemplate(dataSource).getExceptionTranslator()
+        );
     }
 }

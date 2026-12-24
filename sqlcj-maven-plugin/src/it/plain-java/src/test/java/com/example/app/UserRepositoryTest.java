@@ -57,15 +57,23 @@ class UserRepositoryTest {
     void findsAUserByEmail() {
         UsersRow ada = userRepository.createUser("Ada Lovelace", "ada@example.com");
 
-        assertEquals(Optional.of(ada), userRepository.findUserByEmail("ada@example.com"));
-        assertEquals(Optional.empty(), userRepository.findUserByEmail("nobody@example.com"));
+        assertEquals(
+            Optional.of(ada),
+            userRepository.findUserByEmail("ada@example.com")
+        );
+        assertEquals(
+            Optional.empty(),
+            userRepository.findUserByEmail("nobody@example.com")
+        );
     }
 
     @Test
     void rejectsASecondUserWithTheSameEmail() {
         userRepository.createUser("Grace Hopper", "grace@example.com");
 
-        assertThrows(UniqueViolationException.class,
-            () -> userRepository.createUser("Grace", "grace@example.com"));
+        assertThrows(
+            UniqueViolationException.class,
+            () -> userRepository.createUser("Grace", "grace@example.com")
+        );
     }
 }

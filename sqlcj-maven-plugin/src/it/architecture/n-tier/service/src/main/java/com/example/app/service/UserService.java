@@ -13,6 +13,9 @@ public class UserService {
     }
 
     public List<String> listNames() {
-        return userRepository.listUsers().stream().map(UsersRow::name).toList();
+        return userRepository.listUsers()
+            .stream()
+            .map(UsersRow::name)
+            .toList();
     }
 }

@@ -51,7 +51,7 @@ final class TestDatabase {
                 .sorted(Comparator.comparingInt(TestDatabase::migrationVersion))
                 .toList();
 
-            assertEquals(4, migrations.size(), "migration count");
+            assertEquals(5, migrations.size(), "migration count");
 
             for (Path migration : migrations) {
                 execute(dataSource(postgres), Files.readString(migration));

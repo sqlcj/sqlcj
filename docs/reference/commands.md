@@ -1,40 +1,139 @@
 ---
-description: Run sqlcj from the command line, Maven, or Gradle, and look up its commands, settings, and exit codes.
+description: Look up each sqlcj command, generate, check, diff, and verify, with its form for the command line, Maven, and Gradle.
 ---
 
-# Commands and build plugins
+# Commands
 
-Use this page to look up how to run sqlcj from the command line, Maven, or
-Gradle.
+Use this page to look up what each command does, and how to run it from the
+command line, Maven, or Gradle.
 
-| Task | Command line | Maven | Gradle |
+| Command | What it does | Maven | Gradle |
 | --- | --- | --- | --- |
-| Generate the Java code | `generate` | `sqlcj:generate` | `generateSqlcj` |
-| Check the SQL, write nothing | `check` | `sqlcj:check` | `checkSqlcj` |
-| Fail if the generated code is out of date | `diff` | `sqlcj:diff` | `diffSqlcj` |
-| Compare the queries with a PostgreSQL database | `verify` | `sqlcj:verify` | `verifySqlcj` |
+| [`generate`](#generate) | Writes the Java code | `sqlcj:generate` | `generateSqlcj` |
+| [`check`](#check) | Checks the SQL and writes nothing | `sqlcj:check` | `checkSqlcj` |
+| [`diff`](#diff) | Fails if the generated code is out of date | `sqlcj:diff` | `diffSqlcj` |
+| [`verify`](#verify) | Compares the queries with a PostgreSQL database | `sqlcj:verify` | `verifySqlcj` |
 
 All four read the same [`sqlcj.yaml`](configuration.md) and report the same
-errors. Only `verify` also [connects to a database](#checking-against-postgresql).
+errors. Only `verify` also connects to a database.
 
-## Command line
+## generate
+
+Checks your SQL and writes the Java code. With Maven and Gradle, it is part of the
+build, so you compile as usual:
 
 ```bash
 java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar generate
-java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar check --config config/sqlcj.yaml
-java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar version
 ```
 
-- `--config <file>` works with `generate`, `check`, `diff`, and `verify`. A
-  relative path starts at the current directory.
-- `--url` and `--user` work with `verify` only. See
-  [Checking against PostgreSQL](#checking-against-postgresql).
-- `--help` or `-h` works with every command. `--version` or `-v` prints the
-  version, as `version` does.
+```bash
+mvn compile
+```
 
-To get this file, see [Plain Java](../installation.md#plain-java).
+```bash
+gradle build
+```
 
-### Exit codes
+If there is an error, it writes no code.
+
+## check
+
+Reports the same errors as `generate`, but writes nothing:
+
+```bash
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar check
+```
+
+```bash
+mvn sqlcj:check
+```
+
+```bash
+gradle checkSqlcj
+```
+
+## diff
+
+If you commit the generated code, run `diff` in your CI. It fails if `generate`
+would change a file:
+
+```bash
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar diff
+```
+
+```bash
+mvn sqlcj:diff
+```
+
+```bash
+gradle diffSqlcj
+```
+
+It lists each of these files as `added`, `changed`, or `removed`:
+
+```text
+changed /app/src/main/generated/com/example/app/db/repositories/UserRepository.java
+added /app/src/main/generated/com/example/app/db/rows/OrdersRow.java
+```
+
+Run `diff` before a build that generates code. After it, there is nothing left to
+report.
+
+## verify
+
+Compares each query with a database that already has your migrations. It does not
+run the queries and changes nothing:
+
+```bash
+java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar verify
+```
+
+```bash
+mvn sqlcj:verify
+```
+
+```bash
+gradle verifySqlcj
+```
+
+Tell it how to connect. The guide
+[Checking in CI](../guides/checking-in-ci.md#check-the-queries-against-postgresql)
+has an example.
+
+| Variable | Command line | Maven | Gradle |
+| --- | --- | --- | --- |
+| `SQLCJ_DATABASE_URL` | `--url` | `url`, `-Dsqlcj.url` | `url`, `--url` |
+| `SQLCJ_DATABASE_USER` | `--user` | `user`, `-Dsqlcj.user` | `user`, `--user` |
+| `SQLCJ_DATABASE_PASSWORD` | | | |
+
+- The URL is a JDBC URL, such as `jdbc:postgresql://localhost:5432/app`.
+- The password has no setting, and a URL that holds a password is refused.
+
+A setting wins over its variable. In Gradle, `url` and `user` are properties of
+the task `verifySqlcj`.
+
+`verify` reports a query that PostgreSQL rejects. For every other query, it
+compares the number, the order, and the types of the parameters and the results.
+
+- A domain counts as its base type. `text`, `varchar`, and `char` count as one
+  type.
+- If an entry sets a [`namespace`](configuration.md#fields), PostgreSQL looks up
+  names there first.
+- It does not compare whether a value can be null, or the labels of an enum.
+
+## Command line
+
+To get the file `sqlcj-compiler-0.1.0-SNAPSHOT.jar`, see
+[Plain Java](../installation.md#plain-java).
+
+| Option | Commands | Meaning |
+| --- | --- | --- |
+| `--config <file>` | `generate`, `check`, `diff`, `verify` | The configuration file. A relative path starts at the current directory. |
+| `--url`, `--user` | `verify` | The [connection](#verify) |
+| `--help`, `-h` | every command | Shows the help |
+| `--version`, `-v` | without a command | Prints the version, as the command `version` does |
+
+## Exit codes
 
 | Code | Meaning |
 | --- | --- |
@@ -42,19 +141,6 @@ To get this file, see [Plain Java](../installation.md#plain-java).
 | `1` | An error in the configuration, the schema, or a query. For `verify`, also a difference from the database, or a failed connection. |
 | `2` | A wrong command or option. For `verify`, also a missing or refused URL. |
 | `3` | `diff` only: the generated code is out of date |
-
-### Checking committed code
-
-If you commit the generated code, run `diff` in your CI. It lists each file that
-`generate` would change:
-
-```text
-changed /app/src/main/generated/com/example/app/db/repositories/UserRepository.java
-added /app/src/main/generated/com/example/app/db/rows/OrdersRow.java
-```
-
-A file is `added`, `changed`, or `removed`. Run `diff` before a build that
-generates code. After it, there is nothing left to report.
 
 ## Maven
 
@@ -69,7 +155,7 @@ Run the other goals by name, as in `mvn sqlcj:check`.
 | `configFile` | `-Dsqlcj.config=...` | The configuration file. A relative path starts at the directory of the `pom.xml`. |
 | `skip` | `-Dsqlcj.skip` | Skips the goal. A skipped `generate` still adds `java.out` to your sources, so Maven compiles the code of an earlier run. |
 
-`sqlcj:verify` has [two more settings](#checking-against-postgresql).
+`sqlcj:verify` has [two more settings](#verify).
 
 ```xml
 <configuration>
@@ -108,31 +194,6 @@ sqlcj {
     configFile = file("config/sqlcj.yaml")
 }
 ```
-
-## Checking against PostgreSQL
-
-`verify` compares each query with a database that already has your migrations.
-It does not run the queries and changes nothing. The guide
-[Checking in CI](../guides/checking-in-ci.md#check-the-queries-against-postgresql)
-has an example.
-
-| Variable | Command line | Maven | Gradle | Meaning |
-| --- | --- | --- | --- | --- |
-| `SQLCJ_DATABASE_URL` | `--url` | `url`, `-Dsqlcj.url` | `url`, `--url` | The JDBC URL, such as `jdbc:postgresql://localhost:5432/app` |
-| `SQLCJ_DATABASE_USER` | `--user` | `user`, `-Dsqlcj.user` | `user`, `--user` | The user |
-| `SQLCJ_DATABASE_PASSWORD` | | | | The password. It has no setting, and a URL that holds a password is refused. |
-
-A setting wins over its variable. In Gradle, `url` and `user` are properties of
-the task `verifySqlcj`.
-
-`verify` reports a query that PostgreSQL rejects. For every other query, it
-compares the number, the order, and the types of the parameters and the results.
-
-- A domain counts as its base type. `text`, `varchar`, and `char` count as one
-  type.
-- If an entry sets a [`namespace`](configuration.md#fields), PostgreSQL looks up
-  names there first.
-- It does not compare whether a value can be null, or the labels of an enum.
 
 ## Artifacts
 

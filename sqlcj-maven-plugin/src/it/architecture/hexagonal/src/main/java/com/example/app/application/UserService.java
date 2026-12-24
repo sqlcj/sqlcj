@@ -12,6 +12,8 @@ public class UserService {
 
     public User getByEmail(String email) {
         return userPersistencePort.findByEmail(email)
-            .orElseThrow(() -> new IllegalArgumentException("No user has the email " + email));
+            .orElseThrow(() -> new IllegalArgumentException(
+                "No user has the email " + email
+            ));
     }
 }

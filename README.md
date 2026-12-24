@@ -169,7 +169,8 @@ Then create a repository from your `DataSource`:
 
 <!-- example: sqlcj-maven-plugin/src/it/quickstart/src/main/java/com/example/app/App.java -->
 ```java
-UserRepository userRepository = new UserRepository(new JdbcQueryExecutor(dataSource));
+UserRepository userRepository =
+    new UserRepository(new JdbcQueryExecutor(dataSource));
 ```
 
 ## Documentation
@@ -213,7 +214,7 @@ UserRepository userRepository = new UserRepository(new JdbcQueryExecutor(dataSou
 - [PostgreSQL types](docs/reference/postgresql-types.md): Java types and
   overrides.
 - [Schema input](docs/reference/schema-input.md): which SQL files sqlcj reads.
-- [Commands and build plugins](docs/reference/commands.md): command line, Maven,
+- [Commands](docs/reference/commands.md): command line, Maven,
   and Gradle.
 - [Runtime](docs/reference/runtime.md): executors, transactions, and exceptions.
 
