@@ -29,7 +29,7 @@ val sqlcjVersion = providers.gradleProperty("sqlcjVersion").get()
 
 dependencies {
     implementation("org.sqlcj:sqlcj-runtime:$sqlcjVersion")
-    implementation("org.postgresql:postgresql:42.7.14")
+    implementation("org.postgresql:postgresql:42.7.15")
 }
 
 application {
