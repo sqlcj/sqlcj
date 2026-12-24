@@ -4370,7 +4370,7 @@ class SqlcjCompilerIntegrationTest {
             ),
             Arguments.of(
                 ":many",
-                "SELECT s.id FROM (SELECT id FROM users) AS s(n)",
+                "SELECT s.n FROM (SELECT id FROM users) AS s(n)",
                 "A column list on s is not supported; alias the columns in its SELECT instead."
             ),
             Arguments.of(
@@ -6964,6 +6964,52 @@ class SqlcjCompilerIntegrationTest {
         assertEquals(
             String.join(System.lineSeparator(), exception.diagnostics()),
             exception.getMessage()
+        );
+
+        assertFalse(Files.exists(generatedDirectory));
+    }
+
+    /**
+     * A misspelled name is reported at the line of its own query, wherever the
+     * query writes it, and every such query of the source in one run.
+     */
+    @Test
+    void shouldReportEveryMisspelledNameOfOneSource() {
+        Path generatedDirectory = tempDir.resolve("generated");
+        Path queriesFile = tempDir.resolve("queries.sql");
+
+        CompilationException exception = assertThrows(
+            CompilationException.class,
+            () -> compileUsersQueries(
+                """
+                    -- name: ListUsers :many
+                    SELECT id
+                    FROM users
+                    ORDER BY nmae;
+
+                    -- name: ListLabels :many
+                    SELECT (nmae || 'x')::text AS label
+                    FROM users;
+
+                    -- name: CountUsers :one
+                    SELECT count(*) AS total
+                    FROM users
+                    WHERE id IN (SELECT id FROM usres);
+                    """,
+                generatedDirectory
+            )
+        );
+
+        assertEquals(
+            List.of(
+                "%s:1: Invalid query 'ListUsers': ".formatted(queriesFile)
+                    + "Column not found in sources users: nmae. Did you mean 'name'?",
+                "%s:6: Invalid query 'ListLabels': ".formatted(queriesFile)
+                    + "Column not found in sources users: nmae. Did you mean 'name'?",
+                "%s:10: Invalid query 'CountUsers': ".formatted(queriesFile)
+                    + "Table not found in schema: usres. Did you mean 'users'?"
+            ),
+            exception.diagnostics()
         );
 
         assertFalse(Files.exists(generatedDirectory));

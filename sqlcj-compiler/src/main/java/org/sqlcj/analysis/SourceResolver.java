@@ -30,7 +30,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 /**
  * Resolves the sources one query reads and the columns a reference, a
@@ -81,23 +80,23 @@ final class SourceResolver {
      * The rejection of a {@code USING} column the left side of its join does
      * not expose, which is the group's output before that join.
      */
-    private static final String USING_LEFT_COLUMN_REJECTION = """
+    static final String USING_LEFT_COLUMN_REJECTION = """
         USING column %s does not exist in the left side of the join.""";
 
     /**
      * The rejection of a {@code USING} column the joined source does not
      * expose.
      */
-    private static final String USING_RIGHT_COLUMN_REJECTION = """
+    static final String USING_RIGHT_COLUMN_REJECTION = """
         USING column %s does not exist in the right side of the join.""";
 
     /**
-     * The rejection of a join column the left side of its join exposes more
+     * The rejection of a join column one side of its join exposes more
      * than once, which names no single column to merge, as PostgreSQL also
      * rejects it.
      */
-    private static final String REPEATED_JOIN_COLUMN_REJECTION = """
-        Join column %s appears more than once in the left side of the join.""";
+    static final String REPEATED_JOIN_COLUMN_REJECTION = """
+        Join column %s appears more than once in the %s side of the join.""";
 
     /**
      * The rejection of one join column whose sides state types this subset
@@ -226,22 +225,22 @@ final class SourceResolver {
      * also the name PostgreSQL gives every column of an {@code unnest} of
      * several arrays.
      */
-    private static final String UNNEST_FUNCTION = "unnest";
+    static final String UNNEST_FUNCTION = "unnest";
 
     /** The function that generates a series, as PostgreSQL stores its name. */
-    private static final String SERIES_FUNCTION = "generate_series";
+    static final String SERIES_FUNCTION = "generate_series";
 
     /** The function that expands a JSON array into {@code jsonb} elements. */
-    private static final String JSONB_ELEMENTS_FUNCTION = "jsonb_array_elements";
+    static final String JSONB_ELEMENTS_FUNCTION = "jsonb_array_elements";
 
     /** The function that expands a JSON array into {@code text} elements. */
-    private static final String JSONB_TEXT_ELEMENTS_FUNCTION = "jsonb_array_elements_text";
+    static final String JSONB_TEXT_ELEMENTS_FUNCTION = "jsonb_array_elements_text";
 
     /**
      * The name PostgreSQL gives the one column of either JSON array function,
      * which declares it, so the source's alias does not name it.
      */
-    private static final String JSONB_ELEMENT_COLUMN = "value";
+    static final String JSONB_ELEMENT_COLUMN = "value";
 
     /** The rejection of a source of a write's {@code FROM} or {@code USING}. */
     private static final String WRITE_SOURCE_REJECTION = "Only table sources are supported.";
@@ -1532,7 +1531,7 @@ final class SourceResolver {
 
         if (matches.size() > 1) {
             throw new UnsupportedOperationException(
-                REPEATED_JOIN_COLUMN_REJECTION.formatted(name)
+                REPEATED_JOIN_COLUMN_REJECTION.formatted(name, "left")
             );
         }
 
@@ -1787,9 +1786,7 @@ final class SourceResolver {
             .anyMatch(existing -> existing.name().equalsIgnoreCase(source.name()));
 
         if (duplicate) {
-            throw new IllegalArgumentException(
-                "Duplicate source name in query: " + source.name()
-            );
+            throw duplicateSource(source.name());
         }
 
         sources.add(source);
@@ -1876,19 +1873,22 @@ final class SourceResolver {
         }
 
         return findTable(schema, tableName)
-            .orElseThrow(() -> unmodeledSource(schema, tableName));
+            .orElseThrow(() -> tableNotFound(tableName, tableNames(schema)));
     }
 
     /**
      * The failure of a source that names no modeled table, which suggests the
-     * modeled table closest to the written name.
+     * closest of the names a source may have there.
      */
-    private IllegalArgumentException unmodeledSource(Schema schema, String tableName) {
+    static IllegalArgumentException tableNotFound(String tableName, List<String> candidates) {
         return new IllegalArgumentException(
-            "Table not found in schema: "
-                + tableName
-                + suggestion(tableName, tableNames(schema))
+            "Table not found in schema: " + tableName + suggestion(tableName, candidates)
         );
+    }
+
+    /** The failure of a source whose exposed name another source of its level has. */
+    static IllegalArgumentException duplicateSource(String name) {
+        return new IllegalArgumentException("Duplicate source name in query: " + name);
     }
 
     /**
@@ -2022,10 +2022,7 @@ final class SourceResolver {
                 .toList();
 
             if (matches.size() > 1) {
-                throw new IllegalArgumentException(
-                    "Ambiguous column reference '%s' in sources: %s"
-                        .formatted(columnName, sourceNames(matches))
-                );
+                throw ambiguousColumn(columnName, sourceNames(matches));
             }
 
             if (!matches.isEmpty()) {
@@ -2037,12 +2034,50 @@ final class SourceResolver {
 
         List<Source> visible = scope.visibleSources();
 
-        throw new IllegalArgumentException(
-            "Column not found in sources %s: %s%s".formatted(
-                sourceNames(visible),
+        throw columnNotFound(columnName, sourceNames(visible), columnNames(visible));
+    }
+
+    /** The failure of an unqualified reference that several sources answer. */
+    static IllegalArgumentException ambiguousColumn(String columnName, List<String> sources) {
+        return new IllegalArgumentException(
+            "Ambiguous column reference '%s' in sources: %s"
+                .formatted(columnName, String.join(", ", sources))
+        );
+    }
+
+    /**
+     * The failure of an unqualified reference no source in scope answers, which
+     * names the sources searched, where there are any, and the closest of the
+     * columns in reach.
+     */
+    static IllegalArgumentException columnNotFound(
+        String columnName,
+        List<String> sources,
+        List<String> candidates
+    ) {
+        return new IllegalArgumentException(
+            "Column not found%s: %s%s".formatted(
+                sources.isEmpty()
+                    ? ""
+                    : " in sources " + String.join(", ", sources),
                 columnName,
-                suggestion(columnName, columnNames(visible))
+                suggestion(columnName, candidates)
             )
+        );
+    }
+
+    /** The failure of a column that the one table or source it is read from has not. */
+    static IllegalArgumentException columnNotFoundInTable(
+        String columnName,
+        String tableName,
+        List<String> candidates
+    ) {
+        return new IllegalArgumentException(
+            "Column not found in table "
+                + tableName
+                + ": "
+                + columnName
+                + suggestion(columnName, candidates)
         );
     }
 
@@ -2107,7 +2142,12 @@ final class SourceResolver {
 
     Source findSource(List<Source> sources, String name) {
         return lookupSource(sources, name)
-            .orElseThrow(() -> unknownSourceQualifier(name));
+            .orElseThrow(
+                () -> unknownSourceQualifier(
+                    name,
+                    sourceNames(sources.stream().filter(source -> !source.merged()).toList())
+                )
+            );
     }
 
     /**
@@ -2117,7 +2157,7 @@ final class SourceResolver {
      */
     Source findSource(Scope scope, String name) {
         return lookupSource(scope, name)
-            .orElseThrow(() -> unknownSourceQualifier(name));
+            .orElseThrow(() -> unknownSourceQualifier(name, sourceNames(scope.visibleSources())));
     }
 
     /**
@@ -2158,14 +2198,25 @@ final class SourceResolver {
             && lookupColumn(source.table(), columnName).isPresent();
     }
 
-    private IllegalArgumentException unknownSourceQualifier(String name) {
-        return new IllegalArgumentException("Unknown source qualifier in query: " + name);
+    /**
+     * The failure of a qualifier no source in scope exposes, which names the
+     * sources in scope, where there are any, and the closest of them.
+     */
+    static IllegalArgumentException unknownSourceQualifier(String name, List<String> sources) {
+        return new IllegalArgumentException(
+            "Unknown source qualifier in query: "
+                + name
+                + (sources.isEmpty()
+                    ? ""
+                    : "; the sources are " + String.join(", ", sources))
+                + suggestion(name, sources)
+        );
     }
 
-    private String sourceNames(List<Source> sources) {
+    private List<String> sourceNames(List<Source> sources) {
         return sources.stream()
             .map(Source::name)
-            .collect(Collectors.joining(", "));
+            .toList();
     }
 
     /**
@@ -2173,7 +2224,7 @@ final class SourceResolver {
      * when one of the names in reach is close enough to the written one, and
      * the empty text when none is.
      */
-    private String suggestion(String written, List<String> candidates) {
+    private static String suggestion(String written, List<String> candidates) {
         return Suggestions.closest(written, candidates)
             .map(closest -> ". Did you mean '" + closest + "'?")
             .orElse("");
@@ -2311,13 +2362,7 @@ final class SourceResolver {
     org.sqlcj.schema.Column findColumn(org.sqlcj.schema.Table table, String columnName) {
         return lookupColumn(table, columnName)
             .orElseThrow(
-                () -> new IllegalArgumentException(
-                    "Column not found in table "
-                        + table.name()
-                        + ": "
-                        + columnName
-                        + suggestion(columnName, columnNames(table))
-                )
+                () -> columnNotFoundInTable(columnName, table.name(), columnNames(table))
             );
     }
 
