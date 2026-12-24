@@ -32,18 +32,21 @@ The public surfaces are:
 - `org.sqlcj:sqlcj-compiler`, the compiler and the `sqlcj` command line, which
   reads `sqlcj.yaml`, a PostgreSQL schema snapshot, and named queries, and
   generates one Java repository per query group with typed parameters and typed
-  result records. `sqlcj check` reports the diagnostics without writing files,
-  and `sqlcj diff` lists the generated files that are stale and exits with `3`.
+  result records. A query with an unknown table, alias, or column is rejected
+  with its path and line. `sqlcj check` reports the diagnostics without writing
+  files, `sqlcj diff` lists the generated files that are stale and exits with
+  `3`, and `sqlcj verify` compares every query with a migrated PostgreSQL
+  database without changing it.
 - `org.sqlcj:sqlcj-runtime`, the JDBC runtime the generated code calls:
   `QueryExecutor` and its JDBC implementation, the transaction helper, the
   batches, the row mapping, the database-neutral exceptions, and the supporting
   types.
 - `org.sqlcj:sqlcj-maven-plugin`, whose `generate` goal runs in the
   `generate-sources` phase and registers its output as a source root, and whose
-  `check` and `diff` goals do what the commands do.
+  `check`, `diff`, and `verify` goals do what the commands do.
 - The `org.sqlcj` Gradle plugin, which registers the `generateSqlcj` task and
-  adds its output to the main source set, and the `checkSqlcj` and `diffSqlcj`
-  tasks, which do what the commands do.
+  adds its output to the main source set, and the `checkSqlcj`, `diffSqlcj`, and
+  `verifySqlcj` tasks, which do what the commands do.
 - `org.sqlcj:sqlcj-spring-boot-starter`, which configures one executor over the
   application's `DataSource`, registers the generated repositories as beans, and
   translates the runtime's exceptions into Spring's.

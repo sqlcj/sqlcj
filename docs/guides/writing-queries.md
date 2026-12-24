@@ -139,9 +139,10 @@ sqlcj: /app/sql/users.sql:11: Invalid query 'FindUserByEmail': Column not found 
 
 sqlcj checks the tables, aliases, and columns in every clause. It does not check
 function names, the types in an expression, or the rules of `GROUP BY`
-([details](../reference/supported-sql.md#which-names-sqlcj-checks)). Run each
-query once in a [test](testing.md), and PostgreSQL rejects what sqlcj does not
-check.
+([details](../reference/supported-sql.md#which-names-sqlcj-checks)). To let
+PostgreSQL check the rest, run
+[`verify`](checking-in-ci.md#check-the-queries-against-postgresql), or run each
+query once in a [test](testing.md).
 
 If sqlcj does not support a query, you can still run it as
 [your own SQL](../reference/runtime.md#your-own-sql).

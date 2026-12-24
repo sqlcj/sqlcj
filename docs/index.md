@@ -23,11 +23,14 @@ Optional<UsersRow> user = userRepository.findUserByEmail("ada@example.com");
 ## How it works
 
 1. sqlcj reads your tables from SQL files, such as your Flyway migrations. It
-   does not connect to a database.
+   needs no database to generate code.
 2. It checks your queries against them. A misspelled table, alias, or column
    stops the build. Function names, the types in an expression, and the rules of
    `GROUP BY` are
-   [not checked](reference/supported-sql.md#which-names-sqlcj-checks).
+   [not checked](reference/supported-sql.md#which-names-sqlcj-checks). To find
+   those mistakes too, run
+   [`verify`](guides/checking-in-ci.md#check-the-queries-against-postgresql) or
+   a [test](guides/testing.md) against PostgreSQL.
 3. It writes a repository class with one method for each query, and records for
    the results.
 4. Your application calls the methods. They run your SQL through JDBC.

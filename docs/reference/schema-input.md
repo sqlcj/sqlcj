@@ -2,9 +2,9 @@
 
 Use this page to look up which SQL files sqlcj can read as your schema.
 
-sqlcj reads your tables from SQL files. It never connects to a database and
-never runs a migration. Keep the files and the database the same, for example by
-reading the files that your migration tool applies.
+sqlcj reads your tables from SQL files. It generates the code without connecting
+to a database, and it never runs a migration. Keep the files and the database the
+same, for example by reading the files that your migration tool applies.
 
 ```yaml
 sql:

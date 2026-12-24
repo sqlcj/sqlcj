@@ -37,8 +37,8 @@ from your `users` table.
 - **It fits your build.** There are plugins for Maven and Gradle, and a starter
   for Spring Boot 4.
 
-sqlcj reads your schema from SQL files. It does not connect to your database
-and does not run your migrations.
+sqlcj reads your schema from SQL files. It generates the code without connecting
+to your database, and it never runs your migrations.
 
 ## Install
 

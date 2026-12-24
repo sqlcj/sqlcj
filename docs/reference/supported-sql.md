@@ -222,15 +222,17 @@ sqlcj checks names, not everything about a query. It does not check:
 - the types in an expression or a comparison, as in `WHERE name = 1`
 - the rules of `GROUP BY`, as in `SELECT id, name FROM users GROUP BY name`
 
-PostgreSQL rejects these when the query runs, so run each query once in a
-[test](../guides/testing.md).
+PostgreSQL rejects these when the query runs. To find them earlier, run
+[`verify`](../guides/checking-in-ci.md#check-the-queries-against-postgresql),
+or run each query once in a [test](../guides/testing.md).
 
 ## Sorting, limits, and grouping
 
 - `ORDER BY`, `LIMIT`, and `OFFSET` are supported.
 - `GROUP BY`, `HAVING`, `DISTINCT`, `WINDOW`, and `FOR UPDATE` run as you wrote
-  them. sqlcj checks [the names](#which-names-sqlcj-checks) in them, and
-  PostgreSQL checks the rest when the query runs.
+  them. sqlcj checks [the names](#which-names-sqlcj-checks) in them. PostgreSQL
+  checks the rest when the query runs, or when you run
+  [`verify`](../guides/checking-in-ci.md#check-the-queries-against-postgresql).
 
 ## Set operations
 
