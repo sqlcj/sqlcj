@@ -37,7 +37,7 @@ from your `users` table.
 - **No hidden queries:** a method runs the one statement you wrote. Nothing is
   loaded lazily.
 - **Optional filters and paging:**
-  [one query](docs/guides/filters-sorting-pagination.md) serves a whole search
+  [one query](docs/guides/dynamic-queries.md) serves a whole search
   page.
 - **Plain Java, no reflection:** you can read the generated classes and records.
 - **Free and open source:** Apache License 2.0.
@@ -45,7 +45,7 @@ from your `users` table.
 ## Install
 
 You need Java 17 or later. sqlcj is not published yet: until version 0.1.0,
-first [build it from source](docs/quickstart.md#install-sqlcj).
+first [build it from source](docs/installation.md#build-sqlcj-from-source).
 
 Then follow the part for your project. After that, you write a `sqlcj.yaml` and
 your SQL files, as the
@@ -112,7 +112,7 @@ dependencies {
 ```
 
 Until version 0.1.0, Gradle must also look in your local Maven repository. The
-[quickstart](docs/quickstart.md#gradle) shows the lines to add.
+[installation page](docs/installation.md#gradle) shows the lines to add.
 
 `gradle classes` now generates the code and compiles it.
 
@@ -174,21 +174,28 @@ UserRepository userRepository = new UserRepository(new JdbcQueryExecutor(dataSou
 
 ## Documentation
 
-- [Quickstart](docs/quickstart.md): run your first query.
 - [Overview](docs/index.md): what sqlcj does, when not to use it, and what you
   need.
+- [Installation](docs/installation.md): Maven, Gradle, Spring Boot, or plain
+  Java.
+- [Quickstart](docs/quickstart.md): run your first query.
 
 ### Guides
 
-- [Writing queries](docs/guides/writing-queries.md): parameters, results, and
-  joins.
-- [Filters, sorting, and pagination](docs/guides/filters-sorting-pagination.md):
-  one query for a search page.
-- [Inserts, updates, and batches](docs/guides/inserts-updates-batches.md):
+- [Reading rows](docs/guides/reading-rows.md): one row, an optional row, or a
+  list.
+- [Inserting rows](docs/guides/inserting-rows.md): get the new row back.
+- [Updating and deleting rows](docs/guides/updating-and-deleting-rows.md):
   change data.
+- [Joining tables](docs/guides/joining-tables.md): several tables, and your own
+  columns.
+- [Dynamic queries](docs/guides/dynamic-queries.md): optional filters, sorting,
+  and pages.
+- [Writing many rows](docs/guides/writing-many-rows.md): a whole list with one
+  call.
 - [Transactions](docs/guides/transactions.md): several writes together.
-- [Type overrides](docs/guides/type-overrides.md): your own Java types.
 - [Spring Boot](docs/guides/spring-boot.md): inject the repositories.
+- [Type overrides](docs/guides/type-overrides.md): your own Java types.
 - [Testing](docs/guides/testing.md): with and without a database.
 - [Checking in CI](docs/guides/checking-in-ci.md): find a wrong query in each
   change.

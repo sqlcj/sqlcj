@@ -4,12 +4,13 @@
  * generating, compiling, or staying up to date fails this build, whose one
  * test runs the page's program against PostgreSQL.
  *
- * This project names no sqlcj version, where the page writes one out: the
- * build that runs it passes the version of the staged repository as the
- * 'sqlcjVersion' property, which 'settings.gradle.kts' and the runtime
- * dependency below take. The repositories are restricted, so that 'org.sqlcj'
- * is resolved from the staged one alone. The test that compares this file with
- * the page knows both differences.
+ * docs/installation.md shows the build parts. This project names no sqlcj
+ * version, where that page writes one out: the build that runs it passes the
+ * version of the staged repository as the 'sqlcjVersion' property, which
+ * 'settings.gradle.kts' and the runtime dependency below take. The
+ * repositories are restricted, so that 'org.sqlcj' is resolved from the staged
+ * one alone. The test that compares this file with the pages knows both
+ * differences.
  */
 
 plugins {

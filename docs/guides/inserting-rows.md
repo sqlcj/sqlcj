@@ -1,0 +1,54 @@
+# Inserting rows
+
+After this page, you can store a new user and get it back, or update the user
+who already exists.
+
+The examples use the tables of [Reading rows](reading-rows.md).
+
+## Insert a row and get it back
+
+Add `RETURNING *` and use `:one`:
+
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
+```sql
+-- name: CreateUser :one
+INSERT INTO users (name, email)
+VALUES (:name, :email)
+RETURNING *;
+```
+
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
+```java
+UsersRow user = userRepository.createUser("Alan Turing", "alan@example.com");
+```
+
+The row has the `id` and the `created_at` that the database filled in. If a
+query has many parameters of the same type, the option
+[`params`](../reference/queries.md#one-record-for-all-parameters) turns them
+into one record with a builder.
+
+## Insert or update
+
+Use `ON CONFLICT` to update the row if it already exists:
+
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/users.sql -->
+```sql
+-- name: SaveUser :one
+INSERT INTO users (name, email)
+VALUES (:name, :email)
+ON CONFLICT (email) DO UPDATE
+    SET name = EXCLUDED.name
+RETURNING *;
+```
+
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
+```java
+UsersRow saved = userRepository.saveUser("Alan", "alan@example.com");
+```
+
+With `DO NOTHING`, use `:optional`, because an existing row is not returned.
+
+## Next steps
+
+- [Updating and deleting rows](updating-and-deleting-rows.md)
+- [Writing many rows](writing-many-rows.md): insert a list with one call.

@@ -1,4 +1,4 @@
-# Filters, sorting, and pagination
+# Dynamic queries
 
 After this page, you can write one query for a search page whose filters are
 optional, with sorting, pages, and a total count.
@@ -6,8 +6,8 @@ optional, with sorting, pages, and a total count.
 sqlcj never builds SQL at run time. The query stays the same, and a `null`
 argument turns a filter off.
 
-The examples use the tables of [Writing queries](writing-queries.md). `orders`
-also has a `status` column, of this type:
+The examples use the tables of [Reading rows](reading-rows.md). `orders` also
+has a `status` column, of this type:
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/migrations/V3__add_order_status_tags_and_details.sql -->
 ```sql
@@ -123,35 +123,49 @@ ORDER BY CASE WHEN :sort::text = 'total' THEN total END, id
 LIMIT :page.size OFFSET :page.offset;
 ```
 
-A second query counts all matches. Give it the same `WHERE`, without the order
-and the page:
-
-<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/orders.sql -->
-```sql
--- name: CountSearchedOrders :one
-SELECT count(*) AS total
-FROM orders
-WHERE user_id = :userId
-  AND (:statuses IS NULL OR status = ANY(:statuses))
-  AND (:minTotal IS NULL OR total >= :minTotal);
-```
-
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
 ```java
 List<OrdersRow> orders = orderRepository.searchOrders(
     userId, statuses, minTotal, "total", new Page(20, 0));
-long total = orderRepository.countSearchedOrders(userId, statuses, minTotal);
+```
+
+## Share the filters with a count
+
+A second query counts all matches. Give it the same `WHERE`, without the order
+and the page. Write the filters as a group, such as `:filter.statuses`, and both
+methods take the same record, `Filter`:
+
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/orders.sql -->
+```sql
+-- name: ListMatchingOrders :many
+SELECT *
+FROM orders
+WHERE (:filter.statuses IS NULL OR status = ANY(:filter.statuses))
+  AND (:filter.minTotal IS NULL OR total >= :filter.minTotal)
+ORDER BY id
+LIMIT :page.size OFFSET :page.offset;
+
+-- name: CountMatchingOrders :one
+SELECT count(*) AS total
+FROM orders
+WHERE (:filter.statuses IS NULL OR status = ANY(:filter.statuses))
+  AND (:filter.minTotal IS NULL OR total >= :filter.minTotal);
+```
+
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/QueriesTest.java -->
+```java
+Filter filter = new Filter(statuses, minTotal);
+List<OrdersRow> orders = orderRepository.listMatchingOrders(filter, new Page(20, 0));
+long total = orderRepository.countMatchingOrders(filter);
 ```
 
 - If you change one `WHERE`, change the other. sqlcj does not compare them.
-- If both queries have many filters, write them as a group too, such as
-  `:filter.statuses`. Both methods then take the same record.
 - PostgreSQL can use one plan for all combinations of filters. If a search is
   slow, see
   [the plan of a query](../reference/generated-code.md#the-plan-of-a-query).
 
 ## Next steps
 
-- [Inserts, updates, and batches](inserts-updates-batches.md)
+- [Writing many rows](writing-many-rows.md)
 - [Parameter nullness](../reference/queries.md#parameter-nullness): when a
   parameter accepts `null`.

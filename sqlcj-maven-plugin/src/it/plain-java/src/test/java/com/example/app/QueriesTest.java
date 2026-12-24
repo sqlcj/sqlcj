@@ -2,6 +2,7 @@ package com.example.app;
 
 import com.example.app.db.enums.OrderStatus;
 import com.example.app.db.repositories.OrderRepository;
+import com.example.app.db.repositories.OrderRepository.Filter;
 import com.example.app.db.repositories.OrderRepository.InsertOrdersParams;
 import com.example.app.db.repositories.OrderRepository.Page;
 import com.example.app.db.repositories.UserRepository;
@@ -128,12 +129,35 @@ class QueriesTest {
 
         List<OrdersRow> orders = orderRepository.searchOrders(
             userId, statuses, minTotal, "total", new Page(20, 0));
-        long total = orderRepository.countSearchedOrders(userId, statuses, minTotal);
 
         assertEquals(List.of(third, first), orders);
-        assertEquals(2, total);
         assertEquals(3, orderRepository.searchOrders(userId, null, null, "id", new Page(20, 0)).size());
-        assertEquals(3, orderRepository.countSearchedOrders(userId, null, null));
+    }
+
+    @Test
+    void shouldCountWithTheFiltersOfTheSearch() {
+        OrdersRow first = orderRepository.createOrder(ada.id(), new BigDecimal("20.00"));
+
+        orderRepository.createOrder(ada.id(), new BigDecimal("9.99"));
+
+        OrdersRow shipped = orderRepository.createOrder(grace.id(), new BigDecimal("15.00"));
+
+        orderRepository.setOrderStatus(OrderStatus.SHIPPED, shipped.id());
+
+        List<OrderStatus> statuses = List.of(OrderStatus.OPEN);
+        BigDecimal minTotal = new BigDecimal("10.00");
+
+        Filter filter = new Filter(statuses, minTotal);
+        List<OrdersRow> orders = orderRepository.listMatchingOrders(filter, new Page(20, 0));
+        long total = orderRepository.countMatchingOrders(filter);
+
+        assertEquals(List.of(first), orders);
+        assertEquals(1, total);
+
+        Filter everything = new Filter(null, null);
+
+        assertEquals(1, orderRepository.listMatchingOrders(everything, new Page(1, 0)).size());
+        assertEquals(3, orderRepository.countMatchingOrders(everything));
     }
 
     @Test

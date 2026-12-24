@@ -3,49 +3,12 @@
 After this page, you can inject the generated repositories into your Spring Boot
 application and use them with `@Transactional`.
 
-The starter needs Spring Boot 4. For Spring Boot 3, or Spring without Boot, see
-[Without the starter](#without-the-starter).
+First [install the starter](../installation.md#spring-boot). For Spring Boot 3,
+or Spring without Boot, see [Without the starter](#without-the-starter).
 
-## Add the starter
+## Configure the database
 
-Add the starter and the PostgreSQL driver:
-
-<!-- example: sqlcj-maven-plugin/src/it/spring-boot/pom.xml -->
-```xml
-<dependency>
-    <groupId>org.sqlcj</groupId>
-    <artifactId>sqlcj-spring-boot-starter</artifactId>
-</dependency>
-```
-
-<!-- example: sqlcj-maven-plugin/src/it/spring-boot/pom.xml -->
-```xml
-<dependency>
-    <groupId>org.postgresql</groupId>
-    <artifactId>postgresql</artifactId>
-    <scope>runtime</scope>
-</dependency>
-```
-
-Spring Boot sets the version of the driver. Import the versions of sqlcj under
-`<dependencyManagement>` and `<dependencies>`:
-
-<!-- example: sqlcj-maven-plugin/src/it/spring-boot/pom.xml -->
-```xml
-<dependency>
-    <groupId>org.sqlcj</groupId>
-    <artifactId>sqlcj-bom</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
-    <type>pom</type>
-    <scope>import</scope>
-</dependency>
-```
-
-The starter includes the sqlcj runtime and `spring-boot-starter-jdbc`. Add the
-sqlcj plugin to your build as in the
-[quickstart](../quickstart.md#add-sqlcj-to-your-build).
-
-Configure the database with Spring Boot's own properties. sqlcj has none:
+Use Spring Boot's own properties. sqlcj has none:
 
 <!-- example: sqlcj-maven-plugin/src/it/spring-boot/src/main/resources/application.properties -->
 ```properties
