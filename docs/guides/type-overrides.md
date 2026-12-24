@@ -1,3 +1,7 @@
+---
+description: Use your own Java types in the generated code, such as a UserId instead of a Long for a PostgreSQL column.
+---
+
 # Type overrides
 
 After this page, the generated code uses your own Java types, such as a `UserId`
@@ -60,8 +64,9 @@ UsersRow user = userRepository.getUser(new UserId(1));
 UserId id = user.id();
 ```
 
-List the foreign keys too, as `orders.user_id` here. sqlcj does not follow a
-`REFERENCES`.
+> [!NOTE]
+> List the foreign keys too, as `orders.user_id` here. sqlcj does not follow a
+> `REFERENCES`.
 
 ## Use it for a type
 

@@ -1,3 +1,7 @@
+---
+description: Look up the Java classes that sqlcj code runs on, with executors, transactions, exceptions, and the Spring Boot starter.
+---
+
 # Runtime
 
 Use this page to look up the classes that the generated code runs on: executors,
@@ -150,14 +154,16 @@ their messages look the same, and the stack trace shows which one it was.
 - Every other failure is a plain `QueryExecutionException`.
 - `sqlState()` returns the SQLSTATE, or `null` if there is none. The
   `SQLException` of the driver is the cause.
-- A `QueryCardinalityException` comes after the statement ran. A write with
-  `RETURNING` has then already changed the database, unless you roll it back.
 - A `NULL` in a column that your schema files declare `NOT NULL` gives a plain
   `QueryExecutionException` without a SQLSTATE.
 - A `null` argument that a method does not accept gives a `NullPointerException`
   before the SQL runs.
 - An exception from `toDatabase` of your converter reaches your code unchanged,
   before the SQL runs.
+
+> [!WARNING]
+> A `QueryCardinalityException` comes after the statement ran. A write with
+> `RETURNING` has then already changed the database, unless you roll it back.
 
 `JdbcTransactions` throws a `TransactionException` if it cannot begin, commit,
 or close a transaction. It is not a `QueryExecutionException`. If a commit fails
@@ -230,8 +236,9 @@ the repositories of the first database with `@Import`.
 With Spring Boot's JPA support, entities and generated repositories share a
 transaction. They are stored together or not at all.
 
-JPA can delay writing an entity. Call `EntityManager.flush()` before a generated
-query that must see the change.
+> [!WARNING]
+> JPA can delay writing an entity. Call `EntityManager.flush()` before a generated
+> query that must see the change.
 
 ### Spring exceptions
 

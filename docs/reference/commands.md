@@ -1,3 +1,7 @@
+---
+description: Run sqlcj from the command line, Maven, or Gradle, and look up its commands, settings, and exit codes.
+---
+
 # Commands and build plugins
 
 Use this page to look up how to run sqlcj from the command line, Maven, or

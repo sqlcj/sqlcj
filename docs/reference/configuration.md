@@ -1,3 +1,7 @@
+---
+description: Look up every field of sqlcj.yaml, from the SQL files and the Java package to type overrides.
+---
+
 # Configuration
 
 Use this page to look up a field of `sqlcj.yaml`. A complete file looks like

@@ -1,3 +1,7 @@
+---
+description: Decide where generated database code belongs in a Java application, from simple layers to hexagonal and microservices.
+---
+
 # Application architecture
 
 After this page, you know where the code that sqlcj generates belongs in your

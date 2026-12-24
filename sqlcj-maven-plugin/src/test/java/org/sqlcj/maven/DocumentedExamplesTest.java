@@ -24,9 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Compares the code blocks of the documentation with the example projects that
  * the builds run, so that neither changes without the other. An HTML comment
- * directly above a block, {@code <!-- example: path -->}, names the block's
- * example file from the repository's root. The projects are the invoker's and
- * the Gradle plugin's check.
+ * above a block, {@code <!-- example: path -->}, names the block's example file
+ * from the repository's root. Only blank lines may stand between the two. The
+ * projects are the invoker's and the Gradle plugin's check.
  */
 class DocumentedExamplesTest {
 
@@ -88,11 +88,11 @@ class DocumentedExamplesTest {
             }
         }
 
-        // A marker that is not directly above a block would compare nothing.
+        // A marker without a block right after it would compare nothing.
         assertEquals(
             Files.readString(REPOSITORY.resolve(page)).split("<!-- example:", -1).length - 1,
             blocks.stream().filter(block -> block.example() != null).count(),
-            "markers directly above a block of " + page
+            "markers with a block right after them in " + page
         );
     }
 
@@ -216,7 +216,9 @@ class DocumentedExamplesTest {
                 lines.add(line);
             }
 
-            previous = line;
+            if (!line.isBlank()) {
+                previous = line;
+            }
         }
 
         return blocks;

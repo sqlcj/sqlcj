@@ -1,3 +1,7 @@
+---
+description: Store a user in PostgreSQL and read it back through Java code that sqlcj generates from your SQL.
+---
+
 # Quickstart
 
 After this page, your Java application stores a user in PostgreSQL and reads it
@@ -42,7 +46,8 @@ java:
   out: target/generated-sources/sqlcj
 ```
 
-With Gradle, change `out` to `build/generated-sources/sqlcj`.
+> [!NOTE]
+> With Gradle, change `out` to `build/generated-sources/sqlcj`.
 
 ## Write the SQL
 
@@ -117,44 +122,46 @@ The program looks for Ada and creates her if she is not there yet.
 
 ## Run it
 
-Start PostgreSQL from the directory that holds `sqlcj.yaml`. The container
-creates the `users` table from your schema file:
+1. Start PostgreSQL from the directory that holds `sqlcj.yaml`. The container
+    creates the `users` table from your schema file:
 
-```bash
-docker run --name sqlcj-quickstart -d -p 5433:5432 \
-  -e POSTGRES_PASSWORD=postgres \
-  -v "$PWD/sql/schema.sql:/docker-entrypoint-initdb.d/schema.sql" \
-  postgres:16-alpine
-```
+    ```bash
+    docker run --name sqlcj-quickstart -d -p 5433:5432 \
+      -e POSTGRES_PASSWORD=postgres \
+      -v "$PWD/sql/schema.sql:/docker-entrypoint-initdb.d/schema.sql" \
+      postgres:16-alpine
+    ```
 
-PostgreSQL needs a few seconds to start. Then run the program with Maven:
+    PostgreSQL needs a few seconds to start.
 
-```bash
-mvn -q compile exec:java "-Dexec.mainClass=com.example.app.App" \
-  "-Dexec.args=jdbc:postgresql://localhost:5433/postgres?user=postgres&password=postgres"
-```
+2. Run the program with Maven:
 
-Or run it with Gradle:
+    ```bash
+    mvn -q compile exec:java "-Dexec.mainClass=com.example.app.App" \
+      "-Dexec.args=jdbc:postgresql://localhost:5433/postgres?user=postgres&password=postgres"
+    ```
 
-```bash
-gradle -q run \
-  --args="jdbc:postgresql://localhost:5433/postgres?user=postgres&password=postgres"
-```
+    Or run it with Gradle:
 
-It prints the new user, with your own time in `createdAt`:
+    ```bash
+    gradle -q run \
+      --args="jdbc:postgresql://localhost:5433/postgres?user=postgres&password=postgres"
+    ```
 
-```text
-UsersRow[id=1, name=Ada Lovelace, email=ada@example.com, createdAt=2026-12-23T09:15:30.123456Z]
-```
+    It prints the new user, with your own time in `createdAt`:
 
-Run it again, and it prints the same line, because it now finds Ada in the
-database.
+    ```text
+    UsersRow[id=1, name=Ada Lovelace, email=ada@example.com, createdAt=2026-12-23T09:15:30.123456Z]
+    ```
 
-When you are done, remove the container:
+3. Run it again, and it prints the same line, because it now finds Ada in the
+    database.
 
-```bash
-docker rm -f -v sqlcj-quickstart
-```
+4. When you are done, remove the container:
+
+    ```bash
+    docker rm -f -v sqlcj-quickstart
+    ```
 
 ## Next steps
 

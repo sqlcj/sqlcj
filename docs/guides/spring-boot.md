@@ -1,3 +1,7 @@
+---
+description: Inject the repositories that sqlcj generates into a Spring Boot application, and use them with @Transactional.
+---
+
 # Spring Boot
 
 After this page, you can inject the generated repositories into your Spring Boot
@@ -67,8 +71,9 @@ public UsersRow createUserWithOrder(String name, String email, BigDecimal total)
 If `createOrder` fails, the user is not stored either. Outside a transaction,
 each call is stored on its own.
 
-Do not use `JdbcTransactions` in a Spring application. It opens a connection of
-its own, so it does not take part in Spring's transaction.
+> [!WARNING]
+> Do not use `JdbcTransactions` in a Spring application. It opens a connection of
+> its own, so it does not take part in Spring's transaction.
 
 ## Catch an exception
 
@@ -87,9 +92,11 @@ public Optional<UsersRow> register(String name, String email) {
 }
 ```
 
-This method is not `@Transactional` on purpose. After an error, PostgreSQL
-rejects every later statement of the same transaction. Catch the exception where
-the transaction has ended.
+This method is not `@Transactional` on purpose.
+
+> [!WARNING]
+> Catch the exception where the transaction has ended. After an error,
+> PostgreSQL rejects every later statement of the same transaction.
 
 [Spring exceptions](../reference/runtime.md#spring-exceptions) lists what each
 failure becomes.
@@ -112,8 +119,10 @@ public class SqlcjConfiguration {
 }
 ```
 
-- Keep the `TransactionAwareDataSourceProxy`. Without it, a write stays in the
-  database when the transaction is rolled back.
+> [!WARNING]
+> Keep the `TransactionAwareDataSourceProxy`. Without it, a write stays in the
+> database when the transaction is rolled back.
+
 - Name each repository in `@Import`, or return it from a `@Bean` method. A
   component scan does not find them.
 - `ExceptionTranslatingQueryExecutor` is part of the starter. Use the

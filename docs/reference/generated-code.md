@@ -1,3 +1,7 @@
+---
+description: See which Java files sqlcj writes, how it names them, and what each query method returns.
+---
+
 # Generated code
 
 Use this page to look up which files sqlcj writes, how it names things, and what

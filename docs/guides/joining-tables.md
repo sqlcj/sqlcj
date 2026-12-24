@@ -1,3 +1,7 @@
+---
+description: Read a join of PostgreSQL tables as Java records, or return only the columns and counts that you need.
+---
+
 # Joining tables
 
 After this page, you can read users together with their orders, and return only
@@ -19,8 +23,11 @@ ORDER BY u.id, o.id;
 ```
 
 The result has two components, a `UsersRow u` and an `OrdersRow o`. For a user
-without orders, `o` is `null`. A user with two orders is two elements of the
-list, because the database returns two rows.
+without orders, `o` is `null`.
+
+> [!NOTE]
+> A user with two orders is two elements of the list, because the database
+> returns two rows.
 
 ## Return your own columns
 

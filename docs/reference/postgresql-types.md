@@ -1,3 +1,7 @@
+---
+description: Find the Java type that sqlcj uses for a PostgreSQL type, and replace it with a type of your own.
+---
+
 # PostgreSQL types
 
 Use this page to look up the Java type of a PostgreSQL type, and to replace it
