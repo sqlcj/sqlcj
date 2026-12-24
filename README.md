@@ -28,19 +28,14 @@ from your `users` table.
 
 ## Why sqlcj
 
-- **Type-safe:** parameters and results have the Java types of your columns.
-- **Checked at build time:** `SELECT nmae FROM users` fails the build, with no
-  database running.
-- **Pure SQL, no ORM:** you write PostgreSQL, not a query builder.
-- **PostgreSQL's own parser:** sqlcj reads your SQL with the grammar of
-  PostgreSQL 18, through [pg-parser](https://github.com/sqlcj/pg-parser).
-- **No hidden queries:** a method runs the one statement you wrote. Nothing is
-  loaded lazily.
-- **Optional filters and paging:**
-  [one query](docs/guides/dynamic-queries.md) serves a whole search
-  page.
-- **Plain Java, no reflection:** you can read the generated classes and records.
-- **Free and open source:** Apache License 2.0.
+- **Type-safe** parameters and results
+- **Checked at build time**, no database needed
+- **Pure SQL**, no ORM, no query builder
+- **No hidden queries**, no lazy loading, no N+1 surprises
+- **Plain Java**, no reflection
+- **Optional filters and paging** in [one query](docs/guides/dynamic-queries.md)
+- **PostgreSQL's own parser**, through [pg-parser](https://github.com/sqlcj/pg-parser)
+- **Free and open source**
 
 ## Install
 
@@ -175,48 +170,35 @@ UserRepository userRepository =
 
 ## Documentation
 
-- [Overview](docs/index.md): what sqlcj does, when not to use it, and what you
-  need.
-- [Installation](docs/installation.md): Maven, Gradle, Spring Boot, or plain
-  Java.
-- [Quickstart](docs/quickstart.md): run your first query.
+- [Overview](docs/index.md)
+- [Installation](docs/installation.md)
+- [Quickstart](docs/quickstart.md)
 
 ### Guides
 
-- [Reading rows](docs/guides/reading-rows.md): one row, an optional row, or a
-  list.
-- [Inserting rows](docs/guides/inserting-rows.md): get the new row back.
-- [Updating and deleting rows](docs/guides/updating-and-deleting-rows.md):
-  change data.
-- [Joining tables](docs/guides/joining-tables.md): several tables, and your own
-  columns.
-- [Dynamic queries](docs/guides/dynamic-queries.md): optional filters, sorting,
-  and pages.
-- [Writing many rows](docs/guides/writing-many-rows.md): a whole list with one
-  call.
-- [Transactions](docs/guides/transactions.md): several writes together.
-- [Spring Boot](docs/guides/spring-boot.md): inject the repositories.
-- [Type overrides](docs/guides/type-overrides.md): your own Java types.
-- [Testing](docs/guides/testing.md): with and without a database.
-- [Checking in CI](docs/guides/checking-in-ci.md): find a wrong query in each
-  change.
-- [Application architecture](docs/guides/application-architecture.md): where the
-  generated code belongs.
+- [Reading rows](docs/guides/reading-rows.md)
+- [Inserting rows](docs/guides/inserting-rows.md)
+- [Updating and deleting rows](docs/guides/updating-and-deleting-rows.md)
+- [Joining tables](docs/guides/joining-tables.md)
+- [Dynamic queries](docs/guides/dynamic-queries.md)
+- [Writing many rows](docs/guides/writing-many-rows.md)
+- [Transactions](docs/guides/transactions.md)
+- [Spring Boot](docs/guides/spring-boot.md)
+- [Type overrides](docs/guides/type-overrides.md)
+- [Testing](docs/guides/testing.md)
+- [Checking in CI](docs/guides/checking-in-ci.md)
+- [Application architecture](docs/guides/application-architecture.md)
 
 ### Reference
 
-- [Configuration](docs/reference/configuration.md): every field of `sqlcj.yaml`.
-- [Queries](docs/reference/queries.md): headers, annotations, and parameters.
-- [Generated code](docs/reference/generated-code.md): files, names, and result
-  types.
-- [Supported SQL](docs/reference/supported-sql.md): what works, and what does
-  not.
-- [PostgreSQL types](docs/reference/postgresql-types.md): Java types and
-  overrides.
-- [Schema input](docs/reference/schema-input.md): which SQL files sqlcj reads.
-- [Commands](docs/reference/commands.md): command line, Maven,
-  and Gradle.
-- [Runtime](docs/reference/runtime.md): executors, transactions, and exceptions.
+- [Configuration](docs/reference/configuration.md)
+- [Queries](docs/reference/queries.md)
+- [Generated code](docs/reference/generated-code.md)
+- [Supported SQL](docs/reference/supported-sql.md)
+- [PostgreSQL types](docs/reference/postgresql-types.md)
+- [Schema input](docs/reference/schema-input.md)
+- [Commands](docs/reference/commands.md)
+- [Runtime](docs/reference/runtime.md)
 
 ## Contributing
 
