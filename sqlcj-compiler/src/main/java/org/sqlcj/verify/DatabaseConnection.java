@@ -123,15 +123,22 @@ final class DatabaseConnection implements AutoCloseable {
         return properties;
     }
 
+    /**
+     * Runs one call with the driver's log off. Overlapping calls would restore
+     * each other's level, so the logger is also the lock: it is one object for
+     * the whole JVM, while a parallel build may load this class several times.
+     */
     private static <T, E extends Exception> T withoutLogging(DriverCall<T, E> call) throws E {
-        Level level = DRIVER_LOGGER.getLevel();
+        synchronized (DRIVER_LOGGER) {
+            Level level = DRIVER_LOGGER.getLevel();
 
-        DRIVER_LOGGER.setLevel(Level.OFF);
+            DRIVER_LOGGER.setLevel(Level.OFF);
 
-        try {
-            return call.run();
-        } finally {
-            DRIVER_LOGGER.setLevel(level);
+            try {
+                return call.run();
+            } finally {
+                DRIVER_LOGGER.setLevel(level);
+            }
         }
     }
 
