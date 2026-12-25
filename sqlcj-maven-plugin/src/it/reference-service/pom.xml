@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.example</groupId>
+    <artifactId>sqlcj-reference-service-it</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+
+    <!--
+        The reference service of the compiler's tests as an application. It
+        generates its sources with the sqlcj Maven plugin from the 'sqlcj.yaml'
+        beside this file, and its test runs every query of 'sql/queries.sql'
+        against the oldest and the newest supported PostgreSQL, each in plain
+        Java and in Spring Boot. Flyway applies 'sql/migrations'. The '@...@'
+        tokens are replaced with the reactor's values when the invoker clones
+        this project.
+    -->
+
+    <properties>
+        <maven.compiler.release>17</maven.compiler.release>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <spring-boot.version>4.2.1</spring-boot.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!--
+                JUnit's BOM is imported ahead of Spring Boot's so that the test
+                runs on the reactor's JUnit rather than the one Spring Boot
+                manages.
+            -->
+            <dependency>
+                <groupId>org.junit</groupId>
+                <artifactId>junit-bom</artifactId>
+                <version>@junit.version@</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!--
+                Testcontainers' BOM is imported ahead of Spring Boot's, which
+                manages its core at 2.0.x, under which the reactor's PostgreSQL
+                module would not run.
+            -->
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers-bom</artifactId>
+                <version>@testcontainers.version@</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!--
+                Testcontainers pulls commons-compress 1.24.0, which carries
+                CVE-2024-25710 and CVE-2024-26308, so the reactor's version is
+                managed here too.
+            -->
+            <dependency>
+                <groupId>org.apache.commons</groupId>
+                <artifactId>commons-compress</artifactId>
+                <version>@commons-compress.version@</version>
+            </dependency>
+            <!--
+                Spring Boot's BOM decides the versions of Spring, Flyway, and
+                the driver.
+            -->
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-dependencies</artifactId>
+                <version>${spring-boot.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-bom</artifactId>
+                <version>@project.version@</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.sqlcj</groupId>
+            <artifactId>sqlcj-spring-boot-starter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-flyway</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+        </dependency>
+        <!--
+            The application never names the driver, so it is a runtime
+            dependency of the project, which the test also runs on.
+        -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!--
+                The goal runs in the 'generate-sources' phase and registers its
+                output directory as a source root of the project, so the
+                compiler needs no configuration of its own.
+            -->
+            <plugin>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-maven-plugin</artifactId>
+                <version>@project.version@</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>generate</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.15.0</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.5.6</version>
+            </plugin>
+        </plugins>
+    </build>
+</project>

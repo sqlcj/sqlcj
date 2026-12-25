@@ -1,0 +1,8 @@
+version: "1"
+sql:
+  - name: Tracker
+    schema: sql/migrations
+    queries: sql/queries.sql
+java:
+  package: com.example.tracker.db
+  out: target/generated-sources/sqlcj

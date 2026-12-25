@@ -82,6 +82,14 @@ class ReferenceServiceIntegrationTest {
     /** The configured query-group name, which generates {@code TrackerRepository}. */
     private static final String GROUP = "Tracker";
 
+    /**
+     * The SQL directory of the reference service's project, which the Maven
+     * plugin's build runs as an application.
+     */
+    private static final Path PROJECT_SQL = Path.of("../sqlcj-maven-plugin/src/it/reference-service/sql")
+        .toAbsolutePath()
+        .normalize();
+
     /** The migration directory inside the database container. */
     private static final String CONTAINER_MIGRATIONS = "/tmp/reference-service-migrations";
 
@@ -2595,16 +2603,16 @@ class ReferenceServiceIntegrationTest {
         return Integer.parseInt(fileName.substring(1, fileName.indexOf("__")));
     }
 
-    private static Path migrations() throws Exception {
-        return resource("migrations");
+    private static Path migrations() {
+        return PROJECT_SQL.resolve("migrations");
     }
 
     private static Path snapshot() throws Exception {
         return resource("schema.sql");
     }
 
-    private static Path queries() throws Exception {
-        return resource("queries.sql");
+    private static Path queries() {
+        return PROJECT_SQL.resolve("queries.sql");
     }
 
     /** One reference service fixture, resolved from the test classpath. */

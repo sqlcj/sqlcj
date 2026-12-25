@@ -165,7 +165,6 @@ class FixtureQueriesIntegrationTest {
     private static List<Fixture> fixtures() throws IOException {
         List<Fixture> fixtures = new ArrayList<>();
 
-        fixtures.add(fixture("reference-service", "migrations"));
         fixtures.add(fixture("type-overrides", "schema.sql"));
         fixtures.add(fixture("select-expressions", "schema.sql"));
         fixtures.add(fixture("function-catalogue", "schema.sql"));
