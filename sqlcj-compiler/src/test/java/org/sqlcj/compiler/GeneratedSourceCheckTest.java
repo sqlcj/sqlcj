@@ -107,6 +107,11 @@ class GeneratedSourceCheckTest {
         + " -XepOpt:NullAway:OnlyNullMarked=true"
         + " -XepOpt:NullAway:JSpecifyMode=true";
 
+    /** The reference service's queries, which its project of the Maven plugin holds. */
+    private static final Path REFERENCE_SERVICE_QUERIES = Path.of(
+        "../sqlcj-maven-plugin/src/it/reference-service/sql/queries.sql"
+    ).toAbsolutePath().normalize();
+
     @TempDir
     Path tempDir;
 
@@ -118,7 +123,7 @@ class GeneratedSourceCheckTest {
         generate(
             "Tracker",
             fixture("/reference-service/schema.sql"),
-            fixture("/reference-service/queries.sql"),
+            REFERENCE_SERVICE_QUERIES,
             generatedDirectory
         );
 

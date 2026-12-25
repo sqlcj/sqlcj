@@ -28,3 +28,5 @@ FROM tasks t
 WHERE t.status <> 'done';
 
 REFRESH MATERIALIZED VIEW project_task_counts;
+
+COMMENT ON TYPE task_status IS 'The lifecycle of one task.';
