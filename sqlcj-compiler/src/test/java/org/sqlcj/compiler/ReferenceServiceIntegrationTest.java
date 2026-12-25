@@ -7,6 +7,7 @@ import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.sqlcj.config.Config;
 import org.sqlcj.config.JavaConfig;
@@ -60,7 +61,8 @@ import static org.junit.jupiter.api.Assertions.fail;
  * migration history is applied to a real PostgreSQL 16 server, that server's
  * {@code pg_dump --schema-only} snapshot is taken, and the history, the
  * hand-written snapshot, and the dump generate one byte-identical repository
- * tree that compiles and runs against the migrated database.
+ * tree that compiles and runs against the migrated database. The dumps of
+ * PostgreSQL 15 and 19 generate that tree as well.
  *
  * <p>The whole class is skipped when Docker is unavailable, so that
  * {@code mvn test} stays runnable without Docker. Setting
@@ -193,12 +195,9 @@ class ReferenceServiceIntegrationTest {
         return available;
     }
 
-    /**
-     * Applies the reference service's migrations in Flyway version order with
-     * {@code psql}, then dumps the schema of the migrated database.
-     */
+    /** Starts the shared database, migrates it, and dumps its schema. */
     @BeforeAll
-    static void migrateAndDump() throws Exception {
+    static void startPostgres() throws Exception {
         postgres = new PostgreSQLContainer<>(
             DockerImageName.parse("postgres:16-alpine")
         );
@@ -213,48 +212,61 @@ class ReferenceServiceIntegrationTest {
 
         dataSource = postgresDataSource;
 
+        dumpFile = dumpDirectory.resolve("dump.sql");
+
+        migrateAndDump(postgres, dumpFile);
+    }
+
+    /**
+     * Applies the reference service's migrations in Flyway version order with
+     * {@code psql}, then writes the {@code pg_dump --schema-only} snapshot of
+     * the migrated database to {@code target}.
+     */
+    private static void migrateAndDump(
+        PostgreSQLContainer<?> container,
+        Path target
+    ) throws Exception {
         assertEquals(
             MIGRATIONS,
             migrationFileNames(),
             "the migration directory holds exactly the applied migrations"
         );
 
-        run("mkdir", "-p", CONTAINER_MIGRATIONS);
+        run(container, "mkdir", "-p", CONTAINER_MIGRATIONS);
 
         for (String migration : MIGRATIONS) {
-            postgres.copyFileToContainer(
+            container.copyFileToContainer(
                 MountableFile.forHostPath(migrations().resolve(migration)),
                 CONTAINER_MIGRATIONS + "/" + migration
             );
 
             run(
+                container,
                 "psql",
                 "-X",
                 "-v",
                 "ON_ERROR_STOP=1",
                 "-U",
-                postgres.getUsername(),
+                container.getUsername(),
                 "-d",
-                postgres.getDatabaseName(),
+                container.getDatabaseName(),
                 "-f",
                 CONTAINER_MIGRATIONS + "/" + migration
             );
         }
 
-        Container.ExecResult dump = postgres.execInContainer(
+        Container.ExecResult dump = container.execInContainer(
             "pg_dump",
             "--schema-only",
             "-U",
-            postgres.getUsername(),
+            container.getUsername(),
             "-d",
-            postgres.getDatabaseName()
+            container.getDatabaseName()
         );
 
         assertEquals(0, dump.getExitCode(), dump.getStderr());
 
-        dumpFile = dumpDirectory.resolve("dump.sql");
-
-        Files.writeString(dumpFile, dump.getStdout());
+        Files.writeString(target, dump.getStdout());
     }
 
     @AfterAll
@@ -290,6 +302,39 @@ class ReferenceServiceIntegrationTest {
         assertNoLinePassesTheColumnLimit(fromHistory);
 
         compile(fromHistory, tempDir.resolve("classes-history"));
+    }
+
+    /**
+     * The unedited dumps of the oldest and the newest supported server, whose
+     * {@code pg_dump} spells some statements differently, generate the same
+     * files with the same bytes as the migration history.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { "postgres:15-alpine", "postgres:19-alpine" })
+    void shouldGenerateIdenticalRepositoriesFromTheDumpOfAnotherVersion(String image) throws Exception {
+        Path versionDump = tempDir.resolve("dump.sql");
+
+        try (
+            PostgreSQLContainer<?> container = new PostgreSQLContainer<>(
+                DockerImageName.parse(image)
+            )
+        ) {
+            container.start();
+
+            migrateAndDump(container, versionDump);
+        }
+
+        Path fromHistory = tempDir.resolve("from-history");
+        Path fromDump = tempDir.resolve("from-dump");
+
+        generate(List.of(migrations().toString()), fromHistory);
+        generate(List.of(versionDump.toString()), fromDump);
+
+        Map<String, byte[]> historyFiles = generatedFiles(fromHistory);
+
+        assertEquals(GENERATED_FILES, historyFiles.keySet());
+
+        assertIdentical(historyFiles, generatedFiles(fromDump));
     }
 
     /**
@@ -2522,9 +2567,12 @@ class ReferenceServiceIntegrationTest {
         assertFalse(Files.exists(generatedDirectory));
     }
 
-    /** Runs one command inside the database container and fails on its stderr. */
-    private static void run(String... command) throws Exception {
-        Container.ExecResult result = postgres.execInContainer(command);
+    /** Runs one command inside a database container and fails on its stderr. */
+    private static void run(
+        PostgreSQLContainer<?> container,
+        String... command
+    ) throws Exception {
+        Container.ExecResult result = container.execInContainer(command);
 
         assertEquals(
             0,

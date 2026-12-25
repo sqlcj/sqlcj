@@ -1163,6 +1163,30 @@ class DdlSchemaParserTest {
     }
 
     /**
+     * PostgreSQL accepts {@code ALTER TABLE} for a sequence, a view, and a
+     * materialized view, which {@code pg_dump} writes up to version 15, so a
+     * statement on one the schema creates is ignored.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "ALTER TABLE public.tickets OWNER TO app;",
+            "ALTER TABLE public.active_users OWNER TO app;",
+            "ALTER TABLE public.user_totals OWNER TO app;",
+            "ALTER TABLE ONLY public.user_totals ALTER COLUMN id SET STATISTICS 100;"
+        }
+    )
+    void shouldIgnoreAnAlterTableOfASequenceOrAView(String statement) {
+        String created = """
+            CREATE SEQUENCE public.tickets;
+            CREATE VIEW public.active_users AS SELECT id FROM users;
+            CREATE MATERIALIZED VIEW public.user_totals AS SELECT id FROM users WITH NO DATA;
+            """;
+
+        assertEquals(applied(created), applied(created + statement));
+    }
+
+    /**
      * An ignored {@code ALTER COLUMN} action does not resolve its column, so it
      * is accepted for a column the schema does not model.
      */

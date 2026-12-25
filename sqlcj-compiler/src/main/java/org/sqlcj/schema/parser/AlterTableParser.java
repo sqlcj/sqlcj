@@ -175,6 +175,12 @@ final class AlterTableParser {
      * of the altered table. {@code ALTER TABLE IF EXISTS} covers only the table,
      * so a missing column of an existing table still fails.
      *
+     * <p>PostgreSQL accepts {@code ALTER TABLE} for a view, a materialized view,
+     * and a sequence as well, and {@code pg_dump} writes their owners so up to
+     * version 15. A statement whose relation is no modeled table but one the
+     * schema source is known to create is ignored, because it cannot change a
+     * column sqlcj models. Any other missing table fails.
+     *
      * <p>A statement that drops a {@code NOT NULL} marks every view recorded
      * before it, once its actions are applied; see
      * {@link ViewParser#markViewColumnsNullable(List)}.
@@ -186,6 +192,7 @@ final class AlterTableParser {
         List<DomainType> domains,
         List<Table> tables,
         List<View> views,
+        UnmodeledNames unmodeled,
         SchemaNamespace namespace
     ) {
         RangeVar relation = alter.relation();
@@ -194,7 +201,7 @@ final class AlterTableParser {
         int index = parser.support.indexOfTable(tables, tableName);
 
         if (index < 0) {
-            if (alter.missingOk()) {
+            if (alter.missingOk() || unmodeled.isKnown(relation.relname(), views)) {
                 return;
             }
 
