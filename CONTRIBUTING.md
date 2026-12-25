@@ -165,3 +165,8 @@ which is what makes a report reproducible.
 
 Report a suspected security vulnerability privately rather than in a public
 issue. See the [security policy](.github/SECURITY.md).
+
+## Code of conduct
+
+Everyone who takes part in this project follows the
+[code of conduct](CODE_OF_CONDUCT.md). It says how to report a violation.
