@@ -209,7 +209,12 @@ final class UnmodeledNames {
         }
     }
 
-    private boolean isKnown(String name, List<View> views) {
+    /**
+     * Reports whether {@code name}, as PostgreSQL stores it, is a recorded
+     * relation or one of {@code views}, whose names are matched
+     * case-insensitively, as a query names them.
+     */
+    boolean isKnown(String name, List<View> views) {
         return relations.contains(name)
             || views.stream().anyMatch(view -> view.name().equalsIgnoreCase(name));
     }

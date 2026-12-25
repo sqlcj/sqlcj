@@ -145,7 +145,7 @@ public class DdlSchemaParser implements SchemaParser {
         for (RawStmt raw : parsed) {
             if (raw.stmt() != null) {
                 unmodeled.record(raw.stmt(), tables, views, namespace);
-                apply(raw.stmt(), statement, written, tables, enums, domains, views, namespace);
+                apply(raw.stmt(), statement, written, tables, enums, domains, views, unmodeled, namespace);
             }
         }
     }
@@ -192,8 +192,8 @@ public class DdlSchemaParser implements SchemaParser {
      * {@code DROP FOREIGN TABLE} removes such a table as a {@code DROP TABLE}
      * does, while an {@code ALTER TABLE} of a foreign table is rejected, because
      * sqlcj does not model what its actions would change. An {@code ALTER TABLE}
-     * of any other relation, such as the attribute actions of a composite type,
-     * is ignored.
+     * of any other relation, such as a view, a sequence, or the attribute
+     * actions of a composite type, is ignored.
      */
     private void apply(
         Node node,
@@ -203,12 +203,13 @@ public class DdlSchemaParser implements SchemaParser {
         List<EnumType> enums,
         List<DomainType> domains,
         List<View> views,
+        UnmodeledNames unmodeled,
         SchemaNamespace namespace
     ) {
         if (node instanceof CreateStmt create) {
             createTableParser.applyCreateTable(create, statement, written, enums, domains, tables, namespace);
         } else if (node instanceof AlterTableStmt alter) {
-            applyAlterTable(alter, statement, written, enums, domains, tables, views, namespace);
+            applyAlterTable(alter, statement, written, enums, domains, tables, views, unmodeled, namespace);
         } else if (node instanceof DropStmt drop) {
             applyDrop(drop, written, tables, domains, views, namespace);
         } else if (node instanceof RenameStmt rename) {
@@ -240,7 +241,9 @@ public class DdlSchemaParser implements SchemaParser {
 
     /**
      * Applies one {@code ALTER TABLE} of a table, and ignores one of any other
-     * relation except a foreign table, whose columns sqlcj cannot determine.
+     * relation except a foreign table, whose columns sqlcj cannot determine. A
+     * view or a sequence the statement calls a table is ignored as well; see
+     * {@link AlterTableParser#applyAlterTable}.
      */
     private void applyAlterTable(
         AlterTableStmt alter,
@@ -250,6 +253,7 @@ public class DdlSchemaParser implements SchemaParser {
         List<DomainType> domains,
         List<Table> tables,
         List<View> views,
+        UnmodeledNames unmodeled,
         SchemaNamespace namespace
     ) {
         if (alter.objtype() == ObjectType.OBJECT_FOREIGN_TABLE) {
@@ -268,6 +272,7 @@ public class DdlSchemaParser implements SchemaParser {
                 domains,
                 tables,
                 views,
+                unmodeled,
                 namespace
             );
         }
