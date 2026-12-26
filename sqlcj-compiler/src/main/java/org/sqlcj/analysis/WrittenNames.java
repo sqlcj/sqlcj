@@ -57,6 +57,20 @@ final class WrittenNames {
     }
 
     /**
+     * The token of the column name one reference reads, which is the last field
+     * it names, and {@code -1} where the query does not write the reference's
+     * fields at its location.
+     */
+    static int columnToken(ScannedQuery scanned, ColumnRef reference) {
+        int fields = reference.fields().size();
+
+        // One token stands between two parts, which is the dot.
+        return parts(scanned, reference.location()).size() == fields
+            ? scanned.tokenIndexAt(reference.location()) + 2 * (fields - 1)
+            : -1;
+    }
+
+    /**
      * The name one source writes for its relation, without its schema
      * qualifier, as the query writes it. A source the query writes no name
      * token for keeps the name PostgreSQL stores.

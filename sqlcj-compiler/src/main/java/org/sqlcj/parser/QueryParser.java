@@ -1,6 +1,7 @@
 package org.sqlcj.parser;
 
 import org.sqlcj.diagnostic.Suggestions;
+import org.sqlcj.sql.SourcePositions;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -122,7 +123,8 @@ public final class QueryParser {
         QueryHeader currentHeader,
         int currentLine
     ) {
-        String sql = String.join(System.lineSeparator(), lines).trim();
+        String text = String.join(System.lineSeparator(), lines);
+        String sql = text.trim();
 
         if (sql.isBlank()) {
             rejections.add(
@@ -144,6 +146,8 @@ public final class QueryParser {
         }
 
         List<String> comment = comment(lines);
+        SourcePositions positions = new SourcePositions(text);
+        int sqlStart = text.indexOf(sql);
 
         queries.add(
             new Query(
@@ -153,7 +157,9 @@ public final class QueryParser {
                 currentLine,
                 comment,
                 writtenSql(lines.subList(comment.size(), lines.size())),
-                currentHeader.parameterRecord()
+                currentHeader.parameterRecord(),
+                currentLine + positions.line(sqlStart),
+                positions.column(sqlStart)
             )
         );
     }

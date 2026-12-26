@@ -664,4 +664,27 @@ class QueryParserTest {
         assertEquals(3, queries.get(0).line());
         assertEquals(8, queries.get(1).line());
     }
+
+    /** The SQL begins at its first character that is no white space, a comment's included. */
+    @Test
+    void statesWhereTheSqlOfEachQueryBegins() {
+        String source = """
+            -- name: GetUser :one
+
+                SELECT id
+            FROM users;
+
+            -- name: ListUsers :many
+            -- Every user.
+            SELECT id
+            FROM users;
+            """;
+
+        List<Query> queries = parser.parse(source).queries();
+
+        assertEquals(3, queries.get(0).sqlLine());
+        assertEquals(5, queries.get(0).sqlColumn());
+        assertEquals(7, queries.get(1).sqlLine());
+        assertEquals(1, queries.get(1).sqlColumn());
+    }
 }

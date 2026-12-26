@@ -227,7 +227,7 @@ final class NameChecker {
                 IndexElem element = (IndexElem) node;
 
                 if (element.expr() == null) {
-                    requireTargetColumn(element.name(), element.name(), target);
+                    requireTargetColumn(element.name(), element.name(), -1, target);
                 } else {
                     checkExpression(element.expr(), inserted);
                 }
@@ -299,19 +299,43 @@ final class NameChecker {
             written.isEmpty()
                 ? assigned.name()
                 : written.get(0),
+            written.isEmpty()
+                ? -1
+                : scanned.tokenIndexAt(assigned.location()),
             target
         );
         assigned.indirection().forEach(part -> checkExpression(part, level));
     }
 
-    private void requireTargetColumn(String name, String written, Relation target) {
+    /**
+     * Rejects a column the target does not have, whose name the query writes at
+     * {@code token}, which is {@code -1} where that is not known.
+     */
+    private void requireTargetColumn(String name, String written, int token, Relation target) {
         if (target.complete() && target.matching(name).isEmpty()) {
-            throw SourceResolver.columnNotFoundInTable(
-                written,
-                shown(target.table()),
-                shown(target.columnNames())
+            throw unknownColumn(
+                SourceResolver.columnNotFoundInTable(
+                    written,
+                    shown(target.table()),
+                    shown(target.columnNames())
+                ),
+                token
             );
         }
+    }
+
+    /**
+     * The rejection of an unknown column with the position of its name, which is
+     * the token at {@code token}, and the rejection as it is for {@code -1}.
+     */
+    private IllegalArgumentException unknownColumn(IllegalArgumentException rejection, int token) {
+        return token < 0
+            ? rejection
+            : new UnknownColumnException(
+                rejection.getMessage(),
+                scanned.charStart(token),
+                scanned.charEnd(token)
+            );
     }
 
     /**
@@ -1446,10 +1470,13 @@ final class NameChecker {
             }
         }
 
-        throw SourceResolver.columnNotFoundInTable(
-            WrittenNames.column(scanned, reference),
-            shown(sources.get(0).table()),
-            shown(sources.get(0).columnNames())
+        throw unknownColumn(
+            SourceResolver.columnNotFoundInTable(
+                WrittenNames.column(scanned, reference),
+                shown(sources.get(0).table()),
+                shown(sources.get(0).columnNames())
+            ),
+            WrittenNames.columnToken(scanned, reference)
         );
     }
 
@@ -1500,10 +1527,13 @@ final class NameChecker {
         NameScope scope,
         List<Name> others
     ) {
-        return SourceResolver.columnNotFound(
-            WrittenNames.column(scanned, reference),
-            shown(scope.sourceNames()),
-            shown(Stream.concat(scope.columnNames().stream(), others.stream()).toList())
+        return unknownColumn(
+            SourceResolver.columnNotFound(
+                WrittenNames.column(scanned, reference),
+                shown(scope.sourceNames()),
+                shown(Stream.concat(scope.columnNames().stream(), others.stream()).toList())
+            ),
+            WrittenNames.columnToken(scanned, reference)
         );
     }
 

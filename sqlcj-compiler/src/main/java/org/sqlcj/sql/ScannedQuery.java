@@ -233,12 +233,12 @@ public final class ScannedQuery implements ScannedStatement {
     }
 
     /** The character offset in the source one token begins at. */
-    int charStart(int token) {
+    public int charStart(int token) {
         return charStarts[token];
     }
 
     /** The character offset in the source directly after one token. */
-    int charEnd(int token) {
+    public int charEnd(int token) {
         return charEnds[token];
     }
 
