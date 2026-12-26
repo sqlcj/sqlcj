@@ -208,4 +208,27 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <profile>
+            <id>release</id>
+            <build>
+                <plugins>
+                    <!--
+                        The compiler is a command line tool and has no library
+                        API, so its Javadoc documents only the entry point.
+                    -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-javadoc-plugin</artifactId>
+                        <configuration>
+                            <sourceFileIncludes>
+                                <sourceFileInclude>org/sqlcj/Main.java</sourceFileInclude>
+                            </sourceFileIncludes>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>
