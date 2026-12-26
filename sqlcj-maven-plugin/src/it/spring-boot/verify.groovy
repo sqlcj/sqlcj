@@ -1,8 +1,7 @@
 // Post-build check of the Spring Boot project. The invoker binds 'basedir' to
 // the cloned project, 'localRepositoryPath' to its isolated local repository,
-// and 'sqlcjVersion' to the reactor's version. It runs after the last of the
-// two invocations, so each Spring Boot version's own build directory is read
-// here.
+// and 'sqlcjVersion' to the reactor's version. It runs after the last
+// invocation, so each Spring Boot version's own build directory is read here.
 
 def fail = { String message -> throw new AssertionError(message) }
 
@@ -24,7 +23,7 @@ def entriesUnder = { List<File> classpath, String directory ->
     return classpath.findAll { it.path.startsWith(prefix) }
 }
 
-['4.0.9', '4.1.2'].each { springBootVersion ->
+['4.0.11', '4.1.4', '4.2.1'].each { springBootVersion ->
     File buildDirectory = new File(basedir, "target/spring-boot-${springBootVersion}")
 
     if (!buildDirectory.isDirectory()) {

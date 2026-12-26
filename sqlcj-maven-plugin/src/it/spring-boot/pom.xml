@@ -19,7 +19,7 @@
         Each invocation of 'invoker.properties' supplies its own
         'spring-boot.version', which this POM never declares, and writes its
         output under a build directory of that version, so the post-build check
-        reads both lines' evidence after the last invocation.
+        reads every line's evidence after the last invocation.
     -->
 
     <properties>
@@ -43,7 +43,7 @@
             </dependency>
             <!--
                 Testcontainers' BOM is imported ahead of Spring Boot's so that
-                both lines run one version of Testcontainers: Spring Boot
+                every line runs one version of Testcontainers: Spring Boot
                 manages its core at 2.0.x, under which the reactor's PostgreSQL
                 module would not run.
             -->
@@ -113,9 +113,9 @@
 
     <build>
         <!--
-            Each invocation builds into its own directory, so the second line
-            neither overwrites nor reuses the first line's classes, runtime
-            classpath, or test reports.
+            Each invocation builds into its own directory, so no line
+            overwrites or reuses another line's classes, runtime classpath, or
+            test reports.
         -->
         <directory>${project.basedir}/target/spring-boot-${spring-boot.version}</directory>
         <plugins>

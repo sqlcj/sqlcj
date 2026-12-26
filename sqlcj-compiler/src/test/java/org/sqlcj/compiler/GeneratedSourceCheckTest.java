@@ -466,6 +466,13 @@ class GeneratedSourceCheckTest {
             Paths.get(System.getProperty("java.home"), "bin", "javac").toString()
         );
 
+        // From Java 24 on, javac prints a warning when a library calls the memory
+        // access methods of sun.misc.Unsafe, as Guava does for Error Prone. This
+        // option, which Java 17 does not know, keeps that warning out of the output.
+        if (Runtime.version().feature() >= 24) {
+            command.add("-J--sun-misc-unsafe-memory-access=allow");
+        }
+
         for (String compilerPackage : EXPORTED_COMPILER_PACKAGES) {
             command.add(
                 "-J--add-exports=jdk.compiler/com.sun.tools.javac.%s=ALL-UNNAMED"
