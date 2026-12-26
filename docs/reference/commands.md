@@ -74,6 +74,7 @@ It lists each of these files as `added`, `changed`, or `removed`:
 ```text
 changed /app/src/main/generated/com/example/app/db/repositories/UserRepository.java
 added /app/src/main/generated/com/example/app/db/rows/OrdersRow.java
+changed /app/src/main/generated/com/example/app/db/sqlcj-manifest.txt
 ```
 
 Run `diff` before a build that generates code. After it, there is nothing left to
@@ -206,7 +207,7 @@ All artifacts have the group `org.sqlcj`:
 | `sqlcj-maven-plugin` | The Maven plugin |
 | `sqlcj-gradle-plugin` | The Gradle plugin, with the plugin ID `org.sqlcj` |
 | `sqlcj-compiler` | The command line. The build plugins use it. It is not part of your application. |
-| `sqlcj-bom` | The versions of the other artifacts |
+| `sqlcj-bom` | One [version](#one-version) for dependencies on `sqlcj-runtime`, `sqlcj-spring-boot-starter`, `sqlcj-compiler`, and `sqlcj-maven-plugin` |
 
 `sqlcj-compiler` contains the PostgreSQL JDBC driver, but only for `verify`. Your
 application does not get it, so add `org.postgresql:postgresql` yourself.
@@ -239,4 +240,5 @@ dependencies {
 }
 ```
 
-The BOM does not set the version of a plugin. Write that one yourself.
+The BOM does not set the version of a plugin that you declare under `<plugins>`
+or in the Gradle `plugins` block. Write that one yourself.

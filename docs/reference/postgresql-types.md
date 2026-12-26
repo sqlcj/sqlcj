@@ -117,7 +117,8 @@ empty `@Nullable` too.
 
 These types have no Java type:
 
-- `TIME WITH TIME ZONE` and `TIMETZ`
+- built-in types that the [type table](#type-table) does not list, such as
+  `TIMETZ`, `MONEY`, `XML`, `BIT`, `TSVECTOR`, and `POINT`
 - range types, composite types, and types of extensions such as PostGIS
 - the arrays that [Arrays](#arrays) excludes
 - a domain over one of these types

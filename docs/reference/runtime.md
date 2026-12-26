@@ -49,6 +49,8 @@ UsersRow user = transactions.inTransaction(transaction -> {
 
 - If the callback returns, the transaction is committed. `inTransaction` returns
   the callback's value. `useTransaction` is for a callback without a value.
+- The callback is a `TransactionCallback`, or a `TransactionConsumer` for
+  `useTransaction`. It gets a `JdbcTransaction`.
 - If the callback throws, the transaction is rolled back, and you get the same
   exception. If the rollback fails too, that failure is a suppressed exception
   of yours.
@@ -78,7 +80,7 @@ The first two arguments are names of your choice. They appear in the messages of
 exceptions. The SQL has a `?` for each parameter, and the list has the values in
 the same order. For a `null` value, use `Arrays.asList`.
 
-A query also needs a function that reads one row:
+A query also needs a `RowMapper`, a function that reads one row:
 
 ```java
 long total = executor.queryOne(
@@ -182,6 +184,17 @@ catch a `TransactionConflictException` in one place.
 
 With the Spring Boot starter, you get
 [Spring's exceptions](#spring-exceptions) instead.
+
+## Other classes
+
+The package `org.sqlcj.runtime.type` also has:
+
+- `SqlInterval`, the Java type of an
+  [interval](postgresql-types.md#intervals)
+- `ValueConverter`, the interface for a
+  [type override](postgresql-types.md#type-overrides)
+- `ConvertedValue`, `NotNullColumn`, and `SqlRow`, which only the generated code
+  calls. Do not use them yourself.
 
 ## Spring Boot starter
 
