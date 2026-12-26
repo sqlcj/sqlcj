@@ -6,7 +6,7 @@ import picocli.CommandLine.Spec;
 
 @Command(
     name = "version",
-    description = "Print SQLCJ version"
+    description = "Print sqlcj version"
 )
 public class VersionCommand implements Runnable {
 
