@@ -5929,6 +5929,64 @@ class SqlcjCompilerIntegrationTest {
     }
 
     /**
+     * A byte order mark at the start of a query or schema file changes nothing:
+     * the first query is generated and a later migration still applies.
+     */
+    @Test
+    void shouldGenerateTheSameFilesFromSourcesThatStartWithAByteOrderMark()
+        throws IOException {
+        Path migrations = Files.createDirectories(tempDir.resolve("migrations"));
+
+        Map<Path, String> texts = Map.of(
+            migrations.resolve("V1__users.sql"),
+            """
+                CREATE TABLE users
+                (
+                    id    BIGINT NOT NULL,
+                    email TEXT NOT NULL
+                );
+                """,
+            migrations.resolve("V2__optional_email.sql"),
+            "ALTER TABLE users ALTER COLUMN email DROP NOT NULL;\n",
+            tempDir.resolve("queries.sql"),
+            """
+                -- name: ListUsers :many
+                SELECT id, email
+                FROM users;
+                """
+        );
+
+        Path plainDirectory = tempDir.resolve("generated-plain");
+        Path markedDirectory = tempDir.resolve("generated-marked");
+
+        for (Map.Entry<Path, String> text : texts.entrySet()) {
+            Files.writeString(text.getKey(), text.getValue());
+        }
+
+        generateUsersRepository(
+            List.of(migrations.toString()),
+            tempDir.resolve("queries.sql"),
+            plainDirectory
+        );
+
+        for (Map.Entry<Path, String> text : texts.entrySet()) {
+            Files.writeString(text.getKey(), "\uFEFF" + text.getValue());
+        }
+
+        Path repositoryFile = generateUsersRepository(
+            List.of(migrations.toString()),
+            tempDir.resolve("queries.sql"),
+            markedDirectory
+        );
+
+        assertTrue(
+            Files.readString(repositoryFile).contains("@Nullable String email"),
+            "the marked migration makes the column nullable"
+        );
+        assertEquals(generatedSources(plainDirectory), generatedSources(markedDirectory));
+    }
+
+    /**
      * A MyBatis Migrations {@code scripts} directory describes the schema its
      * migrations leave, because the undo section of each script, which MyBatis
      * never applies, ends what sqlcj reads of it, and because the changelog
