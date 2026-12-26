@@ -44,7 +44,7 @@ gradle --project-dir sqlcj/sqlcj-gradle-plugin publishToMavenLocal
     <dependency>
         <groupId>org.sqlcj</groupId>
         <artifactId>sqlcj-runtime</artifactId>
-        <version>0.1.0-SNAPSHOT</version>
+        <version>0.1.0</version>
     </dependency>
     <dependency>
         <groupId>org.postgresql</groupId>
@@ -62,7 +62,7 @@ gradle --project-dir sqlcj/sqlcj-gradle-plugin publishToMavenLocal
     <plugin>
         <groupId>org.sqlcj</groupId>
         <artifactId>sqlcj-maven-plugin</artifactId>
-        <version>0.1.0-SNAPSHOT</version>
+        <version>0.1.0</version>
         <executions>
             <execution>
                 <goals>
@@ -100,7 +100,7 @@ gradle --project-dir sqlcj/sqlcj-gradle-plugin publishToMavenLocal
     <!-- example: sqlcj-gradle-plugin/src/it/gradle-check/build.gradle.kts -->
 
     ```kotlin
-    id("org.sqlcj") version "0.1.0-SNAPSHOT"
+    id("org.sqlcj") version "0.1.0"
     ```
 
 3. Add your local Maven repository:
@@ -118,7 +118,7 @@ gradle --project-dir sqlcj/sqlcj-gradle-plugin publishToMavenLocal
 
     ```kotlin
     dependencies {
-        implementation("org.sqlcj:sqlcj-runtime:0.1.0-SNAPSHOT")
+        implementation("org.sqlcj:sqlcj-runtime:0.1.0")
         implementation("org.postgresql:postgresql:42.7.15")
     }
     ```
@@ -150,7 +150,7 @@ The starter needs Spring Boot 4. For an older version, see
     <dependency>
         <groupId>org.sqlcj</groupId>
         <artifactId>sqlcj-bom</artifactId>
-        <version>0.1.0-SNAPSHOT</version>
+        <version>0.1.0</version>
         <type>pom</type>
         <scope>import</scope>
     </dependency>
@@ -200,7 +200,7 @@ You need no build tool to generate the code.
 2. Run this in the directory that holds `sqlcj.yaml`:
 
     ```bash
-    java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar generate
+    java -jar sqlcj-compiler-0.1.0.jar generate
     ```
 
     After the build from source, this file is in `sqlcj/sqlcj-compiler/target`.
