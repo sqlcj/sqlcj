@@ -70,16 +70,28 @@ sqlcj supports most common queries, but not all of PostgreSQL. See
 
 | You need | Version | Tested with |
 | --- | --- | --- |
-| Java | 17 or later | |
+| Java | 17 or later | 17, 21, 25 |
 | Maven | 3.8.7 or a later 3.x | 3.8.7, 3.9.16, 3.10.2 |
 | or Gradle | 8.14 or a later 8.x or 9.x | 8.14.8, 9.9.3 |
-| PostgreSQL | | 16 |
+| PostgreSQL | 15 or later | 15, 16, 19 |
 | PostgreSQL JDBC driver | | 42.7.15 |
-| Spring Boot, only for the starter | 4 | 4.0.9, 4.1.2 |
+| Spring Boot, only for the starter | 4 | 4.0.11, 4.1.4, 4.2.1 |
 
 > [!NOTE]
 > sqlcj is pre-release. Until version 0.1.0 is published, you
 > [build it from source](installation.md#build-sqlcj-from-source).
+
+## Stability
+
+Until version 1.0, sqlcj can still change:
+
+- A patch release, such as 0.1.1, keeps everything that these pages describe.
+- A minor release, such as 0.2.0, can change it. The
+  [changelog](https://github.com/sqlcj/sqlcj/blob/master/CHANGELOG.md) marks each
+  change that can break your code or your build as **breaking**.
+
+So write an exact version of sqlcj in your build, and read the changelog before
+you update.
 
 ## Next steps
 

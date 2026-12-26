@@ -12,6 +12,10 @@ the results and the parameters from your [schema files](schema-input.md). If it
 rejects a query, the message says why. You can always run [your own
 SQL](runtime.md#your-own-sql) next to the generated code.
 
+sqlcj reads SQL with the grammar of PostgreSQL 18, whatever version your server
+has. It rejects syntax that is new in PostgreSQL 19. It accepts syntax that is
+newer than your server, and the server then rejects the query.
+
 ## Sources
 
 You can read from:

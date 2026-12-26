@@ -135,8 +135,9 @@ public class SqlcjConfiguration {
 
 - Name each repository in `@Import`, or return it from a `@Bean` method. A
   component scan does not find them.
-- `ExceptionTranslatingQueryExecutor` is part of the starter. Use the
-  configuration above if you have the starter and
+- `ExceptionTranslatingQueryExecutor` is part of the starter, in the package
+  `org.sqlcj.spring.boot.autoconfigure`. Use the configuration above if you have
+  the starter and
   [turned it off](../reference/runtime.md#when-the-starter-does-nothing).
 - In Spring Boot 3 or Spring without Boot, depend on `sqlcj-runtime` and
   Spring's JDBC support instead, and return the `JdbcQueryExecutor` directly.

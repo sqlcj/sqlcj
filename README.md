@@ -1,4 +1,4 @@
-# sqlcj
+# sqlcj: SQL compiler for Java
 
 [![Tests](https://github.com/sqlcj/sqlcj/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/sqlcj/sqlcj/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
@@ -39,8 +39,11 @@ from your `users` table.
 
 ## Install
 
-You need Java 17 or later. sqlcj is not published yet: until version 0.1.0,
-first [build it from source](docs/installation.md#build-sqlcj-from-source).
+You need Java 17 or later and PostgreSQL 15 or later.
+[Requirements](docs/index.md#requirements) lists all versions.
+
+sqlcj is not published yet: until version 0.1.0, first
+[build it from source](docs/installation.md#build-sqlcj-from-source).
 
 Then follow the part for your project. After that, you write a `sqlcj.yaml` and
 your SQL files, as the
