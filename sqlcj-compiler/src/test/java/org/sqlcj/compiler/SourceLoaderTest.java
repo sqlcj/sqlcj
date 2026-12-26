@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -531,6 +532,52 @@ class SourceLoaderTest {
                 PosixFilePermissions.fromString("rwx------")
             );
         }
+    }
+
+    @Test
+    void shouldLoadAQueryFileThatDoesNotExistFromItsGivenText() throws IOException {
+        Path schema = write("schema.sql", table("users"));
+        Path queries = tempDir.resolve("queries.sql");
+
+        List<Source> sources = sourceLoader.load(
+            config(new SqlConfig("Users", schema.toString(), queries.toString())),
+            Map.of(queries, "-- name: ListUsers :many\nSELECT id FROM users;\n")
+        );
+
+        assertTrue(Files.notExists(queries));
+        assertEquals(queries, sources.get(0).queriesPath());
+        assertEquals(List.of("ListUsers"), names(sources.get(0)));
+        assertEquals(table("users"), schemaOf(sources.get(0)));
+    }
+
+    @Test
+    void shouldLoadAMigrationOfADirectoryFromItsGivenText() throws IOException {
+        Path migrations = directory("migrations");
+
+        writeIn(migrations, "V10__ten.sql", table("ten"));
+        writeIn(migrations, "V2__two.sql", table("two"));
+        writeIn(migrations, "V1__one.sql", table("one"));
+
+        Path queries = write("queries.sql", "-- name: ListOne :many\nSELECT id FROM one;\n");
+
+        List<Source> sources = sourceLoader.load(
+            config(new SqlConfig("One", migrations.toString(), queries.toString())),
+            Map.of(
+                migrations.resolve("V2__two.sql"),
+                table("given"),
+                migrations.resolve("V3__unlisted.sql"),
+                table("unlisted")
+            )
+        );
+
+        assertEquals(
+            List.of(
+                new SchemaFile(migrations.resolve("V1__one.sql"), table("one")),
+                new SchemaFile(migrations.resolve("V2__two.sql"), table("given")),
+                new SchemaFile(migrations.resolve("V10__ten.sql"), table("ten"))
+            ),
+            sources.get(0).schemaFiles()
+        );
     }
 
     private String schemaOf(Source source) {

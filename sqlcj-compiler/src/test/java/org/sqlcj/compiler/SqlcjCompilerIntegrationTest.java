@@ -4,6 +4,7 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -7550,6 +7551,137 @@ class SqlcjCompilerIntegrationTest {
             exception.details()
         );
         assertEquals(text, exception.getMessage());
+    }
+
+    /** A range is one of the given text, not of the file on disk it stands in for. */
+    @Test
+    void shouldReportTheRangeOfAnUnknownColumnInTheGivenText() throws IOException {
+        Path project = Files.createDirectory(tempDir.resolve("project"));
+        Path configFile = project.resolve("sqlcj.yaml");
+        Path queriesFile = tempDir.resolve("queries.sql");
+        String saved = "-- name: ListUsers :many\nSELECT id\nFROM users\nWHERE id > 100000;\n";
+        String unsaved = "\r\n-- name: ListUsers :many\r\nSELECT id,\r\n       nmae\r\nFROM users;\r\n";
+
+        usersSchema();
+        Files.writeString(queriesFile, saved);
+        Files.writeString(
+            configFile,
+            """
+                version: "1"
+
+                sql:
+                  - name: Users
+                    schema: ../users-schema.sql
+                    queries: ../queries.sql
+
+                java:
+                  out: generated
+                  package: generated
+                """
+        );
+
+        Config config = new YamlConfigLoader().load(configFile);
+        SqlcjCompiler compiler = new SqlcjCompiler();
+
+        assertEquals(1, compiler.analyze(config, configFile).size());
+
+        org.sqlcj.diagnostic.Diagnostic diagnostic = onlyDiagnosticOfAnalysis(
+            () -> compiler.analyze(
+                config,
+                configFile,
+                Map.of(Path.of(queriesFile.toUri()), unsaved)
+            )
+        );
+        SourceRange range = diagnostic.range();
+
+        assertEquals(new SourceRange(4, 8, 4, 12), range);
+        assertEquals("nmae", textOf(unsaved, range));
+        assertEquals("d > ", textOf(saved, range));
+        assertEquals(queriesFile, diagnostic.file());
+        assertEquals(2, diagnostic.line());
+    }
+
+    /** The texts of one analysis are not those of the next. */
+    @Test
+    void shouldReadTheFileOnDiskAgainAfterAnAnalysisOfAGivenText() throws IOException {
+        Path queriesFile = tempDir.resolve("queries.sql");
+        String saved = "-- name: ListUsers :many\nSELECT nmae FROM users;\n";
+
+        Files.writeString(queriesFile, saved);
+
+        Config config = usersConfig(usersSchema(), queriesFile, tempDir.resolve("generated"));
+        SqlcjCompiler compiler = new SqlcjCompiler();
+
+        List<AnalyzedSource> analyzed = compiler.analyze(
+            config,
+            configFile(),
+            Map.of(queriesFile, "\n\n" + saved.replace("nmae", "name"))
+        );
+
+        assertEquals(1, analyzed.size());
+        assertEquals(1, analyzed.get(0).group().queries().size());
+
+        org.sqlcj.diagnostic.Diagnostic diagnostic = onlyDiagnosticOfAnalysis(
+            () -> compiler.analyze(config, configFile())
+        );
+
+        assertEquals("nmae", textOf(saved, diagnostic.range()));
+        assertEquals(queriesFile, diagnostic.file());
+    }
+
+    /** An unsaved migration is checked against the saved queries. */
+    @Test
+    void shouldReportAQueryThatAGivenMigrationBreaks() throws IOException {
+        Path migrations = Files.createDirectory(tempDir.resolve("migrations"));
+        Path rename = migrations.resolve("V2__rename.sql");
+        Path queriesFile = tempDir.resolve("queries.sql");
+        String queries = "-- name: ListUsers :many\nSELECT id, name FROM users;\n";
+
+        Files.writeString(
+            migrations.resolve("V1__users.sql"),
+            "CREATE TABLE users (id BIGINT NOT NULL, name TEXT);\n"
+        );
+        Files.writeString(rename, "ALTER TABLE users ADD COLUMN email TEXT;\n");
+        Files.writeString(queriesFile, queries);
+
+        Config config = usersConfig(migrations, queriesFile, tempDir.resolve("generated"));
+        SqlcjCompiler compiler = new SqlcjCompiler();
+
+        assertEquals(1, compiler.analyze(config, configFile()).size());
+
+        org.sqlcj.diagnostic.Diagnostic diagnostic = onlyDiagnosticOfAnalysis(
+            () -> compiler.analyze(
+                config,
+                configFile(),
+                Map.of(rename, "ALTER TABLE users RENAME COLUMN name TO full_name;\n")
+            )
+        );
+
+        assertEquals("name", textOf(queries, diagnostic.range()));
+        assertEquals(new SourceRange(2, 12, 2, 16), diagnostic.range());
+        assertEquals(queriesFile, diagnostic.file());
+    }
+
+    /** The one diagnostic an analysis is rejected with. */
+    private org.sqlcj.diagnostic.Diagnostic onlyDiagnosticOfAnalysis(Executable analysis) {
+        List<org.sqlcj.diagnostic.Diagnostic> details = assertThrows(
+            CompilationException.class,
+            analysis
+        ).details();
+
+        assertEquals(1, details.size());
+
+        return details.get(0);
+    }
+
+    /** What a range of one line cuts out of a text. */
+    private String textOf(String text, SourceRange range) {
+        assertEquals(range.startLine(), range.endLine());
+
+        return text.lines()
+            .toList()
+            .get(range.startLine() - 1)
+            .substring(range.startColumn() - 1, range.endColumn() - 1);
     }
 
     /** The one diagnostic a users query source is rejected with. */

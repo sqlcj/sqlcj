@@ -140,7 +140,22 @@ public final class SqlcjCompiler {
      * generates anything nor looks at the output directory.
      */
     public List<AnalyzedSource> analyze(Config config, Path configFile) {
-        List<Source> sources = sourceLoader.load(config);
+        return analyze(config, configFile, Map.of());
+    }
+
+    /**
+     * Analyzes as {@link #analyze(Config, Path)} does, with the given texts in
+     * place of the files they belong to, such as the unsaved text of an editor.
+     * Every other file is read from disk.
+     *
+     * @param texts the text of each query or schema file by its path, which is
+     *     absolute and normalized, as the configuration loader makes the
+     *     configured ones. The file itself need not exist. A text for a path
+     *     that is no source of this configuration is ignored, and that includes
+     *     a migration its directory does not list.
+     */
+    public List<AnalyzedSource> analyze(Config config, Path configFile, Map<Path, String> texts) {
+        List<Source> sources = sourceLoader.load(config, texts);
         List<QueryGroupModel> groups = analyzeSources(sources, config, configFile);
         List<AnalyzedSource> analyzed = new ArrayList<>(sources.size());
 
