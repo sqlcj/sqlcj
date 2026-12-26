@@ -1,10 +1,12 @@
 import java.io.StringReader
 import javax.xml.parsers.DocumentBuilderFactory
+import org.gradle.plugin.compatibility.compatibility
 import org.xml.sax.InputSource
 
 plugins {
-    `java-gradle-plugin`
-    `maven-publish`
+    // Applies 'java-gradle-plugin' and 'maven-publish' too, and adds the
+    // sources and Javadoc JARs.
+    id("com.gradle.plugin-publish") version "2.2.1"
 }
 
 /**
@@ -72,12 +74,81 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 gradlePlugin {
+    website = "https://sqlcj.org"
+    vcsUrl = "https://github.com/sqlcj/sqlcj"
+
     plugins {
         create("sqlcj") {
             id = "org.sqlcj"
             implementationClass = "org.sqlcj.gradle.SqlcjPlugin"
+            displayName = "sqlcj"
+            description = "Generates type-safe Java code from your PostgreSQL queries during the build"
+            tags = listOf("sql", "postgresql", "java", "jdbc", "codegen")
+
+            compatibility {
+                features {
+                    configurationCache = true
+                }
+            }
         }
     }
+}
+
+// The same metadata as the reactor's POM, in the plugin's POM and its marker's.
+publishing {
+    publications.withType<MavenPublication>().configureEach {
+        pom {
+            name = "sqlcj gradle plugin"
+            description = "Gradle plugin that generates Java sources from SQL queries during the build"
+            url = "https://sqlcj.org"
+
+            licenses {
+                license {
+                    name = "The Apache License, Version 2.0"
+                    url = "https://www.apache.org/licenses/LICENSE-2.0.txt"
+                    distribution = "repo"
+                }
+            }
+
+            organization {
+                name = "sqlcj"
+                url = "https://github.com/sqlcj"
+            }
+
+            developers {
+                developer {
+                    name = "Ömer Said Çengel"
+                    organization = "sqlcj"
+                    organizationUrl = "https://github.com/sqlcj"
+                }
+            }
+
+            scm {
+                connection = "scm:git:https://github.com/sqlcj/sqlcj.git"
+                developerConnection = "scm:git:ssh://git@github.com/sqlcj/sqlcj.git"
+                url = "https://github.com/sqlcj/sqlcj"
+            }
+        }
+    }
+}
+
+// Only when a key is named, because useGpgCmd() otherwise signs with the
+// default key.
+if (providers.gradleProperty("signing.gnupg.keyName").isPresent) {
+    apply(plugin = "signing")
+
+    configure<SigningExtension> {
+        useGpgCmd()
+    }
+}
+
+tasks.withType<Jar>().configureEach {
+    metaInf.from(layout.projectDirectory.file("../LICENSE"))
+}
+
+// Every check but the one that asks for a comment on everything.
+tasks.withType<Javadoc>().configureEach {
+    (options as StandardJavadocDocletOptions).addBooleanOption("Xdoclint:all,-missing", true)
 }
 
 // The plugin reads its own version at run time, to default the sqlcj command
