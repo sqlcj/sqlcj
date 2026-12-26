@@ -32,7 +32,7 @@ The public surfaces are:
 - the [supported versions](docs/index.md#requirements) of Java, Maven, Gradle,
   Spring Boot, and PostgreSQL.
 
-## Unreleased
+## 0.1.0 - 2026-12-27
 
 ### Added
 

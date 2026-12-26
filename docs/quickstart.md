@@ -15,8 +15,7 @@ You need:
 
 ## Add sqlcj to your build
 
-First [build sqlcj from source](installation.md#build-sqlcj-from-source). Then
-follow the part for [Maven](installation.md#maven) or
+Follow the part for [Maven](installation.md#maven) or
 [Gradle](installation.md#gradle). This page shows the `sqlcj.yaml` and the SQL
 files that those parts ask for.
 
