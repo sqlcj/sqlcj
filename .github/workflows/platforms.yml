@@ -66,9 +66,6 @@ jobs:
           cache: maven
           cache-dependency-path: pom.xml
 
-      - name: Install pg-parser from the pinned commit
-        uses: ./.github/actions/install-pg-parser
-
       - name: Record the reactor's version and the directory outside the tree
         run: |
           # Git Bash reports RUNNER_TEMP with backslashes, which 'javac' reads

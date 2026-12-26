@@ -29,13 +29,7 @@
         <jspecify.version>1.0.1</jspecify.version>
         <picocli.version>4.7.7</picocli.version>
         <jackson.version>3.3.1</jackson.version>
-        <!--
-            PostgreSQL's own parser. Until its release replaces these two
-            properties, CI and contributors install the library from the pinned
-            commit of https://github.com/sqlcj/pg-parser; see CONTRIBUTING.md.
-        -->
-        <pg-parser.version>18.1.0-SNAPSHOT</pg-parser.version>
-        <pg-parser.commit>e6942b5cbe21ff2f3b4b5649e55379daab3c9ce3</pg-parser.commit>
+        <pg-parser.version>18.1.0</pg-parser.version>
         <junit.version>6.1.3</junit.version>
         <h2.version>2.6.260</h2.version>
         <testcontainers.version>1.21.4</testcontainers.version>
