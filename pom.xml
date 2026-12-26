@@ -132,6 +132,24 @@
     </dependencies>
 
     <build>
+        <!--
+            Declaring any resource replaces Maven's default, so the default
+            directory is repeated. The license is read from the repository's
+            root, which is the parent directory of every module that inherits
+            this.
+        -->
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/..</directory>
+                <includes>
+                    <include>LICENSE</include>
+                </includes>
+                <targetPath>META-INF</targetPath>
+            </resource>
+        </resources>
         <pluginManagement>
             <plugins>
                 <plugin>
