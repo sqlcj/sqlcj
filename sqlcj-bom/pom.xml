@@ -17,6 +17,34 @@
 
     <name>sqlcj bom</name>
     <description>Bill of materials that keeps every sqlcj artifact at one version</description>
+    <url>https://sqlcj.org</url>
+
+    <licenses>
+        <license>
+            <name>The Apache License, Version 2.0</name>
+            <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
+
+    <organization>
+        <name>sqlcj</name>
+        <url>https://github.com/sqlcj</url>
+    </organization>
+
+    <developers>
+        <developer>
+            <name>Ömer Said Çengel</name>
+            <organization>sqlcj</organization>
+            <organizationUrl>https://github.com/sqlcj</organizationUrl>
+        </developer>
+    </developers>
+
+    <scm>
+        <connection>scm:git:https://github.com/sqlcj/sqlcj.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/sqlcj/sqlcj.git</developerConnection>
+        <url>https://github.com/sqlcj/sqlcj</url>
+    </scm>
 
     <dependencyManagement>
         <dependencies>
@@ -63,4 +91,65 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!--
+            The reactor's release build, repeated because this module inherits
+            nothing. It has no sources or Javadoc to attach. Keep it equal to
+            the reactor's.
+        -->
+        <profile>
+            <id>release</id>
+            <properties>
+                <central.skipUpload>true</central.skipUpload>
+            </properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.cyclonedx</groupId>
+                        <artifactId>cyclonedx-maven-plugin</artifactId>
+                        <version>2.9.3</version>
+                        <configuration>
+                            <outputFormat>json</outputFormat>
+                            <includeProvidedScope>false</includeProvidedScope>
+                        </configuration>
+                        <executions>
+                            <execution>
+                                <id>attach-bill-of-materials</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>makeBom</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.8</version>
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.12.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                            <autoPublish>false</autoPublish>
+                            <skipUpload>${central.skipUpload}</skipUpload>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>
