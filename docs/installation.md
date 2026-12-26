@@ -22,16 +22,11 @@ sqlcj is not published yet, so you build it once from source, whichever way you
 choose. Run this outside your project:
 
 ```bash
-git clone https://github.com/sqlcj/pg-parser.git
-git -C pg-parser checkout e6942b5cbe21ff2f3b4b5649e55379daab3c9ce3
-(cd pg-parser && ./mvnw install -DskipTests)
-
 git clone https://github.com/sqlcj/sqlcj.git
 mvn -f sqlcj/pom.xml install -DskipTests "-Dinvoker.skip=true"
 ```
 
-This step needs Maven, also when your own project uses Gradle. It also needs a
-recent JDK: 17.0.19 or later, or 21.0.8 or later.
+This step needs Maven, also when your own project uses Gradle.
 
 For a Gradle project, install the Gradle plugin too:
 

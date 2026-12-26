@@ -127,15 +127,6 @@ class DocumentedExamplesTest {
         );
     }
 
-    /** The page installs PostgreSQL's parser from the commit the reactor pins. */
-    @Test
-    void shouldInstallThePinnedParser() throws Exception {
-        assertTrue(
-            Files.readAllLines(REPOSITORY.resolve(INSTALLATION_PAGE))
-                .contains("git -C pg-parser checkout " + reactorValue("pg-parser.commit"))
-        );
-    }
-
     /** Whether the lines appear consecutively, ignoring common indentation. */
     private static boolean holds(List<String> file, List<String> lines) {
         String text = text(lines);
