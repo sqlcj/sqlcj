@@ -165,10 +165,9 @@ libraries on its class path:
 
 Then create a repository from your `DataSource`:
 
-<!-- example: sqlcj-maven-plugin/src/it/quickstart/src/main/java/com/example/app/App.java -->
+<!-- example: sqlcj-maven-plugin/src/it/quickstart/src/test/java/com/example/app/AppTest.java -->
 ```java
-UserRepository userRepository =
-    new UserRepository(new JdbcQueryExecutor(dataSource));
+UserRepository userRepository = new UserRepository(new JdbcQueryExecutor(dataSource));
 ```
 
 ## Documentation
