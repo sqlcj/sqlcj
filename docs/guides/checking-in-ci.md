@@ -120,9 +120,9 @@ result. Commit `sqlcj-manifest.txt` too, because `diff` compares it as well.
 The command line does the same:
 
 ```bash
-java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar check
-java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar diff
-java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar verify
+java -jar sqlcj-compiler-0.1.0.jar check
+java -jar sqlcj-compiler-0.1.0.jar diff
+java -jar sqlcj-compiler-0.1.0.jar verify
 ```
 
 All three exit with `1` for an error. `diff` exits with `3` if the code is out of

@@ -16,24 +16,6 @@ Choose the way that fits your project:
 
 See [Requirements](index.md#requirements) for the versions you need.
 
-## Build sqlcj from source
-
-sqlcj is not published yet, so you build it once from source, whichever way you
-choose. Run this outside your project:
-
-```bash
-git clone https://github.com/sqlcj/sqlcj.git
-mvn -f sqlcj/pom.xml install -DskipTests "-Dinvoker.skip=true"
-```
-
-This step needs Maven, also when your own project uses Gradle.
-
-For a Gradle project, install the Gradle plugin too:
-
-```bash
-gradle --project-dir sqlcj/sqlcj-gradle-plugin publishToMavenLocal
-```
-
 ## Maven
 
 1. Add two dependencies to `pom.xml`, the sqlcj runtime and the PostgreSQL driver:
@@ -44,7 +26,7 @@ gradle --project-dir sqlcj/sqlcj-gradle-plugin publishToMavenLocal
     <dependency>
         <groupId>org.sqlcj</groupId>
         <artifactId>sqlcj-runtime</artifactId>
-        <version>0.1.0-SNAPSHOT</version>
+        <version>0.1.0</version>
     </dependency>
     <dependency>
         <groupId>org.postgresql</groupId>
@@ -62,7 +44,7 @@ gradle --project-dir sqlcj/sqlcj-gradle-plugin publishToMavenLocal
     <plugin>
         <groupId>org.sqlcj</groupId>
         <artifactId>sqlcj-maven-plugin</artifactId>
-        <version>0.1.0-SNAPSHOT</version>
+        <version>0.1.0</version>
         <executions>
             <execution>
                 <goals>
@@ -83,49 +65,37 @@ gradle --project-dir sqlcj/sqlcj-gradle-plugin publishToMavenLocal
 
 ## Gradle
 
-1. Put this at the top of `settings.gradle.kts`, so that Gradle finds the plugin
-    you installed:
-
-    ```kotlin
-    pluginManagement {
-        repositories {
-            mavenLocal()
-            gradlePluginPortal()
-        }
-    }
-    ```
-
-2. In `build.gradle.kts`, add the plugin to the `plugins` block:
+1. In `build.gradle.kts`, add the plugin to the `plugins` block. Gradle loads it
+    from the Gradle Plugin Portal:
 
     <!-- example: sqlcj-gradle-plugin/src/it/gradle-check/build.gradle.kts -->
 
     ```kotlin
-    id("org.sqlcj") version "0.1.0-SNAPSHOT"
+    id("org.sqlcj") version "0.1.0"
     ```
 
-3. Add your local Maven repository:
+2. Add Maven Central, where the libraries come from:
 
     ```kotlin
     repositories {
-        mavenLocal()
         mavenCentral()
     }
     ```
 
-4. Add the sqlcj runtime and the PostgreSQL driver:
+3. Add the sqlcj runtime and the PostgreSQL driver:
 
     <!-- example: sqlcj-gradle-plugin/src/it/gradle-check/build.gradle.kts -->
 
     ```kotlin
     dependencies {
-        implementation("org.sqlcj:sqlcj-runtime:0.1.0-SNAPSHOT")
+        implementation("org.sqlcj:sqlcj-runtime:0.1.0")
         implementation("org.postgresql:postgresql:42.7.15")
     }
     ```
 
-5. Write your [`sqlcj.yaml` and SQL files](quickstart.md#configure-sqlcj).
+4. Write your [`sqlcj.yaml` and SQL files](quickstart.md#configure-sqlcj).
 
-6. Generate the code and compile it:
+5. Generate the code and compile it:
 
     ```bash
     gradle classes
@@ -150,7 +120,7 @@ The starter needs Spring Boot 4. For an older version, see
     <dependency>
         <groupId>org.sqlcj</groupId>
         <artifactId>sqlcj-bom</artifactId>
-        <version>0.1.0-SNAPSHOT</version>
+        <version>0.1.0</version>
         <type>pom</type>
         <scope>import</scope>
     </dependency>
@@ -197,20 +167,20 @@ You need no build tool to generate the code.
 
 1. Write your [`sqlcj.yaml` and SQL files](quickstart.md#configure-sqlcj).
 
-2. Run this in the directory that holds `sqlcj.yaml`:
+2. Download
+    [sqlcj-compiler-0.1.0.jar](https://repo1.maven.org/maven2/org/sqlcj/sqlcj-compiler/0.1.0/sqlcj-compiler-0.1.0.jar)
+    into the directory that holds `sqlcj.yaml`, and run this there:
 
     ```bash
-    java -jar sqlcj-compiler-0.1.0-SNAPSHOT.jar generate
+    java -jar sqlcj-compiler-0.1.0.jar generate
     ```
-
-    After the build from source, this file is in `sqlcj/sqlcj-compiler/target`.
 
     [Command line](reference/commands.md#command-line) lists the other commands.
 
 3. Compile the generated code together with your own. Your application needs
-    three libraries on its class path:
+    three libraries from Maven Central on its class path:
 
-    - `sqlcj-runtime`, which is in `sqlcj/sqlcj-runtime/target`
+    - `org.sqlcj:sqlcj-runtime`
     - `org.jspecify:jspecify`
     - the PostgreSQL driver, `org.postgresql:postgresql`
 

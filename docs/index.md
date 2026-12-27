@@ -77,10 +77,6 @@ sqlcj supports most common queries, but not all of PostgreSQL. See
 | PostgreSQL JDBC driver | | 42.7.15 |
 | Spring Boot, only for the starter | 4 | 4.0.11, 4.1.4, 4.2.1 |
 
-> [!NOTE]
-> sqlcj is pre-release. Until version 0.1.0 is published, you
-> [build it from source](installation.md#build-sqlcj-from-source).
-
 ## Stability
 
 Until version 1.0, sqlcj can still change:
