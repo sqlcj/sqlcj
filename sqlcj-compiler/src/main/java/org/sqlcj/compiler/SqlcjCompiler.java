@@ -4,8 +4,12 @@ import org.sqlcj.analysis.ParameterGroups;
 import org.sqlcj.analysis.QueryAnalyzer;
 import org.sqlcj.analysis.QueryGroupModel;
 import org.sqlcj.analysis.QueryModel;
+import org.sqlcj.analysis.UnknownColumnException;
 import org.sqlcj.config.Config;
 import org.sqlcj.config.ConfigurationException;
+import org.sqlcj.config.SqlConfig;
+import org.sqlcj.diagnostic.Diagnostic;
+import org.sqlcj.diagnostic.SourceRange;
 import org.sqlcj.generator.CodeGenerator;
 import org.sqlcj.generator.GeneratedFile;
 import org.sqlcj.generator.JavaCodeGenerator;
@@ -18,6 +22,7 @@ import org.sqlcj.schema.parser.DdlSchemaParser;
 import org.sqlcj.schema.parser.SchemaParseException;
 import org.sqlcj.schema.parser.SchemaParser;
 import org.sqlcj.sql.ParsedSql;
+import org.sqlcj.sql.SourcePositions;
 import org.sqlcj.sql.SqlParseException;
 import org.sqlcj.sql.SqlParser;
 
@@ -136,7 +141,22 @@ public final class SqlcjCompiler {
      * generates anything nor looks at the output directory.
      */
     public List<AnalyzedSource> analyze(Config config, Path configFile) {
-        List<Source> sources = sourceLoader.load(config);
+        return analyze(config, configFile, Map.of());
+    }
+
+    /**
+     * Analyzes as {@link #analyze(Config, Path)} does, with the given texts in
+     * place of the files they belong to, such as the unsaved text of an editor.
+     * Every other file is read from disk.
+     *
+     * @param texts the text of each query or schema file by its path, which is
+     *     absolute and normalized, as the configuration loader makes the
+     *     configured ones. The file itself need not exist. A text for a path
+     *     that is no source of this configuration is ignored, and that includes
+     *     a migration its directory does not list.
+     */
+    public List<AnalyzedSource> analyze(Config config, Path configFile, Map<Path, String> texts) {
+        List<Source> sources = sourceLoader.load(config, texts);
         List<QueryGroupModel> groups = analyzeSources(sources, config, configFile);
         List<AnalyzedSource> analyzed = new ArrayList<>(sources.size());
 
@@ -151,6 +171,62 @@ public final class SqlcjCompiler {
         }
 
         return List.copyOf(analyzed);
+    }
+
+    /**
+     * The generated method of every query that has one, in configuration order
+     * and then source order. The names follow from the configuration and the
+     * query headers alone, so no schema file is read, and an error in the schema
+     * or in the SQL of a query leaves the list as it is. An entry whose query
+     * file cannot be read adds nothing, and neither does a query whose header is
+     * rejected or whose name yields no Java name.
+     *
+     * @param texts as {@link #analyze(Config, Path, Map)} takes them
+     */
+    public List<QueryMethod> queryMethods(Config config, Map<Path, String> texts) {
+        List<QueryMethod> methods = new ArrayList<>();
+
+        for (SqlConfig entry : config.sql()) {
+            List<Query> queries;
+
+            try {
+                queries = sourceLoader.loadQueries(entry, texts).queries();
+            } catch (CompilationException e) {
+                continue;
+            }
+
+            for (Query query : queries) {
+                queryMethod(config, entry, query).ifPresent(methods::add);
+            }
+        }
+
+        return List.copyOf(methods);
+    }
+
+    private static Optional<QueryMethod> queryMethod(Config config, SqlConfig entry, Query query) {
+        Path repository;
+        String method;
+
+        try {
+            repository = new JavaCodeGenerator(config.packageName(entry)).repositoryPath(entry.name());
+            method = JavaCodeGenerator.methodName(query.name());
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+
+        return Optional.of(
+            new QueryMethod(
+                Path.of(entry.queries()).toAbsolutePath().normalize(),
+                new SourceRange(
+                    query.line(),
+                    query.nameColumn(),
+                    query.line(),
+                    query.nameColumn() + query.name().length()
+                ),
+                Path.of(config.java().out()).resolve(repository).toAbsolutePath().normalize(),
+                method
+            )
+        );
     }
 
     /**
@@ -352,7 +428,7 @@ public final class SqlcjCompiler {
         TypeOverrideResolver typeOverrides,
         BiFunction<Query, Schema, QueryModel> analysis
     ) {
-        List<String> diagnostics = new ArrayList<>();
+        List<Diagnostic> diagnostics = new ArrayList<>();
         List<QueryGroupModel> groups = new ArrayList<>(sources.size());
 
         for (int index = 0; index < sources.size(); index++) {
@@ -366,9 +442,9 @@ public final class SqlcjCompiler {
                     throw e;
                 }
 
-                diagnostics.addAll(e.diagnostics());
+                diagnostics.addAll(e.details());
 
-                throw new CompilationException(diagnostics);
+                throw CompilationException.of(diagnostics);
             }
 
             schema = schema.withOverrides(typeOverrides.effective(index, schema));
@@ -379,7 +455,7 @@ public final class SqlcjCompiler {
         typeOverrides.requireKnown();
 
         if (!diagnostics.isEmpty()) {
-            throw new CompilationException(diagnostics);
+            throw CompilationException.of(diagnostics);
         }
 
         return groups;
@@ -481,13 +557,17 @@ public final class SqlcjCompiler {
                 : 0;
 
             if (line == 0) {
-                throw new CompilationException(
-                    "Invalid schema source %s: %s".formatted(schemaFile.path(), reason(e)),
+                throw CompilationException.of(
+                    located(
+                        schemaFile.path(),
+                        0,
+                        "Invalid schema source %s: %s".formatted(schemaFile.path(), reason(e))
+                    ),
                     e
                 );
             }
 
-            throw new CompilationException(
+            throw CompilationException.of(
                 located(schemaFile.path(), line, "Invalid schema source: " + reason(e)),
                 e
             );
@@ -511,23 +591,20 @@ public final class SqlcjCompiler {
     private QueryGroupModel analyze(
         Source source,
         Schema schema,
-        List<String> diagnostics,
+        List<Diagnostic> diagnostics,
         Path configFile,
         BiFunction<Query, Schema, QueryModel> analysis
     ) {
         List<QueryModel> queries = new ArrayList<>(source.queries().size());
         List<Query> analyzed = new ArrayList<>(source.queries().size());
-        List<Rejection> rejections = new ArrayList<>();
+        List<Diagnostic> rejections = new ArrayList<>();
 
         for (QueryRejection rejection : source.rejections()) {
             rejections.add(
-                new Rejection(
+                located(
+                    source.queriesPath(),
                     rejection.line(),
-                    located(
-                        source.queriesPath(),
-                        rejection.line(),
-                        "Invalid query source: " + rejection.reason()
-                    )
+                    "Invalid query source: " + rejection.reason()
                 )
             );
         }
@@ -537,17 +614,15 @@ public final class SqlcjCompiler {
                 queries.add(analysis.apply(query, schema));
                 analyzed.add(query);
             } catch (RuntimeException e) {
-                rejections.add(new Rejection(query.line(), analysisRejection(source, query, e)));
+                rejections.add(analysisRejection(source, query, e));
             }
         }
 
         rejections.addAll(parameterGroupRejections(source, queries, analyzed));
 
-        rejections.sort(Comparator.comparingInt(Rejection::line));
+        rejections.sort(Comparator.comparingInt(Diagnostic::line));
 
-        for (Rejection rejection : rejections) {
-            diagnostics.add(rejection.diagnostic());
-        }
+        diagnostics.addAll(rejections);
 
         return new QueryGroupModel(
             source.name(),
@@ -598,29 +673,26 @@ public final class SqlcjCompiler {
      * parameter groups, each located at the header line of the query whose use
      * conflicts, which is the later of the two.
      */
-    private List<Rejection> parameterGroupRejections(
+    private List<Diagnostic> parameterGroupRejections(
         Source source,
         List<QueryModel> queries,
         List<Query> analyzed
     ) {
-        List<Rejection> rejections = new ArrayList<>();
+        List<Diagnostic> rejections = new ArrayList<>();
 
         for (ParameterGroups.Conflict conflict : parameterGroups.conflicts(queries)) {
             Query query = analyzed.get(conflict.query());
             Query earlier = analyzed.get(conflict.earlierQuery());
 
             rejections.add(
-                new Rejection(
+                located(
+                    source.queriesPath(),
                     query.line(),
-                    located(
-                        source.queriesPath(),
-                        query.line(),
-                        "Invalid query '%s': %s"
-                            .formatted(
-                                query.name(),
-                                conflict.reason(earlier.name(), earlier.line())
-                            )
-                    )
+                    "Invalid query '%s': %s"
+                        .formatted(
+                            query.name(),
+                            conflict.reason(earlier.name(), earlier.line())
+                        )
                 )
             );
         }
@@ -631,9 +703,10 @@ public final class SqlcjCompiler {
     /**
      * The diagnostic of one rejected query, located at its header line, which
      * reports a parse or analysis failure in SQL terms and a failure sqlcj did
-     * not foresee as that query's internal error.
+     * not foresee as that query's internal error. An unknown column carries the
+     * range of its name too.
      */
-    private String analysisRejection(Source source, Query query, RuntimeException e) {
+    private Diagnostic analysisRejection(Source source, Query query, RuntimeException e) {
         if (!isDiagnostic(e)) {
             return located(
                 source.queriesPath(),
@@ -643,20 +716,51 @@ public final class SqlcjCompiler {
             );
         }
 
-        return located(
-            source.queriesPath(),
+        return new Diagnostic(
+            source.queriesPath().toAbsolutePath(),
             query.line(),
+            e instanceof UnknownColumnException unknown
+                ? range(query, unknown.start(), unknown.end())
+                : null,
             "Invalid query '%s': %s".formatted(query.name(), reason(e))
         );
     }
 
     /**
-     * One diagnostic of a source line, which begins with the absolute path of
-     * the source and the line, the form IDE terminals and CI log viewers turn
-     * into a link to the file.
+     * The range of the source file that two character offsets of one query's
+     * SQL stand for, and {@code null} for a query that does not know where its
+     * SQL begins. The SQL keeps the lines of its source, so only its first line
+     * begins at another column there.
      */
-    private String located(Path path, int line, String diagnostic) {
-        return "%s:%d: %s".formatted(path.toAbsolutePath(), line, diagnostic);
+    private SourceRange range(Query query, int start, int end) {
+        if (query.sqlLine() == 0) {
+            return null;
+        }
+
+        SourcePositions positions = new SourcePositions(query.sql());
+
+        return new SourceRange(
+            query.sqlLine() + positions.line(start) - 1,
+            sourceColumn(query, positions, start),
+            query.sqlLine() + positions.line(end) - 1,
+            sourceColumn(query, positions, end)
+        );
+    }
+
+    private int sourceColumn(Query query, SourcePositions positions, int offset) {
+        int column = positions.column(offset);
+
+        return positions.line(offset) == 1
+            ? query.sqlColumn() + column - 1
+            : column;
+    }
+
+    /**
+     * One diagnostic of a source file without a range, which names the file by
+     * its absolute path, and no line where {@code line} is {@code 0}.
+     */
+    private Diagnostic located(Path path, int line, String message) {
+        return new Diagnostic(path.toAbsolutePath(), line, null, message);
     }
 
     /**
@@ -692,13 +796,13 @@ public final class SqlcjCompiler {
      * Reports whether a failure of one compilation step is a diagnostic of a
      * compiled input, which sqlcj states in SQL terms.
      *
-     * <p>The schema parser, the SQL parser, the configuration, and the compiler
-     * itself have exceptions of their own, and the schema parser, the analyzer,
-     * and the generator state a diagnostic by convention as an unsupported
-     * operation or an illegal argument that carries a message. Every other
-     * exception, including a subclass such as {@link NumberFormatException} and
-     * an exception of that convention's types without a message, is a failure
-     * sqlcj did not foresee.
+     * <p>The schema parser, the SQL parser, the configuration, the compiler
+     * itself, and an unknown column have exceptions of their own, and the schema
+     * parser, the analyzer, and the generator state a diagnostic by convention
+     * as an unsupported operation or an illegal argument that carries a message.
+     * Every other exception, including a subclass such as
+     * {@link NumberFormatException} and an exception of that convention's types
+     * without a message, is a failure sqlcj did not foresee.
      */
     private boolean isDiagnostic(RuntimeException e) {
         if (
@@ -706,6 +810,7 @@ public final class SqlcjCompiler {
                 || e instanceof SchemaParseException
                 || e instanceof ConfigurationException
                 || e instanceof CompilationException
+                || e instanceof UnknownColumnException
         ) {
             return true;
         }
@@ -917,9 +1022,5 @@ public final class SqlcjCompiler {
     }
 
     private record GeneratedRepository(String groupName, Path path) {
-    }
-
-    /** One rejected query of one entry: its header line and its diagnostic. */
-    private record Rejection(int line, String diagnostic) {
     }
 }

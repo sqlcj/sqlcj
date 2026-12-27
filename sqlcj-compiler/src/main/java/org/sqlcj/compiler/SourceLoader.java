@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -36,6 +37,11 @@ public final class SourceLoader {
 
     private final QueryParser queryParser = new QueryParser();
 
+    /** Loads every configured entry from the files on disk. */
+    public List<Source> load(Config config) {
+        return load(config, Map.of());
+    }
+
     /**
      * Loads every configured entry as its own query group. A query name is
      * scoped to the group that declares it, so two groups may name the same
@@ -43,15 +49,17 @@ public final class SourceLoader {
      *
      * <p>An entry that names no schema of its own models {@code public}, so
      * every configuration written before the setting existed keeps its model.
+     *
+     * <p>A file is read from {@code texts} when that holds a text for its path,
+     * and from disk otherwise. The files of a directory are always those on
+     * disk.
      */
-    public List<Source> load(Config config) {
+    public List<Source> load(Config config, Map<Path, String> texts) {
         List<Source> sources = new ArrayList<>();
 
         for (SqlConfig sqlConfig : config.sql()) {
-            Path queriesPath = Path.of(sqlConfig.queries());
-
-            List<SchemaFile> schemaFiles = loadSchema(sqlConfig.schema());
-            ParsedQueries parsed = queryParser.parse(read(queriesPath, "queries"));
+            List<SchemaFile> schemaFiles = loadSchema(sqlConfig.schema(), texts);
+            ParsedQueries parsed = loadQueries(sqlConfig, texts);
 
             sources.add(
                 new Source(
@@ -61,7 +69,7 @@ public final class SourceLoader {
                         : sqlConfig.namespace(),
                     config.packageName(sqlConfig),
                     schemaFiles,
-                    queriesPath,
+                    Path.of(sqlConfig.queries()),
                     parsed.queries(),
                     parsed.rejections()
                 )
@@ -72,11 +80,19 @@ public final class SourceLoader {
     }
 
     /**
+     * Loads the query file of one entry alone, by the rule of
+     * {@link #load(Config, Map)}, and reads none of its schema files.
+     */
+    ParsedQueries loadQueries(SqlConfig sqlConfig, Map<Path, String> texts) {
+        return queryParser.parse(read(Path.of(sqlConfig.queries()), "queries", texts));
+    }
+
+    /**
      * Loads the schema files of one entry in the order they apply: the
      * configured paths in declared order, each directory expanded in place into
      * its own migration files.
      */
-    private List<SchemaFile> loadSchema(List<String> configuredPaths) {
+    private List<SchemaFile> loadSchema(List<String> configuredPaths, Map<Path, String> texts) {
         List<SchemaFile> schemaFiles = new ArrayList<>();
 
         for (String configuredPath : configuredPaths) {
@@ -84,10 +100,10 @@ public final class SourceLoader {
 
             if (Files.isDirectory(path)) {
                 for (Path file : migrationFiles(path)) {
-                    schemaFiles.add(new SchemaFile(file, read(file, "schema")));
+                    schemaFiles.add(new SchemaFile(file, read(file, "schema", texts)));
                 }
             } else {
-                schemaFiles.add(new SchemaFile(path, read(path, "schema")));
+                schemaFiles.add(new SchemaFile(path, read(path, "schema", texts)));
             }
         }
 
@@ -196,11 +212,18 @@ public final class SourceLoader {
     }
 
     /**
-     * Reads one source file without its leading byte order mark, which Java
-     * keeps as the first character and which would hide the file's first
-     * statement from the parsers.
+     * The text given for one source file, exactly as it is given, and otherwise
+     * the file without its leading byte order mark, which Java keeps as the
+     * first character and which would hide the file's first statement from the
+     * parsers.
      */
-    private String read(Path path, String kind) {
+    private String read(Path path, String kind, Map<Path, String> texts) {
+        String given = texts.get(path);
+
+        if (given != null) {
+            return given;
+        }
+
         try {
             String text = Files.readString(path);
 

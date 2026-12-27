@@ -16,6 +16,12 @@ import java.util.List;
  * @param parameterRecord
  *                   whether the query's header carries the {@code params}
  *                   option, so that its parameters are one generated record
+ * @param sqlLine    the one-based line of the source {@code sql} begins at, or
+ *                   {@code 0} when it is unknown
+ * @param sqlColumn  the one-based column of that line {@code sql} begins at, or
+ *                   {@code 0} when it is unknown
+ * @param nameColumn the one-based column of the header line {@code name} begins
+ *                   at, or {@code 0} when it is unknown
  */
 public record Query(
     String name,
@@ -24,7 +30,10 @@ public record Query(
     int line,
     List<String> comment,
     String writtenSql,
-    boolean parameterRecord
+    boolean parameterRecord,
+    int sqlLine,
+    int sqlColumn,
+    int nameColumn
 ) {
 
     public Query(String name, QueryType type, String sql) {
@@ -45,5 +54,18 @@ public record Query(
         String writtenSql
     ) {
         this(name, type, sql, line, comment, writtenSql, false);
+    }
+
+    /** A query whose name and SQL begin at unknown positions of its source. */
+    public Query(
+        String name,
+        QueryType type,
+        String sql,
+        int line,
+        List<String> comment,
+        String writtenSql,
+        boolean parameterRecord
+    ) {
+        this(name, type, sql, line, comment, writtenSql, parameterRecord, 0, 0, 0);
     }
 }

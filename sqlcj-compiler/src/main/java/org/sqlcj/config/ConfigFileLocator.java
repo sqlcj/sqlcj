@@ -2,6 +2,8 @@ package org.sqlcj.config;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * The configuration file of a directory, when no configuration file was named
@@ -32,31 +34,35 @@ public final class ConfigFileLocator {
      */
     public static Path locate(Path directory, String override) {
         Path base = directory.toAbsolutePath().normalize();
+        List<Path> existing = existing(base);
 
-        Path yaml = base.resolve(YAML_NAME);
-        Path yml = base.resolve(YML_NAME);
-
-        boolean hasYaml = Files.exists(yaml);
-        boolean hasYml = Files.exists(yml);
-
-        if (hasYaml && hasYml) {
+        if (existing.size() > 1) {
             throw new ConfigurationException(
                 "Conflicting configuration files: %s and %s: remove one or %s"
-                    .formatted(yaml, yml, override)
+                    .formatted(existing.get(0), existing.get(1), override)
             );
         }
 
-        if (hasYaml) {
-            return yaml;
-        }
-
-        if (hasYml) {
-            return yml;
+        if (!existing.isEmpty()) {
+            return existing.get(0);
         }
 
         throw new ConfigurationException(
             "Cannot find configuration file: %s: neither %s nor %s exists"
                 .formatted(base, YAML_NAME, YML_NAME)
         );
+    }
+
+    /**
+     * The files {@code directory} holds under a supported name, absolute and
+     * normalized, {@code sqlcj.yaml} first, and none when it holds neither.
+     */
+    public static List<Path> existing(Path directory) {
+        Path base = directory.toAbsolutePath().normalize();
+
+        return Stream.of(YAML_NAME, YML_NAME)
+            .map(base::resolve)
+            .filter(Files::exists)
+            .toList();
     }
 }

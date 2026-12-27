@@ -1260,6 +1260,39 @@ class NameCheckerTest {
         );
     }
 
+    /** The positions are those of the unknown name alone, as the query writes it. */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "SELECT id FROM users WHERE nmae = 'x' | nmae",
+            "SELECT u.nmae FROM users u | nmae",
+            "SELECT public . users /* c */ . nmae FROM public.users | nmae",
+            "SELECT u.\"Nmae\" FROM users u | \"Nmae\"",
+            "INSERT INTO users (id, nmae) VALUES (1, 'x') | nmae",
+            "UPDATE users SET nmae = 'x' | nmae",
+            "UPDATE users SET (id, nmae) = (1, 'x') | nmae",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET nmae = 'x' | nmae"
+        }
+    )
+    void shouldStateThePositionOfAnUnknownColumn(String sql, String name) {
+        UnknownColumnException unknown = assertThrows(UnknownColumnException.class, () -> check(sql));
+
+        assertEquals(name, sql.substring(unknown.start(), unknown.end()));
+    }
+
+    /** The tree states no location for the target of an {@code ON CONFLICT}. */
+    @Test
+    void shouldStateNoPositionOfAnUnknownConflictTarget() {
+        assertEquals(
+            IllegalArgumentException.class,
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> check("INSERT INTO users (id) VALUES (1) ON CONFLICT (nmae) DO NOTHING")
+            ).getClass()
+        );
+    }
+
     private void check(String sql) {
         check(sql, SCHEMA);
     }

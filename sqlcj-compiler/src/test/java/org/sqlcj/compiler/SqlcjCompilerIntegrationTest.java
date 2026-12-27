@@ -4,6 +4,7 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -19,6 +20,7 @@ import org.sqlcj.config.OverrideConfig;
 import org.sqlcj.config.SqlConfig;
 import org.sqlcj.config.SqlJavaConfig;
 import org.sqlcj.config.YamlConfigLoader;
+import org.sqlcj.diagnostic.SourceRange;
 import org.sqlcj.generator.CodeGenerator;
 import org.sqlcj.generator.GeneratedFile;
 import org.sqlcj.generator.JavaCodeGenerator;
@@ -7369,6 +7371,403 @@ class SqlcjCompilerIntegrationTest {
 
         assertTrue(exception.getMessage().startsWith(File.separator));
         assertFalse(Files.exists(generatedDirectory));
+    }
+
+    /**
+     * An unknown column is reported with the range of its name in the file, while
+     * its line and its text still name the header line.
+     */
+    @ParameterizedTest
+    @MethodSource("unknownColumns")
+    void shouldReportTheRangeOfAnUnknownColumn(
+        String queries,
+        int header,
+        String word,
+        String reason
+    ) throws IOException {
+        Path queriesFile = tempDir.resolve("queries.sql");
+
+        org.sqlcj.diagnostic.Diagnostic diagnostic = onlyDiagnostic(queries);
+        SourceRange range = diagnostic.range();
+
+        assertNotNull(range);
+        assertEquals(range.startLine(), range.endLine());
+
+        String line = Files.readAllLines(queriesFile).get(range.startLine() - 1);
+
+        assertEquals(word, line.substring(range.startColumn() - 1, range.endColumn() - 1));
+        assertEquals(line.indexOf(word) + 1, range.startColumn());
+
+        assertEquals(queriesFile, diagnostic.file());
+        assertEquals(header, diagnostic.line());
+        assertEquals(
+            "%s:%d: Invalid query 'Q': %s".formatted(queriesFile, header, reason),
+            diagnostic.text()
+        );
+    }
+
+    private static Stream<Arguments> unknownColumns() {
+        String inSources = "Column not found in sources users: nmae. Did you mean 'name'?";
+        String inTable = "Column not found in table users: nmae. Did you mean 'name'?";
+
+        return Stream.of(
+            Arguments.of(
+                "-- name: Q :many\nSELECT id\nFROM users\nWHERE nmae = $1;\n",
+                1,
+                "nmae",
+                inSources
+            ),
+            Arguments.of(
+                "-- name: Q :many\nSELECT id,\n    u.nmae\nFROM users u;\n",
+                1,
+                "nmae",
+                inTable
+            ),
+            Arguments.of(
+                "-- name: Q :exec\nINSERT INTO users (id, nmae)\nVALUES ($1, $2);\n",
+                1,
+                "nmae",
+                inTable
+            ),
+            Arguments.of(
+                "-- name: Q :exec\nUPDATE users\nSET nmae = $1\nWHERE id = $2;\n",
+                1,
+                "nmae",
+                inTable
+            ),
+            Arguments.of(
+                "-- Users.\n\n-- name: Q :many\n\n  \n    SELECT nmae FROM users;\n",
+                3,
+                "nmae",
+                inSources
+            ),
+            Arguments.of(
+                "-- name: Q :many\n-- Names.\n\n  -- All.\n    SELECT nmae FROM users;\n",
+                1,
+                "nmae",
+                inSources
+            ),
+            Arguments.of(
+                "-- name: Q :many\nSELECT id FROM users\n"
+                    + "WHERE id = :userId AND name <> 'é\uD83D\uDE00' AND nmae = :name;\n",
+                1,
+                "nmae",
+                inSources
+            ),
+            Arguments.of(
+                "-- name: Q :many\r\n\r\n  SELECT id\r\nFROM users\r\nWHERE nmae = $1;\r\n",
+                1,
+                "nmae",
+                inSources
+            ),
+            Arguments.of(
+                "-- name: Q :many\nSELECT id\nFROM users\nWHERE \"nmae\" = $1;\n",
+                1,
+                "\"nmae\"",
+                inSources
+            )
+        );
+    }
+
+    /** A rejection whose position is not known keeps its line and has no range. */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "-- name: Q :many;SELECT id FROM usres | Invalid query 'Q': ",
+            "-- name: Q :exec;INSERT INTO users (id) VALUES ($1) ON CONFLICT (nmae) DO NOTHING"
+                + " | Invalid query 'Q': Column not found in table users: nmae",
+            "-- name: Q :mnay;SELECT id FROM users | Invalid query source: "
+        }
+    )
+    void shouldReportNoRangeOfAnotherRejection(String queries, String message) throws IOException {
+        org.sqlcj.diagnostic.Diagnostic diagnostic = onlyDiagnostic(queries.replace(';', '\n'));
+
+        assertNull(diagnostic.range());
+        assertEquals(tempDir.resolve("queries.sql"), diagnostic.file());
+        assertEquals(1, diagnostic.line());
+        assertTrue(diagnostic.message().startsWith(message), diagnostic.message());
+    }
+
+    /** A schema failure keeps its data beside an earlier entry's rejected query. */
+    @Test
+    void shouldReportASchemaRejectionAsData() throws IOException {
+        Path usersQueries = tempDir.resolve("users-queries.sql");
+        Path ordersQueries = tempDir.resolve("orders-queries.sql");
+        Path ordersSchema = tempDir.resolve("orders-schema.sql");
+
+        Files.writeString(usersQueries, "-- name: ListUsers :many\nSELECT nmae FROM users;\n");
+        Files.writeString(ordersQueries, "-- name: ListOrders :many\nSELECT id FROM orders;\n");
+
+        Config config = twoEntryConfig(usersQueries, ordersQueries, tempDir.resolve("generated"));
+
+        Files.writeString(ordersSchema, "\nALTER FOREIGN TABLE orders ADD COLUMN total BIGINT;\n");
+
+        List<org.sqlcj.diagnostic.Diagnostic> details = assertThrows(
+            CompilationException.class,
+            () -> new SqlcjCompiler().check(config, configFile())
+        ).details();
+
+        assertEquals(2, details.size());
+        assertEquals(new SourceRange(2, 8, 2, 12), details.get(0).range());
+        assertNull(details.get(1).range());
+        assertEquals(ordersSchema, details.get(1).file());
+        assertEquals(2, details.get(1).line());
+        assertTrue(details.get(1).message().startsWith("Invalid schema source: "));
+    }
+
+    /** A schema rejection without a line prints no location and still carries its file. */
+    @Test
+    void shouldCarryTheFileOfASchemaRejectionWithoutALine() {
+        SqlcjCompiler compiler = new SqlcjCompiler(
+            (schema, sql) -> {
+                throw new IllegalArgumentException("Rejected");
+            },
+            sqlParser -> (query, schema) -> null,
+            JavaCodeGenerator::new
+        );
+        Path queriesFile = tempDir.resolve("queries.sql");
+        Path schemaFile = tempDir.resolve("users-schema.sql");
+
+        CompilationException exception = assertThrows(
+            CompilationException.class,
+            () -> {
+                Files.writeString(queriesFile, "-- name: Q :many\nSELECT id FROM users;\n");
+
+                compiler.check(
+                    new Config(
+                        List.of(new SqlConfig("Users", usersSchema().toString(), queriesFile.toString())),
+                        new JavaConfig(tempDir.resolve("generated").toString(), "generated")
+                    ),
+                    configFile()
+                );
+            }
+        );
+
+        String text = "Invalid schema source %s: Rejected".formatted(schemaFile);
+
+        assertEquals(
+            List.of(new org.sqlcj.diagnostic.Diagnostic(schemaFile, 0, null, text)),
+            exception.details()
+        );
+        assertEquals(text, exception.getMessage());
+    }
+
+    /** A range is one of the given text, not of the file on disk it stands in for. */
+    @Test
+    void shouldReportTheRangeOfAnUnknownColumnInTheGivenText() throws IOException {
+        Path project = Files.createDirectory(tempDir.resolve("project"));
+        Path configFile = project.resolve("sqlcj.yaml");
+        Path queriesFile = tempDir.resolve("queries.sql");
+        String saved = "-- name: ListUsers :many\nSELECT id\nFROM users\nWHERE id > 100000;\n";
+        String unsaved = "\r\n-- name: ListUsers :many\r\nSELECT id,\r\n       nmae\r\nFROM users;\r\n";
+
+        usersSchema();
+        Files.writeString(queriesFile, saved);
+        Files.writeString(
+            configFile,
+            """
+                version: "1"
+
+                sql:
+                  - name: Users
+                    schema: ../users-schema.sql
+                    queries: ../queries.sql
+
+                java:
+                  out: generated
+                  package: generated
+                """
+        );
+
+        Config config = new YamlConfigLoader().load(configFile);
+        SqlcjCompiler compiler = new SqlcjCompiler();
+
+        assertEquals(1, compiler.analyze(config, configFile).size());
+
+        org.sqlcj.diagnostic.Diagnostic diagnostic = onlyDiagnosticOfAnalysis(
+            () -> compiler.analyze(
+                config,
+                configFile,
+                Map.of(Path.of(queriesFile.toUri()), unsaved)
+            )
+        );
+        SourceRange range = diagnostic.range();
+
+        assertEquals(new SourceRange(4, 8, 4, 12), range);
+        assertEquals("nmae", textOf(unsaved, range));
+        assertEquals("d > ", textOf(saved, range));
+        assertEquals(queriesFile, diagnostic.file());
+        assertEquals(2, diagnostic.line());
+    }
+
+    /** The texts of one analysis are not those of the next. */
+    @Test
+    void shouldReadTheFileOnDiskAgainAfterAnAnalysisOfAGivenText() throws IOException {
+        Path queriesFile = tempDir.resolve("queries.sql");
+        String saved = "-- name: ListUsers :many\nSELECT nmae FROM users;\n";
+
+        Files.writeString(queriesFile, saved);
+
+        Config config = usersConfig(usersSchema(), queriesFile, tempDir.resolve("generated"));
+        SqlcjCompiler compiler = new SqlcjCompiler();
+
+        List<AnalyzedSource> analyzed = compiler.analyze(
+            config,
+            configFile(),
+            Map.of(queriesFile, "\n\n" + saved.replace("nmae", "name"))
+        );
+
+        assertEquals(1, analyzed.size());
+        assertEquals(1, analyzed.get(0).group().queries().size());
+
+        org.sqlcj.diagnostic.Diagnostic diagnostic = onlyDiagnosticOfAnalysis(
+            () -> compiler.analyze(config, configFile())
+        );
+
+        assertEquals("nmae", textOf(saved, diagnostic.range()));
+        assertEquals(queriesFile, diagnostic.file());
+    }
+
+    /** An unsaved migration is checked against the saved queries. */
+    @Test
+    void shouldReportAQueryThatAGivenMigrationBreaks() throws IOException {
+        Path migrations = Files.createDirectory(tempDir.resolve("migrations"));
+        Path rename = migrations.resolve("V2__rename.sql");
+        Path queriesFile = tempDir.resolve("queries.sql");
+        String queries = "-- name: ListUsers :many\nSELECT id, name FROM users;\n";
+
+        Files.writeString(
+            migrations.resolve("V1__users.sql"),
+            "CREATE TABLE users (id BIGINT NOT NULL, name TEXT);\n"
+        );
+        Files.writeString(rename, "ALTER TABLE users ADD COLUMN email TEXT;\n");
+        Files.writeString(queriesFile, queries);
+
+        Config config = usersConfig(migrations, queriesFile, tempDir.resolve("generated"));
+        SqlcjCompiler compiler = new SqlcjCompiler();
+
+        assertEquals(1, compiler.analyze(config, configFile()).size());
+
+        org.sqlcj.diagnostic.Diagnostic diagnostic = onlyDiagnosticOfAnalysis(
+            () -> compiler.analyze(
+                config,
+                configFile(),
+                Map.of(rename, "ALTER TABLE users RENAME COLUMN name TO full_name;\n")
+            )
+        );
+
+        assertEquals("name", textOf(queries, diagnostic.range()));
+        assertEquals(new SourceRange(2, 12, 2, 16), diagnostic.range());
+        assertEquals(queriesFile, diagnostic.file());
+    }
+
+    /** The names are those of the generated files, and only the query files are read for them. */
+    @Test
+    void shouldGiveTheMethodOfEveryQueryThatHasOne() throws IOException {
+        Path configFile = tempDir.resolve("sqlcj.yaml");
+        Path queriesFile = tempDir.resolve("queries.sql");
+
+        Files.writeString(queriesFile, "-- name: get_user :one\nSELECT id FROM users WHERE id = $1;\n");
+        Files.writeString(
+            configFile,
+            """
+                version: "1"
+
+                sql:
+                  - name: app_users
+                    schema: missing-schema.sql
+                    queries: queries.sql
+                  - name: Missing
+                    schema: missing-schema.sql
+                    queries: missing.sql
+                  - name: Admin
+                    schema: missing-schema.sql
+                    queries: queries.sql
+                    java:
+                      package: dev.example.admin
+
+                java:
+                  out: build/../generated
+                  package: dev.example
+                """
+        );
+
+        Config config = new YamlConfigLoader().load(configFile);
+        SqlcjCompiler compiler = new SqlcjCompiler();
+        Path users = tempDir.resolve("generated/dev/example/repositories/AppUsersRepository.java");
+        Path admin = tempDir.resolve("generated/dev/example/admin/repositories/AdminRepository.java");
+        SourceRange saved = new SourceRange(1, 10, 1, 18);
+
+        assertEquals(
+            List.of(
+                new QueryMethod(queriesFile, saved, users, "getUser"),
+                new QueryMethod(queriesFile, saved, admin, "getUser")
+            ),
+            compiler.queryMethods(config, Map.of())
+        );
+
+        String unsaved = """
+
+            -- name:   delete :exec
+            DELETE nonsense;
+
+            -- name: -- :one
+            SELECT 1;
+
+            -- name: Rejected :unknown
+            SELECT 1;
+            """;
+        SourceRange delete = new SourceRange(2, 12, 2, 18);
+
+        assertEquals(
+            List.of(
+                new QueryMethod(queriesFile, delete, users, "delete"),
+                new QueryMethod(queriesFile, delete, admin, "delete")
+            ),
+            compiler.queryMethods(config, Map.of(queriesFile, unsaved))
+        );
+
+        Files.writeString(tempDir.resolve("missing-schema.sql"), "CREATE TABLE users (id BIGINT NOT NULL);\n");
+        Files.writeString(tempDir.resolve("missing.sql"), "");
+        compiler.compile(config, configFile);
+
+        assertTrue(Files.readString(users).contains(" getUser("));
+        assertTrue(Files.readString(admin).contains(" getUser("));
+    }
+
+    /** The one diagnostic an analysis is rejected with. */
+    private org.sqlcj.diagnostic.Diagnostic onlyDiagnosticOfAnalysis(Executable analysis) {
+        List<org.sqlcj.diagnostic.Diagnostic> details = assertThrows(
+            CompilationException.class,
+            analysis
+        ).details();
+
+        assertEquals(1, details.size());
+
+        return details.get(0);
+    }
+
+    /** What a range of one line cuts out of a text. */
+    private String textOf(String text, SourceRange range) {
+        assertEquals(range.startLine(), range.endLine());
+
+        return text.lines()
+            .toList()
+            .get(range.startLine() - 1)
+            .substring(range.startColumn() - 1, range.endColumn() - 1);
+    }
+
+    /** The one diagnostic a users query source is rejected with. */
+    private org.sqlcj.diagnostic.Diagnostic onlyDiagnostic(String queries) {
+        List<org.sqlcj.diagnostic.Diagnostic> details = assertThrows(
+            CompilationException.class,
+            () -> compileUsersQueries(queries, tempDir.resolve("generated"))
+        ).details();
+
+        assertEquals(1, details.size());
+
+        return details.get(0);
     }
 
     /** The users schema both two-entry fixtures are compiled against. */

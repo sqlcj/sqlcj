@@ -1,0 +1,6 @@
+sqlcj language server
+
+This product includes LSP4J 1.0.0 (https://github.com/eclipse-lsp4j/lsp4j),
+unmodified, under the Eclipse Public License 2.0
+(http://www.eclipse.org/legal/epl-2.0). Its source code is available at
+https://github.com/eclipse-lsp4j/lsp4j.

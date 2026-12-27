@@ -1,6 +1,7 @@
 package org.sqlcj.parser;
 
 import org.sqlcj.diagnostic.Suggestions;
+import org.sqlcj.sql.SourcePositions;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -122,7 +123,8 @@ public final class QueryParser {
         QueryHeader currentHeader,
         int currentLine
     ) {
-        String sql = String.join(System.lineSeparator(), lines).trim();
+        String text = String.join(System.lineSeparator(), lines);
+        String sql = text.trim();
 
         if (sql.isBlank()) {
             rejections.add(
@@ -144,6 +146,8 @@ public final class QueryParser {
         }
 
         List<String> comment = comment(lines);
+        SourcePositions positions = new SourcePositions(text);
+        int sqlStart = text.indexOf(sql);
 
         queries.add(
             new Query(
@@ -153,7 +157,10 @@ public final class QueryParser {
                 currentLine,
                 comment,
                 writtenSql(lines.subList(comment.size(), lines.size())),
-                currentHeader.parameterRecord()
+                currentHeader.parameterRecord(),
+                currentLine + positions.line(sqlStart),
+                positions.column(sqlStart),
+                currentHeader.nameColumn()
             )
         );
     }
@@ -217,6 +224,9 @@ public final class QueryParser {
         String name = parts[0];
         String annotation = parts[1];
 
+        // Only white space comes before the name, so its first occurrence is the name.
+        int nameColumn = line.indexOf(name, HEADER_PREFIX.length()) + 1;
+
         Optional<QueryType> type = QueryType.from(annotation);
 
         if (type.isEmpty()) {
@@ -224,7 +234,7 @@ public final class QueryParser {
         }
 
         if (parts.length == 2) {
-            return new ParsedHeader(new QueryHeader(name, type.get(), false), null);
+            return new ParsedHeader(new QueryHeader(name, type.get(), false, nameColumn), null);
         }
 
         String option = parts[2];
@@ -237,7 +247,7 @@ public final class QueryParser {
             return new ParsedHeader(null, BATCH_PARAMETER_RECORD_REJECTION);
         }
 
-        return new ParsedHeader(new QueryHeader(name, type.get(), true), null);
+        return new ParsedHeader(new QueryHeader(name, type.get(), true, nameColumn), null);
     }
 
     /**

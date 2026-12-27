@@ -1,5 +1,7 @@
 package org.sqlcj.compiler;
 
+import org.sqlcj.diagnostic.Diagnostic;
+
 import java.util.List;
 
 /**
@@ -13,28 +15,55 @@ import java.util.List;
  */
 public class CompilationException extends RuntimeException {
 
-    private final List<String> diagnostics;
+    private final List<Diagnostic> details;
 
     public CompilationException(String message) {
-        this(List.of(message), null);
+        this(null, unlocated(List.of(message)));
     }
 
     public CompilationException(String message, Throwable cause) {
-        this(List.of(message), cause);
+        this(cause, unlocated(List.of(message)));
     }
 
     public CompilationException(List<String> diagnostics) {
-        this(diagnostics, null);
+        this(null, unlocated(diagnostics));
     }
 
-    private CompilationException(List<String> diagnostics, Throwable cause) {
-        super(String.join(System.lineSeparator(), diagnostics), cause);
+    private CompilationException(Throwable cause, List<Diagnostic> details) {
+        super(String.join(System.lineSeparator(), texts(details)), cause);
 
-        this.diagnostics = List.copyOf(diagnostics);
+        this.details = List.copyOf(details);
     }
 
-    /** The diagnostics of the failure, in the order they are reported. */
+    /** The failure of a run that ends with {@code details}, in their order. */
+    public static CompilationException of(List<Diagnostic> details) {
+        return new CompilationException(null, details);
+    }
+
+    /** The failure of a run that one diagnostic ended. */
+    static CompilationException of(Diagnostic detail, Throwable cause) {
+        return new CompilationException(cause, List.of(detail));
+    }
+
+    /** The diagnostics of the failure as data, in the order they are reported. */
+    public List<Diagnostic> details() {
+        return details;
+    }
+
+    /** The text of each diagnostic, in the order they are reported. */
     public List<String> diagnostics() {
-        return diagnostics;
+        return texts(details);
+    }
+
+    private static List<String> texts(List<Diagnostic> details) {
+        return details.stream()
+            .map(Diagnostic::text)
+            .toList();
+    }
+
+    private static List<Diagnostic> unlocated(List<String> diagnostics) {
+        return diagnostics.stream()
+            .map(message -> new Diagnostic(null, 0, null, message))
+            .toList();
     }
 }
