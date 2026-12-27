@@ -1,10 +1,11 @@
 # sqlcj: SQL compiler for Java
 
 [![Tests](https://github.com/sqlcj/sqlcj/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/sqlcj/sqlcj/actions/workflows/tests.yml)
+[![Maven Central](https://img.shields.io/maven-central/v/org.sqlcj/sqlcj-runtime?label=Maven%20Central)](https://central.sonatype.com/artifact/org.sqlcj/sqlcj-runtime)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Java 17+](https://img.shields.io/badge/Java-17%2B-blue)](docs/index.md#requirements)
 
-sqlcj generates type-safe Java code from your PostgreSQL queries.
+[sqlcj](https://sqlcj.org) generates type-safe Java code from your PostgreSQL queries.
 
 You write a query and give it a name:
 
@@ -166,6 +167,10 @@ UserRepository userRepository = new UserRepository(new JdbcQueryExecutor(dataSou
 ```
 
 ## Documentation
+
+Read the documentation of the latest release at
+[sqlcj.org](https://sqlcj.org/docs/latest/). The pages in this repository can
+already describe the next one:
 
 - [Overview](docs/index.md)
 - [Installation](docs/installation.md)
