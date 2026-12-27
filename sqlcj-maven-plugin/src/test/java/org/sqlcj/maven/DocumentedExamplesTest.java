@@ -30,6 +30,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class DocumentedExamplesTest {
 
+    /** The last version on Maven Central. */
+    private static final String PUBLISHED_VERSION = "0.1.0";
+
     private static final Path REPOSITORY = Path.of("..");
 
     private static final String INSTALLATION_PAGE = "docs/installation.md";
@@ -154,11 +157,11 @@ class DocumentedExamplesTest {
 
         for (String line : Files.readAllLines(file)) {
             for (MatchResult token : TOKEN.matcher(line).results().toList()) {
-                line = line.replace(token.group(), reactorValue(token.group(1)));
+                line = line.replace(token.group(), documentedValue(token.group(1)));
             }
 
             if (path.equals(GRADLE_CHECK + "build.gradle.kts")) {
-                String version = reactorValue("project.version");
+                String version = documentedValue("project.version");
 
                 line = line.replace("$sqlcjVersion", version)
                     .replace("id(\"org.sqlcj\")", "id(\"org.sqlcj\") version \"" + version + "\"");
@@ -168,6 +171,16 @@ class DocumentedExamplesTest {
         }
 
         return lines;
+    }
+
+    /**
+     * What the pages state for a token. Between two releases, the version is the
+     * last published one, because nobody can install the reactor's.
+     */
+    private static String documentedValue(String name) throws Exception {
+        String value = reactorValue(name);
+
+        return name.equals("project.version") && value.endsWith("-SNAPSHOT") ? PUBLISHED_VERSION : value;
     }
 
     /** A property of the reactor's POM, or its version. */
