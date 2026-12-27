@@ -687,4 +687,26 @@ class QueryParserTest {
         assertEquals(7, queries.get(1).sqlLine());
         assertEquals(1, queries.get(1).sqlColumn());
     }
+
+    @Test
+    void statesTheColumnOfEachNameInItsHeader() {
+        String source = """
+            -- name: GetUser :one
+            SELECT id FROM users;
+
+            -- name:   \t name :many params
+            SELECT id FROM users WHERE id = $1;
+
+            -- name:ListUsers :many
+            SELECT id FROM users;
+            """;
+
+        List<Integer> columns = parser.parse(source)
+            .queries()
+            .stream()
+            .map(Query::nameColumn)
+            .toList();
+
+        assertEquals(List.of(10, 14, 9), columns);
+    }
 }

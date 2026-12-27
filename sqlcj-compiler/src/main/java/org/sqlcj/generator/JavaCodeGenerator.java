@@ -182,7 +182,7 @@ public final class JavaCodeGenerator implements CodeGenerator {
         recordEnums(group);
 
         return new GeneratedFile(
-            buildPath(names),
+            repositoryPath(group.name()),
             generateSource(group, names)
         );
     }
@@ -423,9 +423,24 @@ public final class JavaCodeGenerator implements CodeGenerator {
         );
     }
 
-    private Path buildPath(JavaNames names) {
+    /**
+     * The file of the repository generated for one query group, relative to the
+     * output root.
+     *
+     * @throws IllegalArgumentException if the group's name yields no Java name
+     */
+    public Path repositoryPath(String groupName) {
         return packageDirectory(REPOSITORY_SUBPACKAGE)
-            .resolve(names.repositoryClassName() + ".java");
+            .resolve(JavaNames.repositoryClassName(groupName) + ".java");
+    }
+
+    /**
+     * The repository method generated for one query.
+     *
+     * @throws IllegalArgumentException if the query's name yields no Java name
+     */
+    public static String methodName(String queryName) {
+        return JavaNames.methodName(queryName);
     }
 
     /** The directory, relative to the output root, one subpackage is written to. */

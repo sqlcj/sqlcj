@@ -122,6 +122,59 @@ public final class GeneratedOutputManifest {
     }
 
     /**
+     * The configuration file that owns one generated repository, absolute and
+     * normalized, and nothing when the manifest of its package is missing,
+     * cannot be read, or does not list the file.
+     *
+     * <p>The manifest sits one directory above the repository's own. The entry
+     * that names the file also tells the output directory, which the owner line
+     * is relative to.
+     */
+    public Optional<Path> owner(Path repositoryFile) {
+        Path file = repositoryFile.toAbsolutePath().normalize();
+        Path directory = file.getParent();
+
+        if (directory == null || directory.getParent() == null) {
+            return Optional.empty();
+        }
+
+        try {
+            Optional<Contents> contents = contents(directory.getParent().resolve(FILE_NAME));
+
+            if (contents.isEmpty()) {
+                return Optional.empty();
+            }
+
+            for (String entry : contents.get().entries()) {
+                Path relativePath = relativePath(entry);
+
+                if (relativePath != null && file.endsWith(relativePath)) {
+                    return Optional.of(
+                        outputDirectory(file, relativePath)
+                            .resolve(contents.get().configuration())
+                            .normalize()
+                    );
+                }
+            }
+        } catch (IOException | InvalidPathException e) {
+            return Optional.empty();
+        }
+
+        return Optional.empty();
+    }
+
+    /** The directory one generated file has the given path in. */
+    private static Path outputDirectory(Path file, Path relativePath) {
+        Path directory = file;
+
+        for (int i = 0; i < relativePath.getNameCount(); i++) {
+            directory = directory.getParent();
+        }
+
+        return directory;
+    }
+
+    /**
      * The manifests {@code configuration} wrote below the output directory for
      * packages other than {@code generatedPackages}, in path order. A manifest
      * that names another configuration, or none, is left out, and no symbolic

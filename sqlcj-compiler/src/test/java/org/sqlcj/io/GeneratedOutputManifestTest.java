@@ -664,4 +664,38 @@ class GeneratedOutputManifestTest {
 
         return file;
     }
+
+    /** The owner line is relative to the output directory, which the listed path tells. */
+    @Test
+    void shouldFindTheConfigurationThatOwnsAListedRepository() throws IOException {
+        Path outputDirectory = tempDir.resolve("build/generated");
+        Path repositories = Path.of("dev", "example", "generated", "repositories");
+        Path listed = repositories.resolve("UsersRepository.java");
+
+        manifest.write(outputDirectory, "dev.example.generated", "../../app/database.yaml", List.of(listed));
+
+        assertEquals(
+            Optional.of(tempDir.resolve("app/database.yaml")),
+            manifest.owner(outputDirectory.resolve(listed))
+        );
+        assertEquals(
+            Optional.empty(),
+            manifest.owner(outputDirectory.resolve(repositories).resolve("OrdersRepository.java"))
+        );
+    }
+
+    @Test
+    void shouldFindNoOwnerWithoutAReadableManifest() throws IOException {
+        Path repository = tempDir.resolve("generated/dev/repositories/UsersRepository.java");
+
+        assertEquals(Optional.empty(), manifest.owner(repository));
+
+        Files.createDirectories(repository.getParent());
+        Files.writeString(
+            tempDir.resolve("generated/dev/sqlcj-manifest.txt"),
+            "dev/repositories/UsersRepository.java\n"
+        );
+
+        assertEquals(Optional.empty(), manifest.owner(repository));
+    }
 }

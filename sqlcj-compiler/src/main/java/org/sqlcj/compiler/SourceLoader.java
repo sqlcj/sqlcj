@@ -58,10 +58,8 @@ public final class SourceLoader {
         List<Source> sources = new ArrayList<>();
 
         for (SqlConfig sqlConfig : config.sql()) {
-            Path queriesPath = Path.of(sqlConfig.queries());
-
             List<SchemaFile> schemaFiles = loadSchema(sqlConfig.schema(), texts);
-            ParsedQueries parsed = queryParser.parse(read(queriesPath, "queries", texts));
+            ParsedQueries parsed = loadQueries(sqlConfig, texts);
 
             sources.add(
                 new Source(
@@ -71,7 +69,7 @@ public final class SourceLoader {
                         : sqlConfig.namespace(),
                     config.packageName(sqlConfig),
                     schemaFiles,
-                    queriesPath,
+                    Path.of(sqlConfig.queries()),
                     parsed.queries(),
                     parsed.rejections()
                 )
@@ -79,6 +77,14 @@ public final class SourceLoader {
         }
 
         return sources;
+    }
+
+    /**
+     * Loads the query file of one entry alone, by the rule of
+     * {@link #load(Config, Map)}, and reads none of its schema files.
+     */
+    ParsedQueries loadQueries(SqlConfig sqlConfig, Map<Path, String> texts) {
+        return queryParser.parse(read(Path.of(sqlConfig.queries()), "queries", texts));
     }
 
     /**

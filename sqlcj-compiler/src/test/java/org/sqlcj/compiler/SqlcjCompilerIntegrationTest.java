@@ -7662,6 +7662,80 @@ class SqlcjCompilerIntegrationTest {
         assertEquals(queriesFile, diagnostic.file());
     }
 
+    /** The names are those of the generated files, and only the query files are read for them. */
+    @Test
+    void shouldGiveTheMethodOfEveryQueryThatHasOne() throws IOException {
+        Path configFile = tempDir.resolve("sqlcj.yaml");
+        Path queriesFile = tempDir.resolve("queries.sql");
+
+        Files.writeString(queriesFile, "-- name: get_user :one\nSELECT id FROM users WHERE id = $1;\n");
+        Files.writeString(
+            configFile,
+            """
+                version: "1"
+
+                sql:
+                  - name: app_users
+                    schema: missing-schema.sql
+                    queries: queries.sql
+                  - name: Missing
+                    schema: missing-schema.sql
+                    queries: missing.sql
+                  - name: Admin
+                    schema: missing-schema.sql
+                    queries: queries.sql
+                    java:
+                      package: dev.example.admin
+
+                java:
+                  out: build/../generated
+                  package: dev.example
+                """
+        );
+
+        Config config = new YamlConfigLoader().load(configFile);
+        SqlcjCompiler compiler = new SqlcjCompiler();
+        Path users = tempDir.resolve("generated/dev/example/repositories/AppUsersRepository.java");
+        Path admin = tempDir.resolve("generated/dev/example/admin/repositories/AdminRepository.java");
+        SourceRange saved = new SourceRange(1, 10, 1, 18);
+
+        assertEquals(
+            List.of(
+                new QueryMethod(queriesFile, saved, users, "getUser"),
+                new QueryMethod(queriesFile, saved, admin, "getUser")
+            ),
+            compiler.queryMethods(config, Map.of())
+        );
+
+        String unsaved = """
+
+            -- name:   delete :exec
+            DELETE nonsense;
+
+            -- name: -- :one
+            SELECT 1;
+
+            -- name: Rejected :unknown
+            SELECT 1;
+            """;
+        SourceRange delete = new SourceRange(2, 12, 2, 18);
+
+        assertEquals(
+            List.of(
+                new QueryMethod(queriesFile, delete, users, "delete"),
+                new QueryMethod(queriesFile, delete, admin, "delete")
+            ),
+            compiler.queryMethods(config, Map.of(queriesFile, unsaved))
+        );
+
+        Files.writeString(tempDir.resolve("missing-schema.sql"), "CREATE TABLE users (id BIGINT NOT NULL);\n");
+        Files.writeString(tempDir.resolve("missing.sql"), "");
+        compiler.compile(config, configFile);
+
+        assertTrue(Files.readString(users).contains(" getUser("));
+        assertTrue(Files.readString(admin).contains(" getUser("));
+    }
+
     /** The one diagnostic an analysis is rejected with. */
     private org.sqlcj.diagnostic.Diagnostic onlyDiagnosticOfAnalysis(Executable analysis) {
         List<org.sqlcj.diagnostic.Diagnostic> details = assertThrows(

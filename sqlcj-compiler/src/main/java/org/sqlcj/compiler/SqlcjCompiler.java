@@ -7,6 +7,7 @@ import org.sqlcj.analysis.QueryModel;
 import org.sqlcj.analysis.UnknownColumnException;
 import org.sqlcj.config.Config;
 import org.sqlcj.config.ConfigurationException;
+import org.sqlcj.config.SqlConfig;
 import org.sqlcj.diagnostic.Diagnostic;
 import org.sqlcj.diagnostic.SourceRange;
 import org.sqlcj.generator.CodeGenerator;
@@ -170,6 +171,62 @@ public final class SqlcjCompiler {
         }
 
         return List.copyOf(analyzed);
+    }
+
+    /**
+     * The generated method of every query that has one, in configuration order
+     * and then source order. The names follow from the configuration and the
+     * query headers alone, so no schema file is read, and an error in the schema
+     * or in the SQL of a query leaves the list as it is. An entry whose query
+     * file cannot be read adds nothing, and neither does a query whose header is
+     * rejected or whose name yields no Java name.
+     *
+     * @param texts as {@link #analyze(Config, Path, Map)} takes them
+     */
+    public List<QueryMethod> queryMethods(Config config, Map<Path, String> texts) {
+        List<QueryMethod> methods = new ArrayList<>();
+
+        for (SqlConfig entry : config.sql()) {
+            List<Query> queries;
+
+            try {
+                queries = sourceLoader.loadQueries(entry, texts).queries();
+            } catch (CompilationException e) {
+                continue;
+            }
+
+            for (Query query : queries) {
+                queryMethod(config, entry, query).ifPresent(methods::add);
+            }
+        }
+
+        return List.copyOf(methods);
+    }
+
+    private static Optional<QueryMethod> queryMethod(Config config, SqlConfig entry, Query query) {
+        Path repository;
+        String method;
+
+        try {
+            repository = new JavaCodeGenerator(config.packageName(entry)).repositoryPath(entry.name());
+            method = JavaCodeGenerator.methodName(query.name());
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+
+        return Optional.of(
+            new QueryMethod(
+                Path.of(entry.queries()).toAbsolutePath().normalize(),
+                new SourceRange(
+                    query.line(),
+                    query.nameColumn(),
+                    query.line(),
+                    query.nameColumn() + query.name().length()
+                ),
+                Path.of(config.java().out()).resolve(repository).toAbsolutePath().normalize(),
+                method
+            )
+        );
     }
 
     /**

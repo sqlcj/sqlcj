@@ -139,8 +139,13 @@ final class JavaNames {
         this.queries = queries;
     }
 
+    /** The class of the repository generated for one query group. */
+    static String repositoryClassName(String groupName) {
+        return upperCamelCase(groupName, null) + REPOSITORY_SUFFIX;
+    }
+
     static JavaNames of(QueryGroupModel group) {
-        String repositoryClassName = upperCamelCase(group.name(), null) + REPOSITORY_SUFFIX;
+        String repositoryClassName = repositoryClassName(group.name());
 
         List<String> resultTypeNames = group.queries().stream()
             .map(query -> upperCamelCase(query.name(), null) + RESULT_SUFFIX)
@@ -948,7 +953,8 @@ final class JavaNames {
         return query.type() == QueryType.BATCH_EXEC || query.parameterRecord();
     }
 
-    private static String methodName(String queryName) {
+    /** The repository method generated for one query. */
+    static String methodName(String queryName) {
         String name = lowerCamelCase(queryName, null);
 
         while (isKeyword(name) || RESERVED_MEMBER_NAMES.contains(name)) {

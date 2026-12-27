@@ -159,7 +159,8 @@ public final class QueryParser {
                 writtenSql(lines.subList(comment.size(), lines.size())),
                 currentHeader.parameterRecord(),
                 currentLine + positions.line(sqlStart),
-                positions.column(sqlStart)
+                positions.column(sqlStart),
+                currentHeader.nameColumn()
             )
         );
     }
@@ -223,6 +224,9 @@ public final class QueryParser {
         String name = parts[0];
         String annotation = parts[1];
 
+        // Only white space comes before the name, so its first occurrence is the name.
+        int nameColumn = line.indexOf(name, HEADER_PREFIX.length()) + 1;
+
         Optional<QueryType> type = QueryType.from(annotation);
 
         if (type.isEmpty()) {
@@ -230,7 +234,7 @@ public final class QueryParser {
         }
 
         if (parts.length == 2) {
-            return new ParsedHeader(new QueryHeader(name, type.get(), false), null);
+            return new ParsedHeader(new QueryHeader(name, type.get(), false, nameColumn), null);
         }
 
         String option = parts[2];
@@ -243,7 +247,7 @@ public final class QueryParser {
             return new ParsedHeader(null, BATCH_PARAMETER_RECORD_REJECTION);
         }
 
-        return new ParsedHeader(new QueryHeader(name, type.get(), true), null);
+        return new ParsedHeader(new QueryHeader(name, type.get(), true, nameColumn), null);
     }
 
     /**
