@@ -1,20 +1,31 @@
 package org.sqlcj.languageserver;
 
 import org.eclipse.lsp4j.ClientCapabilities;
+import org.eclipse.lsp4j.CodeLens;
+import org.eclipse.lsp4j.CodeLensCapabilities;
+import org.eclipse.lsp4j.CodeLensParams;
+import org.eclipse.lsp4j.Command;
+import org.eclipse.lsp4j.DefinitionParams;
 import org.eclipse.lsp4j.Diagnostic;
 import org.eclipse.lsp4j.DidChangeTextDocumentParams;
 import org.eclipse.lsp4j.DidChangeWatchedFilesCapabilities;
 import org.eclipse.lsp4j.DidChangeWatchedFilesParams;
 import org.eclipse.lsp4j.DidCloseTextDocumentParams;
 import org.eclipse.lsp4j.DidOpenTextDocumentParams;
+import org.eclipse.lsp4j.ExecuteCommandParams;
 import org.eclipse.lsp4j.InitializeParams;
 import org.eclipse.lsp4j.InitializeResult;
 import org.eclipse.lsp4j.InitializedParams;
+import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.MessageActionItem;
 import org.eclipse.lsp4j.MessageParams;
+import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.PublishDiagnosticsParams;
 import org.eclipse.lsp4j.RegistrationParams;
+import org.eclipse.lsp4j.ShowDocumentParams;
+import org.eclipse.lsp4j.ShowDocumentResult;
 import org.eclipse.lsp4j.ShowMessageRequestParams;
+import org.eclipse.lsp4j.TextDocumentClientCapabilities;
 import org.eclipse.lsp4j.TextDocumentContentChangeEvent;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 import org.eclipse.lsp4j.TextDocumentItem;
@@ -49,13 +60,18 @@ final class Editor implements AutoCloseable {
 
     final BlockingQueue<RegistrationParams> registrations = new LinkedBlockingQueue<>();
 
+    /** What the server asked to show, all of it before the answer to the command that led to it. */
+    final BlockingQueue<ShowDocumentParams> shown = new LinkedBlockingQueue<>();
+
+    final BlockingQueue<MessageParams> messages = new LinkedBlockingQueue<>();
+
     private final PipedOutputStream toServer = new PipedOutputStream();
     private final PipedOutputStream toEditor = new PipedOutputStream();
     private final LanguageServer server;
 
     final InitializeResult initialized;
 
-    private Editor(boolean registersWatchers) throws Exception {
+    private Editor(ClientCapabilities capabilities) throws Exception {
         SqlcjLanguageServer started = new SqlcjLanguageServer();
         Launcher<LanguageClient> serverSide = LSPLauncher.createServerLauncher(
             started,
@@ -77,25 +93,30 @@ final class Editor implements AutoCloseable {
 
         InitializeParams params = new InitializeParams();
 
-        if (registersWatchers) {
-            WorkspaceClientCapabilities workspace = new WorkspaceClientCapabilities();
-
-            workspace.setDidChangeWatchedFiles(new DidChangeWatchedFilesCapabilities(true));
-            params.setCapabilities(new ClientCapabilities(workspace, null, null));
-        } else {
-            params.setCapabilities(new ClientCapabilities());
-        }
+        params.setCapabilities(capabilities);
 
         initialized = server.initialize(params).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         server.initialized(new InitializedParams());
     }
 
     static Editor start() throws Exception {
-        return new Editor(false);
+        return new Editor(new ClientCapabilities());
     }
 
     static Editor startRegisteringWatchers() throws Exception {
-        return new Editor(true);
+        WorkspaceClientCapabilities workspace = new WorkspaceClientCapabilities();
+
+        workspace.setDidChangeWatchedFiles(new DidChangeWatchedFilesCapabilities(true));
+
+        return new Editor(new ClientCapabilities(workspace, null, null));
+    }
+
+    static Editor startRegisteringLinks() throws Exception {
+        TextDocumentClientCapabilities textDocument = new TextDocumentClientCapabilities();
+
+        textDocument.setCodeLens(new CodeLensCapabilities(true));
+
+        return new Editor(new ClientCapabilities(null, textDocument, null));
     }
 
     void open(String uri, String text) {
@@ -120,6 +141,27 @@ final class Editor implements AutoCloseable {
 
     void filesChanged() {
         server.getWorkspaceService().didChangeWatchedFiles(new DidChangeWatchedFilesParams(List.of()));
+    }
+
+    List<? extends Location> definition(String uri, int line, int character) throws Exception {
+        return server.getTextDocumentService()
+            .definition(new DefinitionParams(new TextDocumentIdentifier(uri), new Position(line, character)))
+            .get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .getLeft();
+    }
+
+    List<? extends CodeLens> links(String uri) throws Exception {
+        return server.getTextDocumentService()
+            .codeLens(new CodeLensParams(new TextDocumentIdentifier(uri)))
+            .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    }
+
+    void click(CodeLens link) throws Exception {
+        Command command = link.getCommand();
+
+        server.getWorkspaceService()
+            .executeCommand(new ExecuteCommandParams(command.getCommand(), command.getArguments()))
+            .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
     }
 
     /** The next message, which must be about the given file. */
@@ -176,6 +218,15 @@ final class Editor implements AutoCloseable {
 
         @Override
         public void showMessage(MessageParams params) {
+            messages.add(params);
+        }
+
+        /** Never answers, because the server must not wait for the answer. */
+        @Override
+        public CompletableFuture<ShowDocumentResult> showDocument(ShowDocumentParams params) {
+            shown.add(params);
+
+            return new CompletableFuture<>();
         }
 
         @Override

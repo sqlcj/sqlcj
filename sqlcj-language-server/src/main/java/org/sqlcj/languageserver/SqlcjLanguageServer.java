@@ -1,5 +1,10 @@
 package org.sqlcj.languageserver;
 
+import org.eclipse.lsp4j.CodeLens;
+import org.eclipse.lsp4j.CodeLensCapabilities;
+import org.eclipse.lsp4j.CodeLensParams;
+import org.eclipse.lsp4j.CodeLensRegistrationOptions;
+import org.eclipse.lsp4j.DefinitionParams;
 import org.eclipse.lsp4j.DidChangeConfigurationParams;
 import org.eclipse.lsp4j.DidChangeTextDocumentParams;
 import org.eclipse.lsp4j.DidChangeWatchedFilesCapabilities;
@@ -8,13 +13,19 @@ import org.eclipse.lsp4j.DidChangeWatchedFilesRegistrationOptions;
 import org.eclipse.lsp4j.DidCloseTextDocumentParams;
 import org.eclipse.lsp4j.DidOpenTextDocumentParams;
 import org.eclipse.lsp4j.DidSaveTextDocumentParams;
+import org.eclipse.lsp4j.DocumentFilter;
+import org.eclipse.lsp4j.ExecuteCommandOptions;
+import org.eclipse.lsp4j.ExecuteCommandParams;
 import org.eclipse.lsp4j.FileSystemWatcher;
 import org.eclipse.lsp4j.InitializeParams;
 import org.eclipse.lsp4j.InitializeResult;
 import org.eclipse.lsp4j.InitializedParams;
+import org.eclipse.lsp4j.Location;
+import org.eclipse.lsp4j.LocationLink;
 import org.eclipse.lsp4j.Registration;
 import org.eclipse.lsp4j.RegistrationParams;
 import org.eclipse.lsp4j.ServerCapabilities;
+import org.eclipse.lsp4j.TextDocumentClientCapabilities;
 import org.eclipse.lsp4j.TextDocumentContentChangeEvent;
 import org.eclipse.lsp4j.TextDocumentItem;
 import org.eclipse.lsp4j.TextDocumentSyncKind;
@@ -26,6 +37,7 @@ import org.eclipse.lsp4j.services.LanguageServer;
 import org.eclipse.lsp4j.services.TextDocumentService;
 import org.eclipse.lsp4j.services.WorkspaceService;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -35,11 +47,14 @@ import java.util.stream.Stream;
 final class SqlcjLanguageServer implements LanguageServer {
 
     private static final String WATCHED_FILES = "workspace/didChangeWatchedFiles";
+    private static final String CODE_LENS = "textDocument/codeLens";
 
     private final DiagnosticsPublisher publisher = new DiagnosticsPublisher();
+    private final Navigation navigation = new Navigation();
 
     private LanguageClient client;
     private boolean registersWatchers;
+    private boolean registersLinks;
     private volatile boolean shutDown;
 
     /** Names the client before it sends its first message. */
@@ -47,6 +62,7 @@ final class SqlcjLanguageServer implements LanguageServer {
         this.client = client;
 
         publisher.connect(client);
+        navigation.connect(client);
     }
 
     @Override
@@ -55,6 +71,11 @@ final class SqlcjLanguageServer implements LanguageServer {
             .map(capabilities -> capabilities.getWorkspace())
             .map(WorkspaceClientCapabilities::getDidChangeWatchedFiles)
             .map(DidChangeWatchedFilesCapabilities::getDynamicRegistration)
+            .orElse(false);
+        registersLinks = Optional.ofNullable(params.getCapabilities())
+            .map(capabilities -> capabilities.getTextDocument())
+            .map(TextDocumentClientCapabilities::getCodeLens)
+            .map(CodeLensCapabilities::getDynamicRegistration)
             .orElse(false);
 
         TextDocumentSyncOptions sync = new TextDocumentSyncOptions();
@@ -66,31 +87,56 @@ final class SqlcjLanguageServer implements LanguageServer {
         ServerCapabilities capabilities = new ServerCapabilities();
 
         capabilities.setTextDocumentSync(sync);
+        capabilities.setDefinitionProvider(true);
+        capabilities.setExecuteCommandProvider(new ExecuteCommandOptions(List.of(Navigation.OPEN_QUERY)));
 
         return CompletableFuture.completedFuture(new InitializeResult(capabilities));
     }
 
     @Override
     public void initialized(InitializedParams params) {
-        if (!registersWatchers) {
-            return;
+        List<Registration> registrations = new ArrayList<>();
+
+        if (registersWatchers) {
+            registrations.add(watchedFiles());
         }
 
+        if (registersLinks) {
+            registrations.add(links());
+        }
+
+        if (!registrations.isEmpty()) {
+            client.registerCapability(new RegistrationParams(registrations));
+        }
+    }
+
+    private static Registration watchedFiles() {
         List<FileSystemWatcher> watchers = Stream.of("**/*.sql", "**/sqlcj.{yaml,yml}")
             .map(pattern -> new FileSystemWatcher(Either.forLeft(pattern)))
             .toList();
 
-        client.registerCapability(
-            new RegistrationParams(
-                List.of(
-                    new Registration(
-                        WATCHED_FILES,
-                        WATCHED_FILES,
-                        new DidChangeWatchedFilesRegistrationOptions(watchers)
-                    )
-                )
-            )
+        return new Registration(
+            WATCHED_FILES,
+            WATCHED_FILES,
+            new DidChangeWatchedFilesRegistrationOptions(watchers)
         );
+    }
+
+    /**
+     * Asks for the links of the files that can be generated repositories, which
+     * the client does not send, because they are no SQL documents.
+     */
+    private static Registration links() {
+        DocumentFilter repositories = new DocumentFilter();
+
+        repositories.setScheme("file");
+        repositories.setPattern("**/repositories/*Repository.java");
+
+        CodeLensRegistrationOptions options = new CodeLensRegistrationOptions();
+
+        options.setDocumentSelector(List.of(repositories));
+
+        return new Registration(CODE_LENS, CODE_LENS, options);
     }
 
     @Override
@@ -133,6 +179,22 @@ final class SqlcjLanguageServer implements LanguageServer {
             public void didClose(DidCloseTextDocumentParams params) {
                 publisher.closed(params.getTextDocument().getUri());
             }
+
+            @Override
+            public CompletableFuture<Either<List<? extends Location>, List<? extends LocationLink>>> definition(
+                DefinitionParams params
+            ) {
+                return navigation.methods(
+                    publisher.open(),
+                    params.getTextDocument().getUri(),
+                    params.getPosition()
+                );
+            }
+
+            @Override
+            public CompletableFuture<List<? extends CodeLens>> codeLens(CodeLensParams params) {
+                return navigation.links(params.getTextDocument().getUri());
+            }
         };
     }
 
@@ -148,6 +210,11 @@ final class SqlcjLanguageServer implements LanguageServer {
             @Override
             public void didChangeWatchedFiles(DidChangeWatchedFilesParams params) {
                 publisher.filesChanged();
+            }
+
+            @Override
+            public CompletableFuture<Object> executeCommand(ExecuteCommandParams params) {
+                return navigation.openQuery(publisher.open(), params.getArguments());
             }
         };
     }

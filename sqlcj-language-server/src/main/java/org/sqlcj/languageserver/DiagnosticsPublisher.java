@@ -26,7 +26,7 @@ final class DiagnosticsPublisher {
     private static final long DELAY_MILLIS = 300;
 
     /** An open document, by the URI the client gave it. */
-    private record Document(String uri, String text) {
+    record Document(String uri, String text) {
     }
 
     /** Runs every pass, and lets the process end while one runs. */
@@ -82,6 +82,20 @@ final class DiagnosticsPublisher {
         });
     }
 
+    /** The open documents as they are now, which later events do not change. */
+    synchronized Map<Path, Document> open() {
+        return new LinkedHashMap<>(documents);
+    }
+
+    /** The text of each of the given documents. */
+    static Map<Path, String> texts(Map<Path, Document> open) {
+        Map<Path, String> texts = new LinkedHashMap<>();
+
+        open.forEach((path, document) -> texts.put(path, document.text()));
+
+        return texts;
+    }
+
     /** Files on disk may have changed. */
     synchronized void filesChanged() {
         schedule();
@@ -109,15 +123,11 @@ final class DiagnosticsPublisher {
         long seen;
 
         synchronized (this) {
-            open = new LinkedHashMap<>(documents);
+            open = open();
             seen = events;
         }
 
-        Map<Path, String> texts = new LinkedHashMap<>();
-
-        open.forEach((path, document) -> texts.put(path, document.text()));
-
-        Map<Path, Set<Diagnostic>> found = analysis.run(texts);
+        Map<Path, Set<Diagnostic>> found = analysis.run(texts(open));
 
         synchronized (this) {
             if (events != seen) {
@@ -167,7 +177,7 @@ final class DiagnosticsPublisher {
     }
 
     /** The file a URI names, or nothing when it names none on this machine. */
-    private static Optional<Path> path(String text) {
+    static Optional<Path> path(String text) {
         try {
             URI uri = URI.create(text);
 

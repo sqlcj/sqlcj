@@ -4,6 +4,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.sqlcj.compiler.SqlcjCompiler;
+import org.sqlcj.config.YamlConfigLoader;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -11,6 +13,8 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -78,6 +82,58 @@ class MainTest {
         }
     }
 
+    /** An editor may run the server on a Java that has no compiler to read a repository with. */
+    @Test
+    void shouldAnswerADefinitionWithNothingOnAJavaWithoutItsCompiler() throws Exception {
+        Path queries = Files.writeString(
+            tempDir.resolve("queries.sql"),
+            "-- name: GetUser :one\nSELECT id FROM users;\n"
+        );
+        Path configFile = Files.writeString(tempDir.resolve("sqlcj.yaml"), """
+            version: "1"
+            sql:
+              - name: Users
+                schema: schema.sql
+                queries: queries.sql
+            java:
+              package: dev.example.generated
+              out: generated
+            """);
+
+        Files.writeString(tempDir.resolve("schema.sql"), "CREATE TABLE users (id bigint PRIMARY KEY);\n");
+        new SqlcjCompiler().compile(new YamlConfigLoader().load(configFile), configFile);
+
+        String open = """
+            {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"%s",\
+            "languageId":"sql","version":1,"text":"-- name: GetUser :one\\nSELECT nickname FROM users;"}}}"""
+            .formatted(queries.toUri());
+        String definition = """
+            {"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":"%s"},\
+            "position":{"line":0,"character":10}}}"""
+            .formatted(queries.toUri());
+
+        // The modules of Java SE do not include jdk.compiler.
+        Process process = start("--limit-modules", "java.se");
+
+        try {
+            InputStream output = process.getInputStream();
+
+            send(process, INITIALIZE);
+            assertEquals(1, receive(output).get("id").getAsInt());
+
+            send(process, open);
+            assertEquals(
+                "textDocument/publishDiagnostics",
+                receive(output).get("method").getAsString()
+            );
+
+            send(process, definition);
+            assertEquals("[]", receive(output).get("result").toString());
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
     @Test
     void shouldEndWithOneOnExitWithoutShutdown() throws Exception {
         Process process = start();
@@ -106,14 +162,21 @@ class MainTest {
         }
     }
 
-    private Process start() throws IOException {
-        return new ProcessBuilder(
-            Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-            "-cp",
-            System.getProperty("java.class.path"),
-            "org.sqlcj.languageserver.Main",
-            "--stdio"
-        )
+    private Process start(String... javaOptions) throws IOException {
+        List<String> command = new ArrayList<>();
+
+        command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+        command.addAll(List.of(javaOptions));
+        command.addAll(
+            List.of(
+                "-cp",
+                System.getProperty("java.class.path"),
+                "org.sqlcj.languageserver.Main",
+                "--stdio"
+            )
+        );
+
+        return new ProcessBuilder(command)
             .directory(tempDir.toFile())
             .redirectError(ProcessBuilder.Redirect.DISCARD)
             .start();

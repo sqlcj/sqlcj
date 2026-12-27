@@ -7,16 +7,12 @@ import org.eclipse.lsp4j.Range;
 import org.sqlcj.compiler.CompilationException;
 import org.sqlcj.compiler.SqlcjCompiler;
 import org.sqlcj.config.Config;
-import org.sqlcj.config.ConfigFileLocator;
-import org.sqlcj.config.ConfigLoader;
 import org.sqlcj.config.ConfigurationException;
-import org.sqlcj.config.YamlConfigLoader;
 import org.sqlcj.diagnostic.SourceRange;
 
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -28,7 +24,7 @@ final class DiagnosticsAnalysis {
     private static final String INTERNAL_ERROR = "Internal error while analyzing this configuration; "
         + "please report this sqlcj defect";
 
-    private final ConfigLoader configLoader = new YamlConfigLoader();
+    private final Configurations configurations = new Configurations();
     private final SqlcjCompiler compiler = new SqlcjCompiler();
 
     /**
@@ -38,45 +34,18 @@ final class DiagnosticsAnalysis {
      *     path
      */
     Map<Path, Set<Diagnostic>> run(Map<Path, String> texts) {
-        Set<List<Path>> configurations = new LinkedHashSet<>();
-
-        for (Path document : texts.keySet()) {
-            configurations.add(nearestConfiguration(document));
-        }
-
         Map<Path, Set<Diagnostic>> found = new LinkedHashMap<>();
 
-        for (List<Path> files : configurations) {
-            if (!files.isEmpty()) {
-                analyze(files.get(0), texts, found);
-            }
+        for (Path configFile : Configurations.nearest(texts.keySet())) {
+            analyze(configFile, texts, found);
         }
 
         return found;
     }
 
-    /**
-     * The configuration files of the first directory above a document that
-     * holds one, and none when no directory does.
-     */
-    private static List<Path> nearestConfiguration(Path document) {
-        for (Path directory = document.getParent(); directory != null; directory = directory.getParent()) {
-            List<Path> files = ConfigFileLocator.existing(directory);
-
-            if (!files.isEmpty()) {
-                return files;
-            }
-        }
-
-        return List.of();
-    }
-
     private void analyze(Path configFile, Map<Path, String> texts, Map<Path, Set<Diagnostic>> found) {
         try {
-            // Refuses a directory that holds both names.
-            ConfigFileLocator.locate(configFile.getParent(), "rename one");
-
-            Config config = configLoader.load(configFile);
+            Config config = configurations.loadNearest(configFile);
 
             compiler.analyze(config, configFile, texts);
         } catch (CompilationException e) {
@@ -101,14 +70,17 @@ final class DiagnosticsAnalysis {
             .add(new Diagnostic(range, message, DiagnosticSeverity.Error, SOURCE));
     }
 
-    /** The range in the protocol's lines and characters, which count from zero. */
+    /** The range of a diagnostic, which is its whole line when it knows no other. */
     private static Range range(org.sqlcj.diagnostic.Diagnostic detail) {
         SourceRange range = detail.range();
 
-        if (range == null) {
-            return line(Math.max(detail.line() - 1, 0));
-        }
+        return range == null
+            ? line(Math.max(detail.line() - 1, 0))
+            : range(range);
+    }
 
+    /** A range in the protocol's lines and characters, which count from zero. */
+    static Range range(SourceRange range) {
         return new Range(
             new Position(range.startLine() - 1, range.startColumn() - 1),
             new Position(range.endLine() - 1, range.endColumn() - 1)
