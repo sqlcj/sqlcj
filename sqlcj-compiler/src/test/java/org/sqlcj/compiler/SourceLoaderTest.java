@@ -358,6 +358,65 @@ class SourceLoaderTest {
     }
 
     @Test
+    void shouldLoadEveryQueryOfAFileThatStartsWithAByteOrderMark() throws IOException {
+        Path schema = write("schema.sql", table("users"));
+
+        String text = """
+            -- name: GetUser :one
+            SELECT id
+            FROM users
+            WHERE id = $1;
+
+            -- name: ListUsers :many
+            SELECT id
+            FROM users;
+            """;
+
+        Path plain = write("plain.sql", text);
+        Path marked = write("marked.sql", "\uFEFF" + text);
+
+        List<Source> sources = sourceLoader.load(
+            config(
+                new SqlConfig("Plain", schema.toString(), plain.toString()),
+                new SqlConfig("Marked", schema.toString(), marked.toString())
+            )
+        );
+
+        assertEquals(List.of("GetUser", "ListUsers"), names(sources.get(1)));
+        assertEquals(sources.get(0).queries(), sources.get(1).queries());
+    }
+
+    @Test
+    void shouldLoadSchemaFilesWithoutTheirByteOrderMark() throws IOException {
+        Path schema = write("schema.sql", "\uFEFF" + table("users"));
+
+        Path migrations = directory("migrations");
+
+        writeIn(migrations, "V1__orders.sql", "\uFEFF" + table("orders"));
+
+        Path queries = write("queries.sql", """
+            -- name: ListUsers :many
+            SELECT id
+            FROM users;
+            """);
+
+        List<Source> sources = sourceLoader.load(
+            config(
+                new SqlConfig(
+                    "Users",
+                    List.of(schema.toString(), migrations.toString()),
+                    queries.toString()
+                )
+            )
+        );
+
+        assertEquals(
+            List.of(table("users"), table("orders")),
+            sources.get(0).schemaFiles().stream().map(SchemaFile::sql).toList()
+        );
+    }
+
+    @Test
     void shouldRejectDuplicateMigrationVersionsInDirectory() throws IOException {
         Path migrations = directory("migrations");
 

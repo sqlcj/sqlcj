@@ -31,6 +31,9 @@ public final class SourceLoader {
     /** One part of a migration version, separated by {@code .} or {@code _}. */
     private static final Pattern VERSION_SEPARATOR = Pattern.compile("[._]");
 
+    /** The mark some editors write at the start of a UTF-8 file. */
+    private static final String BYTE_ORDER_MARK = "\uFEFF";
+
     private final QueryParser queryParser = new QueryParser();
 
     /**
@@ -192,9 +195,18 @@ public final class SourceLoader {
         return path.getFileName().toString();
     }
 
+    /**
+     * Reads one source file without its leading byte order mark, which Java
+     * keeps as the first character and which would hide the file's first
+     * statement from the parsers.
+     */
     private String read(Path path, String kind) {
         try {
-            return Files.readString(path);
+            String text = Files.readString(path);
+
+            return text.startsWith(BYTE_ORDER_MARK)
+                ? text.substring(BYTE_ORDER_MARK.length())
+                : text;
         } catch (IOException e) {
             throw new CompilationException(
                 "Cannot read %s source: %s: %s"
