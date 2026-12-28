@@ -103,7 +103,9 @@ you update.
   pages.
 - [Writing many rows](guides/writing-many-rows.md): a whole list with one call.
 - [Transactions](guides/transactions.md): several writes together.
-- [Spring Boot](guides/spring-boot.md): inject the repositories.
+- [Spring Boot](guides/spring-boot.md), [Quarkus](guides/quarkus.md),
+  [Micronaut](guides/micronaut.md), and [Jakarta EE](guides/jakarta-ee.md):
+  inject the repositories.
 - [Type overrides](guides/type-overrides.md): your own Java types.
 - [Testing](guides/testing.md): with and without a database.
 - [Checking in CI](guides/checking-in-ci.md): find a wrong query in each change.
