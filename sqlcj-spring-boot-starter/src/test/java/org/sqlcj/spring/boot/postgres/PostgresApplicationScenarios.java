@@ -29,6 +29,7 @@ import org.sqlcj.config.SqlConfig;
 import org.sqlcj.runtime.QueryExecutor;
 import org.sqlcj.runtime.exception.QueryCardinalityException;
 import org.sqlcj.runtime.exception.UniqueViolationException;
+import org.sqlcj.spring.boot.autoconfigure.ConstraintViolations;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
@@ -48,6 +49,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -194,7 +196,28 @@ public abstract class PostgresApplicationScenarios {
         ORDER BY id;
         """;
 
-    private static final String TRUNCATE = "TRUNCATE authors, books, awards";
+    /**
+     * A table outside the generated queries, with one constraint of each kind
+     * and two unique ones.
+     */
+    private static final String MEMBERS_SCHEMA = """
+        CREATE TABLE members
+        (
+            id         BIGINT PRIMARY KEY,
+            email      TEXT NOT NULL UNIQUE,
+            username   TEXT NOT NULL UNIQUE,
+            age        INTEGER CHECK (age > 0),
+            inviter_id BIGINT REFERENCES members (id),
+            position   INTEGER UNIQUE DEFERRABLE INITIALLY DEFERRED
+        );
+        """;
+
+    private static final String INSERT_MEMBER = """
+        INSERT INTO members (id, email, username, age, inviter_id, position)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """;
+
+    private static final String TRUNCATE = "TRUNCATE authors, books, awards, members";
 
     private static final String SELECT_AUTHOR_NAMES = "SELECT name FROM authors ORDER BY id";
 
@@ -289,6 +312,7 @@ public abstract class PostgresApplicationScenarios {
         database = dataSource;
 
         execute(SCHEMA);
+        execute(MEMBERS_SCHEMA);
 
         classLoader = new URLClassLoader(
             new URL[] { generateAndCompile().toUri().toURL() },
@@ -440,6 +464,69 @@ public abstract class PostgresApplicationScenarios {
         assertEquals(
             raised(() -> jdbcTemplate().update(INSERT_AWARD, 2L, MISSING_ID)).getClass(),
             failure.getClass()
+        );
+    }
+
+    /**
+     * The constraint of a violation is read from Spring's exception: two
+     * unique constraints of one table are told apart, a missing value has no
+     * name, and a batch and the application's own {@code JdbcTemplate} are read
+     * the same way.
+     */
+    @Test
+    void namesTheConstraintOfAViolation() {
+        insertMember(1L, "ada@example.com", "ada", 36, null, 1);
+
+        assertConstraint("members_email_key", () -> insertMember(2L, "ada@example.com", "grace", 36, null, 2));
+        assertConstraint("members_username_key", () -> insertMember(2L, "grace@example.com", "ada", 36, null, 2));
+        assertConstraint(
+            "members_inviter_id_fkey",
+            () -> insertMember(2L, "grace@example.com", "grace", 36, MISSING_ID, 2)
+        );
+        assertConstraint("members_age_check", () -> insertMember(2L, "grace@example.com", "grace", -1, null, 2));
+        assertConstraint(null, () -> insertMember(2L, null, "grace", 36, null, 2));
+
+        List<Object> duplicate = Arrays.asList(2L, "grace@example.com", "ada", 36, null, 2);
+
+        assertConstraint(
+            "members_username_key",
+            () -> context.getBean(QueryExecutor.class)
+                .executeBatch("MemberRepository", "InsertMembers", INSERT_MEMBER, List.of(duplicate))
+        );
+        assertConstraint(
+            "members_username_key",
+            () -> jdbcTemplate().update(INSERT_MEMBER, duplicate.toArray())
+        );
+    }
+
+    /** A deferred constraint fails when Spring commits the transaction. */
+    @Test
+    void namesADeferredConstraintOfAFailedCommit() {
+        insertMember(1L, "ada@example.com", "ada", 36, null, 1);
+
+        assertConstraint(
+            "members_position_key",
+            () -> run(() -> insertMember(2L, "grace@example.com", "grace", 36, null, 1))
+        );
+    }
+
+    private static void assertConstraint(String name, Runnable work) {
+        assertEquals(name, ConstraintViolations.constraintName(raised(work)));
+    }
+
+    private void insertMember(
+        long id,
+        String email,
+        String username,
+        int age,
+        Long inviterId,
+        int position
+    ) {
+        context.getBean(QueryExecutor.class).execute(
+            "MemberRepository",
+            "InsertMember",
+            INSERT_MEMBER,
+            Arrays.asList(id, email, username, age, inviterId, position)
         );
     }
 

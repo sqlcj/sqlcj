@@ -6,6 +6,7 @@ import com.example.app.db.rows.UsersRow;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.sqlcj.spring.boot.autoconfigure.ConstraintViolations;
 
 import java.math.BigDecimal;
 import java.util.Optional;
@@ -38,7 +39,10 @@ public class UserService {
         try {
             return Optional.of(userRepository.createUser(name, email));
         } catch (DuplicateKeyException e) {
-            return Optional.empty();
+            if ("users_email_key".equals(ConstraintViolations.constraintName(e))) {
+                return Optional.empty();
+            }
+            throw e;
         }
     }
 }

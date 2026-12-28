@@ -24,6 +24,9 @@ UserRepository userRepository =
 | `new JdbcQueryExecutor(dataSource)` | Takes a connection for each call and closes it after the call |
 | `new JdbcQueryExecutor(connection)` | Uses your connection. It never commits, rolls back, or closes it. |
 
+Both also take a `ConstraintNameReader` as the second argument; see
+[Constraint names](#constraint-names).
+
 - With a `DataSource`, one executor and its repositories can be used from all
   threads, if the `DataSource` can.
 - With a `Connection`, use them from one thread at a time.
@@ -177,13 +180,51 @@ their messages look the same, and the stack trace shows which one it was.
 > A `QueryCardinalityException` comes after the statement ran. A write with
 > `RETURNING` has then already changed the database, unless you roll it back.
 
+With the Spring Boot starter, you get
+[Spring's exceptions](#spring-exceptions) instead.
+
+### Constraint names
+
+`constraintName()` of a `ConstraintViolationException` tells you which
+constraint failed, such as `users_email_key`. JDBC has no method for the name,
+so give the executor a `ConstraintNameReader` that reads it from the PostgreSQL
+driver:
+
+```java
+ConstraintNameReader constraintNames =
+    e -> e instanceof PSQLException p && p.getServerErrorMessage() != null
+        ? p.getServerErrorMessage().getConstraint()
+        : null;
+
+QueryExecutor executor = new JdbcQueryExecutor(dataSource, constraintNames);
+```
+
+`PSQLException` is in `org.postgresql.util`, so your code needs the driver when
+it compiles. In a transaction, give the reader to the executor too:
+
+```java
+JdbcTransactions transactions = new JdbcTransactions(
+    dataSource,
+    connection -> new JdbcQueryExecutor(connection, constraintNames)
+);
+```
+
+`constraintName()` returns `null` if:
+
+- the executor has no reader
+- a `NOT NULL` failed, because PostgreSQL reports no name for it
+- the constraint is `DEFERRED` and failed when `JdbcTransactions` committed
+
+The message never contains the name or a value of the row. If the reader throws
+an exception, you still get the violation, with that exception as a suppressed
+one.
+
+### Failed transactions
+
 `JdbcTransactions` throws a `TransactionException` if it cannot begin, commit,
 or close a transaction. It is not a `QueryExecutionException`. If a commit fails
 with one of the SQLSTATEs above, you get that exception instead, so you can
 catch a `TransactionConflictException` in one place.
-
-With the Spring Boot starter, you get
-[Spring's exceptions](#spring-exceptions) instead.
 
 ## Other classes
 
@@ -296,3 +337,9 @@ With PostgreSQL and Spring's default translator:
   starts with the message of the runtime, which names the query and the
   repository. Spring adds the SQL that ran.
 - For the wrong number of rows, the cause is a `QueryCardinalityException`.
+
+`ConstraintViolations.constraintName(e)` tells you which constraint a
+`DataAccessException` is about, such as `users_email_key`. The class is in
+`org.sqlcj.spring.boot.autoconfigure`. It also reads the exceptions of a
+`JdbcTemplate` and of a failed commit. The name is `null` for a `NOT NULL`,
+because PostgreSQL reports none, and without the PostgreSQL driver.

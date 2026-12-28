@@ -1669,6 +1669,88 @@ class JdbcQueryExecutorTest {
     }
 
     /**
+     * Every violation carries the name the reader reads from the driver's
+     * exception, and a reader is asked about nothing else.
+     */
+    @Test
+    void shouldNameTheConstraintOfEveryViolation() {
+        for (MappedState state : MAPPED_STATES) {
+            SQLException cause = state.failure();
+            List<SQLException> read = new ArrayList<>();
+
+            QueryExecutionException failure = failureReadBy(cause, e -> {
+                read.add(e);
+
+                return "users_email_key";
+            });
+
+            assertEquals(state.type(), failure.getClass());
+
+            if (failure instanceof ConstraintViolationException violation) {
+                assertEquals("users_email_key", violation.constraintName());
+                assertEquals(List.of(cause), read);
+            } else {
+                assertEquals(List.of(), read);
+            }
+        }
+    }
+
+    /** A driver may wrap the exception that carries the name. */
+    @Test
+    void shouldReadTheConstraintNameFromACause() {
+        SQLException inner = new SQLException("inner", "23505");
+        SQLException outer = new SQLException(
+            "outer",
+            "23505",
+            new IllegalStateException("between", inner)
+        );
+
+        ConstraintViolationException failure = assertInstanceOf(
+            ConstraintViolationException.class,
+            failureReadBy(outer, e -> e == inner ? "users_email_key" : null)
+        );
+
+        assertEquals("users_email_key", failure.constraintName());
+        assertSame(outer, failure.getCause());
+    }
+
+    /** A reader that fails does not hide the violation it was asked about. */
+    @Test
+    void shouldRaiseTheViolationWhenTheReaderFails() {
+        SQLException cause = new SQLException("driver failure", "23505");
+        RuntimeException raised = new IllegalStateException("reader failure");
+
+        UniqueViolationException failure = assertInstanceOf(
+            UniqueViolationException.class,
+            failureReadBy(cause, e -> {
+                throw raised;
+            })
+        );
+
+        assertNull(failure.constraintName());
+        assertSame(cause, failure.getCause());
+        assertArrayEquals(new Throwable[] { raised }, failure.getSuppressed());
+    }
+
+    /** The failure of a statement on an executor with the given reader. */
+    private QueryExecutionException failureReadBy(SQLException cause, ConstraintNameReader reader) {
+        JdbcQueryExecutor failing = new JdbcQueryExecutor(
+            new FailingStatements(cause).dataSource(dataSource),
+            reader
+        );
+
+        return assertThrows(
+            QueryExecutionException.class,
+            () -> failing.execute(
+                REPOSITORY,
+                "DeleteUser",
+                "DELETE FROM users WHERE id = ?",
+                List.of(1L)
+            )
+        );
+    }
+
+    /**
      * A cardinality failure reports no SQLSTATE, because the statement itself
      * succeeded and the failure carries no {@code SQLException}.
      */

@@ -86,7 +86,7 @@ each call is stored on its own.
 
 If the database reports an error, you get the same exception as from Spring's
 `JdbcTemplate`. A value that must be unique but already exists gives a
-`DuplicateKeyException`:
+`DuplicateKeyException`. This method returns nothing if the email is taken:
 
 <!-- example: sqlcj-maven-plugin/src/it/spring-boot/src/main/java/com/example/app/UserService.java -->
 ```java
@@ -94,10 +94,18 @@ public Optional<UsersRow> register(String name, String email) {
     try {
         return Optional.of(userRepository.createUser(name, email));
     } catch (DuplicateKeyException e) {
-        return Optional.empty();
+        if ("users_email_key".equals(ConstraintViolations.constraintName(e))) {
+            return Optional.empty();
+        }
+        throw e;
     }
 }
 ```
+
+`ConstraintViolations` is part of the starter. It tells you which constraint
+failed, so you can tell a duplicate email from a duplicate username. If you do
+not name a constraint, PostgreSQL does: `users_email_key` is the `UNIQUE` on
+`users.email`.
 
 This method is not `@Transactional` on purpose.
 
@@ -142,7 +150,9 @@ public class SqlcjConfiguration {
 - In Spring Boot 3 or Spring without Boot, depend on `sqlcj-runtime` and
   Spring's JDBC support instead, and return the `JdbcQueryExecutor` directly.
   You then get the
-  [exceptions of the runtime](../reference/runtime.md#exceptions).
+  [exceptions of the runtime](../reference/runtime.md#exceptions). They name the
+  constraint if you give the executor a
+  [reader](../reference/runtime.md#constraint-names).
 - Spring Boot creates the transaction manager. Without Boot, declare a
   `JdbcTransactionManager` on the plain `DataSource` and add
   `@EnableTransactionManagement`.
