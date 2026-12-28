@@ -27,13 +27,15 @@ the beginning of the line. One option,
 
 - A query ends where the next header starts. Text before the first header is
   ignored.
+- A line that is almost a header, such as `--name: FindUserByEmail :optional`
+  or one with a space before `--`, is an error.
 - A query name is unique in its file. Two queries must not give the same method
   name, as `GetUser` and `getUser` would.
 - The methods have the order of the queries in the file.
 
 > [!WARNING]
-> One query is one statement. sqlcj reads only the first one, so do not write a
-> second one in the same query.
+> One query is one statement. sqlcj rejects a query with a second one, because
+> the method would run both.
 
 ## Annotations
 

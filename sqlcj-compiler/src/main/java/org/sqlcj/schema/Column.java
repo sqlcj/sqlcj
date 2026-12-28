@@ -114,6 +114,22 @@ public record Column(
         );
     }
 
+    /** The same column, read where it may be {@code NULL} whatever it declares. */
+    public Column asNullable() {
+        return new Column(
+            name,
+            type,
+            true,
+            unsupportedType,
+            enumType,
+            array,
+            blankPadded,
+            sqlName,
+            domain,
+            override
+        );
+    }
+
     /** A column of a mapped type. */
     public Column(String name, ColumnType type, boolean nullable) {
         this(

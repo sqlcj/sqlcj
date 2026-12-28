@@ -4595,6 +4595,87 @@ class QueryAnalyzerTest {
     }
 
     /**
+     * {@code lower} and {@code upper} of a range return the type of its bounds,
+     * which sqlcj does not know, so such a call needs a cast. A range type can
+     * have any name.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "lower(stay)",
+            "upper(s.stay)",
+            "lower(ratios)",
+            "lower(stay * daterange('2026-01-01', '2026-02-01'))",
+            "lower(coalesce(stay, stay))",
+            "lower(numrange(1.5, 2))",
+            "upper('[1,3)'::int4range)",
+            "coalesce(lower(stay), current_date)"
+        }
+    )
+    void shouldRequireACastOfARangeBound(String bound) {
+        UnsupportedOperationException exception = assertThrows(
+            UnsupportedOperationException.class,
+            () -> rangeColumns("SELECT " + bound + " AS a FROM stays s")
+        );
+
+        assertTrue(
+            exception.getMessage().contains("such as " + bound + "::<type> AS a"),
+            exception.getMessage()
+        );
+    }
+
+    @Test
+    void shouldAcceptACastOfARangeBound() {
+        assertEquals(
+            List.of(new QueryColumn("a", ColumnType.DATE, true)),
+            rangeColumns("SELECT lower(stay)::date AS a FROM stays")
+        );
+    }
+
+    /** Every other argument of no known type is still read as a text. */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "lower(owner)",
+            "upper(kind)",
+            "lower(concat_ws(' ', title, title))",
+            "lower(current_user)",
+            "lower(left(title, 2))"
+        }
+    )
+    void shouldTypeACaseChangeOfAnUnknownText(String call) {
+        assertEquals(
+            List.of(new QueryColumn("a", ColumnType.TEXT, true)),
+            rangeColumns("SELECT " + call + " AS a FROM stays")
+        );
+    }
+
+    private List<QueryColumn> rangeColumns(String sql) {
+        Schema schema = new Schema(
+            List.of(
+                new Table(
+                    "stays",
+                    List.of(
+                        new Column("stay", null, false, "DATERANGE"),
+                        new Column("ratios", null, true, "FLOATRANGE"),
+                        new Column("owner", null, false, "NAME"),
+                        new Column("kind", null, true, "\"char\""),
+                        new Column("title", ColumnType.TEXT, false)
+                    ),
+                    List.of()
+                )
+            )
+        );
+
+        return analyzer.analyze(
+            new Query("Bounds", QueryType.MANY, sql),
+            PARSER.parse(sql),
+            schema
+        )
+            .columns();
+    }
+
+    /**
      * A {@code trim} written without characters is read as the spelling it is,
      * which is the trimmed string alone, wherever the query writes it: the
      * parse tree reports no characters expression there, and the walks that
@@ -22612,6 +22693,84 @@ class QueryAnalyzerTest {
 
             overrides.values().remove(expected);
         }
+    }
+
+    /**
+     * A row of a grouping set reads each grouped value the set does not list as
+     * {@code NULL}, so a value is nullable unless every set lists it.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+        id | ROLLUP (id) | true
+        o.id | CUBE (id) | true
+        id, user_id | GROUPING SETS ((id), (user_id)) | true true
+        id, user_id | GROUPING SETS ((id, user_id), (id)) | false true
+        id, user_id | GROUPING SETS ((id, user_id)) | false false
+        id, user_id | id, ROLLUP (user_id) | false true
+        id, user_id | ROLLUP ((id, user_id)) | true true
+        id, user_id | ROLLUP (id), GROUPING SETS (user_id, ()) | true true
+        id AS key | ROLLUP (key) | true
+        id AS key | ROLLUP (1) | true
+        id::text AS a | ROLLUP (id) | true
+        abs(o.id) AS a | ROLLUP (abs(id)) | true
+        abs(id)::text AS a | ROLLUP (abs(id)) | true
+        id::bigint AS a, id::bigint::int AS b | ROLLUP (id::bigint) | true true
+        id > 1 AS a | ROLLUP (id > 1) | true
+        CASE WHEN id > 1 THEN 1 ELSE 2 END AS a | ROLLUP (CASE WHEN id > 1 THEN 1 ELSE 2 END) | true
+        coalesce(id, 0) AS a, count(*) AS n | ROLLUP (id) | false false
+        id, count(*) AS n | id | false false
+        """)
+    void shouldReadAValueAGroupingSetLeavesOutAsNullable(
+        String projection,
+        String grouping,
+        String nullable
+    ) {
+        String sql = "SELECT %s FROM orders o GROUP BY %s".formatted(projection, grouping);
+
+        assertEquals(
+            Arrays.stream(nullable.split(" ")).map(Boolean::valueOf).toList(),
+            groupingModel(sql).columns().stream().map(QueryColumn::nullable).toList()
+        );
+    }
+
+    /** A column a join merged is one value, whichever of its sources names it. */
+    @ParameterizedTest
+    @ValueSource(strings = { "user_id", "o.user_id", "p.user_id" })
+    void shouldReadAMergedColumnAGroupingSetLeavesOutAsNullable(String column) {
+        String sql = """
+            SELECT %s FROM orders o JOIN profiles p USING (user_id) GROUP BY ROLLUP (user_id)
+            """.formatted(column);
+
+        assertTrue(groupingModel(sql).columns().get(0).nullable());
+    }
+
+    /**
+     * A wildcard over left-out columns returns a result of its own, because the
+     * table's shared row record states them non-null.
+     */
+    @Test
+    void shouldReturnNoSharedRowOfColumnsAGroupingSetLeavesOut() {
+        QueryModel model = groupingModel(
+            "SELECT * FROM profiles GROUP BY ROLLUP ((id, user_id, nickname))"
+        );
+
+        assertNull(model.rowTable());
+        assertEquals(
+            List.of(
+                new QueryColumn("id", ColumnType.BIGINT, true),
+                new QueryColumn("user_id", ColumnType.BIGINT, true),
+                new QueryColumn("nickname", ColumnType.VARCHAR, true)
+            ),
+            model.columns()
+        );
+    }
+
+    private QueryModel groupingModel(String sql) {
+        return analyzer.analyze(
+            new Query("Totals", QueryType.MANY, sql),
+            PARSER.parse(sql),
+            joinSchema
+        );
     }
 
     /** The parameter of an uncast {@code LIMIT} or {@code OFFSET}. */

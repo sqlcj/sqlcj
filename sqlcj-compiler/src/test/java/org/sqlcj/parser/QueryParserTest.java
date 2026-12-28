@@ -1,6 +1,8 @@
 package org.sqlcj.parser;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 
@@ -483,6 +485,67 @@ class QueryParserTest {
             List.of(new QueryRejection(1, "Invalid query header: -- name:")),
             parsed.rejections()
         );
+    }
+
+    /**
+     * A line that states a whole header but does not begin as one would leave
+     * its query to the one before it, whose method would then run both.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "--name: PurgeUsers :exec",
+            " -- name: PurgeUsers :exec",
+            "\t-- name: PurgeUsers :exec",
+            "-- Name: PurgeUsers :exec",
+            "--  name: PurgeUsers :exec",
+            "-- name : PurgeUsers :exec",
+            "--name: CreateUser :one params"
+        }
+    )
+    void rejectsALineThatIsAlmostAHeader(String header) {
+        String source = """
+            -- name: RenameUser :exec
+            UPDATE users SET name = :name;
+
+            %s
+            DELETE FROM users;
+
+            -- name: ListUsers :many
+            SELECT * FROM users;
+            """.formatted(header);
+
+        ParsedQueries parsed = parser.parse(source);
+
+        assertEquals(
+            List.of("UPDATE users SET name = :name;", "SELECT * FROM users;"),
+            parsed.queries().stream().map(Query::sql).toList()
+        );
+        assertEquals(
+            List.of(
+                new QueryRejection(
+                    4,
+                    "Invalid query header: " + header.trim() + "; begin the line with '-- name:'"
+                )
+            ),
+            parsed.rejections()
+        );
+    }
+
+    /** A comment that only mentions a name stays a comment. */
+    @Test
+    void keepsACommentThatStatesNoHeader() {
+        String source = """
+            -- name: FindUser :optional
+            -- Name: the name of the user, such as :name
+            --name: Ada :one of many users
+            SELECT * FROM users;
+            """;
+
+        ParsedQueries parsed = parser.parse(source);
+
+        assertEquals(List.of("FindUser"), names(parsed));
+        assertEquals(List.of(), parsed.rejections());
     }
 
     @Test

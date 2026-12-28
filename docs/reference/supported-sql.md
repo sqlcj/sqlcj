@@ -136,6 +136,8 @@ name.
 | `lag`, `lead`, `first_value`, `last_value`, with `OVER` | The type of the first argument | yes |
 
 - The arguments must be of types that PostgreSQL 16 accepts for the function.
+- `lower` and `upper` of a range return its bounds, and need a cast
+  to the type of the bounds, as in `lower(stay)::date AS first_day`.
 - Without an alias, the result has the column name that PostgreSQL gives it, so
   `trim(name)` gives `btrim`.
 - A name with a schema, such as `pg_catalog.lower(name)`, needs a cast.
@@ -244,6 +246,9 @@ PostgreSQL rejects these when the query runs.
   them. sqlcj checks [the names](#which-names-sqlcj-checks) in them. PostgreSQL
   checks the rest when the query runs, or when you run
   [`verify`](../guides/checking-in-ci.md#check-the-queries-against-postgresql).
+- With `ROLLUP`, `CUBE`, and `GROUPING SETS`, a grouped column can be null in the
+  result, because PostgreSQL returns `NULL` for it in a total row. A column that
+  every grouping set lists keeps its own nullness.
 
 ## Set operations
 
