@@ -81,7 +81,13 @@ public class DdlSchemaParser implements SchemaParser {
 
         try (PgParser parser = new PgParser()) {
             for (SourceStatement statement : SchemaSourceSplitter.split(parser, sql)) {
-                apply(parser, statement, tables, enums, domains, views, unmodeled, namespace);
+                try {
+                    apply(parser, statement, tables, enums, domains, views, unmodeled, namespace);
+                } catch (SchemaParseException failure) {
+                    throw failure.line() > 0
+                        ? failure
+                        : new SchemaParseException(failure.getMessage(), statement.line(), failure);
+                }
             }
         }
 

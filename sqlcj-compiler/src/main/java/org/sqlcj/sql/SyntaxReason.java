@@ -1,5 +1,6 @@
 package org.sqlcj.sql;
 
+import org.sqlcj.diagnostic.MessageText;
 import org.sqlcj.pgparser.PgParserException;
 
 /**
@@ -9,9 +10,13 @@ import org.sqlcj.pgparser.PgParserException;
  * the file PostgreSQL stopped at.
  *
  * <p>A message that quotes text spanning lines is quoted with its line breaks
- * escaped, so a diagnostic stays one line.
+ * escaped, so a diagnostic stays one line, and one that quotes the rest of a
+ * file is shortened.
  */
 public final class SyntaxReason {
+
+    /** What the parser library says of a tree it cannot hand over. */
+    private static final String TOO_DEEP = "parse tree is nested too deeply to serialize to protobuf";
 
     private SyntaxReason() {
     }
@@ -33,8 +38,10 @@ public final class SyntaxReason {
             return "PostgreSQL rejected the statement";
         }
 
-        return message
-            .replace("\r", "\\r")
-            .replace("\n", "\\n");
+        if (message.equals(TOO_DEEP)) {
+            return "the statement is nested too deeply";
+        }
+
+        return MessageText.shortened(MessageText.oneLine(message));
     }
 }

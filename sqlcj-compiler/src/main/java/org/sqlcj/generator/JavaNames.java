@@ -122,6 +122,8 @@ final class JavaNames {
     /** Generator-owned name referenced by every generated method body. */
     private static final String EXECUTOR_NAME = "executor";
 
+    private static final String UNNAMEABLE = "SQL name '%s' has no letter or digit to generate a Java name from";
+
     private final String repositoryClassName;
     private final List<RowNames> rows;
     private final List<GroupNames> groups;
@@ -146,6 +148,12 @@ final class JavaNames {
 
     static JavaNames of(QueryGroupModel group) {
         String repositoryClassName = repositoryClassName(group.name());
+
+        for (QueryModel query : group.queries()) {
+            if (splitWords(query.name()).isEmpty()) {
+                throw new QueryNameException(UNNAMEABLE.formatted(query.name()), query.name());
+            }
+        }
 
         List<String> resultTypeNames = group.queries().stream()
             .map(query -> upperCamelCase(query.name(), null) + RESULT_SUFFIX)
@@ -852,9 +860,10 @@ final class JavaNames {
             String previous = queryNamesByMethodName.putIfAbsent(methodName, queryName);
 
             if (previous != null) {
-                throw new IllegalArgumentException(
+                throw new QueryNameException(
                     "Queries '%s' and '%s' generate the same repository method '%s'"
-                        .formatted(previous, queryName, methodName)
+                        .formatted(previous, queryName, methodName),
+                    queryName
                 );
             }
         }
@@ -881,14 +890,15 @@ final class JavaNames {
             );
 
             if (previous != null) {
-                throw new IllegalArgumentException(
+                throw new QueryNameException(
                     "Queries '%s' and '%s' generate result types that differ only by case: %s and %s"
                         .formatted(
                             previous.queryName(),
                             queryName,
                             previous.resultTypeName(),
                             resultTypeName
-                        )
+                        ),
+                    queryName
                 );
             }
         }
@@ -1107,12 +1117,14 @@ final class JavaNames {
         List<String> words = splitWords(sqlName);
 
         if (words.isEmpty()) {
-            throw new IllegalArgumentException(
-                queryName == null
-                    ? "SQL name '%s' has no letter or digit to generate a Java name from"
-                        .formatted(sqlName)
-                    : "SQL name '%s' of query '%s' has no letter or digit to generate a Java name from"
-                        .formatted(sqlName, queryName)
+            if (queryName == null) {
+                throw new IllegalArgumentException(UNNAMEABLE.formatted(sqlName));
+            }
+
+            throw new QueryNameException(
+                "SQL name '%s' of query '%s' has no letter or digit to generate a Java name from"
+                    .formatted(sqlName, queryName),
+                queryName
             );
         }
 

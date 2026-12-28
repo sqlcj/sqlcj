@@ -4755,7 +4755,7 @@ class SqlcjCompilerIntegrationTest {
         );
 
         assertEquals(
-            "Invalid query group 'Users' in %s: ".formatted(tempDir.resolve("queries.sql"))
+            "%s:6: Invalid query group 'Users': ".formatted(tempDir.resolve("queries.sql"))
                 + "Queries 'Get.User' and 'Get-User' generate the same repository method 'getUser'",
             exception.getMessage()
         );
@@ -4790,7 +4790,7 @@ class SqlcjCompilerIntegrationTest {
         );
 
         assertEquals(
-            "Invalid query group 'Users' in %s: ".formatted(tempDir.resolve("queries.sql"))
+            "%s:6: Invalid query group 'Users': ".formatted(tempDir.resolve("queries.sql"))
                 + "Queries 'GetUser' and 'getuser' generate result types that differ only by case: "
                 + "GetUserResult and GetuserResult",
             exception.getMessage()
@@ -6251,7 +6251,7 @@ class SqlcjCompilerIntegrationTest {
         );
 
         assertEquals(
-            "Invalid schema source %s: ".formatted(missingReference)
+            "%s:1: Invalid schema source: ".formatted(missingReference)
                 + "Table not found in schema: payments",
             exception.getMessage()
         );

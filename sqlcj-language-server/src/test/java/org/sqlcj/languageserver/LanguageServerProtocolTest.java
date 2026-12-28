@@ -11,12 +11,14 @@ import org.eclipse.lsp4j.TextDocumentSyncKind;
 import org.eclipse.lsp4j.TextDocumentSyncOptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.sqlcj.config.YamlConfigLoader;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -102,6 +104,35 @@ class LanguageServerProtocolTest {
     }
 
     @Test
+    void shouldReplaceAnOldErrorWhenAQueryIsNestedTooDeeply() throws Exception {
+        String queries = uri(project(tempDir, VALID).resolve("queries.sql"));
+
+        try (Editor editor = Editor.start()) {
+            editor.open(queries, UNKNOWN_COLUMN);
+            editor.next(queries);
+            editor.change(
+                queries,
+                "-- name: GetUser :one\nSELECT " + "(SELECT ".repeat(1500) + "1" + ")".repeat(1500) + " AS one;\n"
+            );
+
+            String message = message(only(editor.next(queries)));
+
+            assertTrue(message.endsWith("nested too deeply"), message);
+        }
+    }
+
+    @Test
+    void shouldMarkTheWordASyntaxErrorIsAt() throws Exception {
+        String queries = uri(project(tempDir, VALID).resolve("queries.sql"));
+
+        try (Editor editor = Editor.start()) {
+            editor.open(queries, "-- name: GetUser :one\nSELECT id\nFORM users;\n");
+
+            assertEquals(range(2, 5, 10), only(editor.next(queries)).getRange());
+        }
+    }
+
+    @Test
     void shouldMarkAQueryFileThatIsNotOpenForAnUnsavedMigration() throws Exception {
         Path project = project(tempDir, VALID);
         String schema = uri(project.resolve("schema.sql"));
@@ -181,27 +212,42 @@ class LanguageServerProtocolTest {
     void shouldReportAnUnforeseenFailureBesideTheOtherConfigurations() throws Exception {
         Path failing = project(tempDir.resolve("failing"), VALID);
         Path working = project(tempDir.resolve("working"), VALID);
-        String queries = uri(working.resolve("queries.sql"));
+        Path queries = working.resolve("queries.sql");
 
-        // No path can hold this character, and the loader does not expect it.
-        Files.writeString(
-            failing.resolve("sqlcj.yaml"),
-            configuration("schema.sql", "\"queries\\0.sql\"")
+        DiagnosticsAnalysis analysis = new DiagnosticsAnalysis(new Configurations(configFile -> {
+            if (configFile.startsWith(failing)) {
+                throw new IllegalStateException("unforeseen");
+            }
+
+            return new YamlConfigLoader().load(configFile);
+        }));
+
+        Map<Path, Set<Diagnostic>> found = analysis.run(
+            Map.of(failing.resolve("queries.sql"), VALID, queries, UNKNOWN_COLUMN)
         );
+        Diagnostic internal = only(List.copyOf(found.get(failing.resolve("sqlcj.yaml"))));
+
+        assertEquals(FIRST_LINE, internal.getRange());
+        assertEquals(
+            "Internal error while analyzing this configuration; please report this sqlcj defect",
+            message(internal)
+        );
+        assertEquals(range(1, 11, 19), only(List.copyOf(found.get(queries))).getRange());
+    }
+
+    @Test
+    void shouldMarkTheLineOfAnUnknownField() throws Exception {
+        Path project = project(tempDir, VALID);
+        Path configFile = project.resolve("sqlcj.yaml");
+
+        Files.writeString(configFile, Files.readString(configFile) + "unknown: 1\n");
+
+        int line = Files.readAllLines(configFile).size() - 1;
 
         try (Editor editor = Editor.start()) {
-            editor.open(uri(failing.resolve("queries.sql")), VALID);
-            editor.open(queries, UNKNOWN_COLUMN);
+            editor.open(uri(project.resolve("queries.sql")), VALID);
 
-            Map<String, List<Diagnostic>> published = editor.nextOfFiles(2);
-            Diagnostic internal = only(published.get(uri(failing.resolve("sqlcj.yaml"))));
-
-            assertEquals(FIRST_LINE, internal.getRange());
-            assertEquals(
-                "Internal error while analyzing this configuration; please report this sqlcj defect",
-                message(internal)
-            );
-            assertEquals(range(1, 11, 19), only(published.get(queries)).getRange());
+            assertEquals(range(line, 0, Integer.MAX_VALUE), only(editor.next(uri(configFile))).getRange());
         }
     }
 

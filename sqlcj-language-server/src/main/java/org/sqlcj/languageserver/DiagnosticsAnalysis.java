@@ -24,8 +24,16 @@ final class DiagnosticsAnalysis {
     private static final String INTERNAL_ERROR = "Internal error while analyzing this configuration; "
         + "please report this sqlcj defect";
 
-    private final Configurations configurations = new Configurations();
+    private final Configurations configurations;
     private final SqlcjCompiler compiler = new SqlcjCompiler();
+
+    DiagnosticsAnalysis() {
+        this(new Configurations());
+    }
+
+    DiagnosticsAnalysis(Configurations configurations) {
+        this.configurations = configurations;
+    }
 
     /**
      * The diagnostics of every file that has any, equal ones once.
@@ -58,7 +66,7 @@ final class DiagnosticsAnalysis {
                 );
             }
         } catch (ConfigurationException e) {
-            add(found, configFile, line(0), e.getMessage());
+            add(found, configFile, line(Math.max(e.line() - 1, 0)), e.getMessage());
         } catch (RuntimeException e) {
             e.printStackTrace();
             add(found, configFile, line(0), INTERNAL_ERROR);

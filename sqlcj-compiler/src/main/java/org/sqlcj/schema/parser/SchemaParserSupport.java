@@ -236,12 +236,12 @@ final class SchemaParserSupport {
      * which suggests the modeled table closest to the written name, compared
      * with the tables modeled so far in declaration order.
      */
-    IllegalArgumentException tableNotFound(String tableName, List<Table> tables) {
+    SchemaParseException tableNotFound(String tableName, List<Table> tables) {
         String suggestion = Suggestions.closest(tableName, tableNames(tables))
             .map(closest -> ". Did you mean '" + closest + "'?")
             .orElse("");
 
-        return new IllegalArgumentException(
+        return new SchemaParseException(
             "Table not found in schema: " + tableName + suggestion
         );
     }
@@ -253,34 +253,34 @@ final class SchemaParserSupport {
             .toList();
     }
 
-    IllegalArgumentException tableAlreadyExists(String tableName) {
-        return new IllegalArgumentException("Table already exists in schema: " + tableName);
+    SchemaParseException tableAlreadyExists(String tableName) {
+        return new SchemaParseException("Table already exists in schema: " + tableName);
     }
 
-    IllegalArgumentException columnNotFound(String tableName, String columnName) {
-        return new IllegalArgumentException(
+    SchemaParseException columnNotFound(String tableName, String columnName) {
+        return new SchemaParseException(
             "Column not found in table %s: %s".formatted(tableName, columnName)
         );
     }
 
-    IllegalArgumentException columnAlreadyExists(String tableName, String columnName) {
-        return new IllegalArgumentException(
+    SchemaParseException columnAlreadyExists(String tableName, String columnName) {
+        return new SchemaParseException(
             "Column already exists in table %s: %s".formatted(tableName, columnName)
         );
     }
 
-    IllegalArgumentException typeNotFound(String typeName) {
-        return new IllegalArgumentException("Type not found in schema: " + typeName);
+    SchemaParseException typeNotFound(String typeName) {
+        return new SchemaParseException("Type not found in schema: " + typeName);
     }
 
-    IllegalArgumentException labelNotFound(String typeName, String label) {
-        return new IllegalArgumentException(
+    SchemaParseException labelNotFound(String typeName, String label) {
+        return new SchemaParseException(
             "Label not found in type %s: %s".formatted(typeName, label)
         );
     }
 
-    IllegalArgumentException labelAlreadyExists(String typeName, String label) {
-        return new IllegalArgumentException(
+    SchemaParseException labelAlreadyExists(String typeName, String label) {
+        return new SchemaParseException(
             "Label already exists in type %s: %s".formatted(typeName, label)
         );
     }

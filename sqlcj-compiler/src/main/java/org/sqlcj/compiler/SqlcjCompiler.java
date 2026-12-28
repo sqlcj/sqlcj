@@ -13,6 +13,7 @@ import org.sqlcj.diagnostic.SourceRange;
 import org.sqlcj.generator.CodeGenerator;
 import org.sqlcj.generator.GeneratedFile;
 import org.sqlcj.generator.JavaCodeGenerator;
+import org.sqlcj.generator.QueryNameException;
 import org.sqlcj.io.GeneratedFileWriter;
 import org.sqlcj.io.GeneratedOutputManifest;
 import org.sqlcj.parser.Query;
@@ -615,6 +616,15 @@ public final class SqlcjCompiler {
                 analyzed.add(query);
             } catch (RuntimeException e) {
                 rejections.add(analysisRejection(source, query, e));
+            } catch (StackOverflowError e) {
+                rejections.add(
+                    located(
+                        source.queriesPath(),
+                        query.line(),
+                        "Invalid query '%s': the query, or a view it reads, is nested too deeply"
+                            .formatted(query.name())
+                    )
+                );
             }
         }
 
@@ -704,7 +714,8 @@ public final class SqlcjCompiler {
      * The diagnostic of one rejected query, located at its header line, which
      * reports a parse or analysis failure in SQL terms and a failure sqlcj did
      * not foresee as that query's internal error. An unknown column carries the
-     * range of its name too.
+     * range of its name too, and a syntax error that of the text PostgreSQL
+     * stopped at.
      */
     private Diagnostic analysisRejection(Source source, Query query, RuntimeException e) {
         if (!isDiagnostic(e)) {
@@ -719,11 +730,19 @@ public final class SqlcjCompiler {
         return new Diagnostic(
             source.queriesPath().toAbsolutePath(),
             query.line(),
-            e instanceof UnknownColumnException unknown
-                ? range(query, unknown.start(), unknown.end())
-                : null,
+            rejectedRange(query, e),
             "Invalid query '%s': %s".formatted(query.name(), reason(e))
         );
+    }
+
+    private SourceRange rejectedRange(Query query, RuntimeException e) {
+        if (e instanceof UnknownColumnException unknown) {
+            return range(query, unknown.start(), unknown.end());
+        }
+
+        return e instanceof SqlParseException rejected && rejected.end() > rejected.start()
+            ? range(query, rejected.start(), rejected.end())
+            : null;
     }
 
     /**
@@ -784,6 +803,25 @@ public final class SqlcjCompiler {
                 );
             }
 
+            if (e instanceof QueryNameException name) {
+                int line = group.queries().stream()
+                    .filter(query -> query.name().equals(name.queryName()))
+                    .findFirst()
+                    .map(QueryModel::line)
+                    .orElse(0);
+
+                if (line > 0) {
+                    throw CompilationException.of(
+                        located(
+                            source.queriesPath(),
+                            line,
+                            "Invalid query group '%s': %s".formatted(group.name(), reason(e))
+                        ),
+                        e
+                    );
+                }
+            }
+
             throw new CompilationException(
                 "Invalid query group '%s' in %s: %s"
                     .formatted(group.name(), source.queriesPath(), reason(e)),
@@ -811,6 +849,7 @@ public final class SqlcjCompiler {
                 || e instanceof ConfigurationException
                 || e instanceof CompilationException
                 || e instanceof UnknownColumnException
+                || e instanceof QueryNameException
         ) {
             return true;
         }

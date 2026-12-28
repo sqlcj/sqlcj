@@ -365,7 +365,7 @@ class GenerateCommandTest {
         value = {
             "com.x.A|'sql[1].java.package' value 'com.x.A' and 'sql[0].java.package' value 'com.x.a' differ only by case",
             "com.x.a.rows|'sql[1].java.package' value 'com.x.a.rows' must not equal or lie inside the generated subpackage 'rows' of 'sql[0].java.package' value 'com.x.a'",
-            "com.x.b, out: gen|unknown field 'sql[1].java.out'",
+            "com.x.b, out: gen|unknown field 'sql[1].java.out' at line 10",
             "com.class|'sql[1].java.package' value 'com.class' is not a valid Java package name"
         }
     )

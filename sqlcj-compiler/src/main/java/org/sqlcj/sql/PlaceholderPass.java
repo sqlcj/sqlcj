@@ -6,6 +6,7 @@ import org.sqlcj.pgparser.nodes.Token;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.ToIntFunction;
 import java.util.regex.Pattern;
 
 /**
@@ -563,23 +564,50 @@ final class PlaceholderPass {
          * it.
          */
         int sourceOffset(int offset) {
-            int shift = 0;
+            WrittenPlaceholder placeholder = lastPlaceholder(WrittenPlaceholder::offset, offset);
 
-            for (WrittenPlaceholder placeholder : placeholders) {
-                if (offset < placeholder.offset()) {
-                    break;
-                }
-
-                if (offset < placeholder.offset() + placeholder.parameter().length()) {
-                    return placeholder.sourceStart();
-                }
-
-                shift = placeholder.sourceEnd()
-                    - placeholder.offset()
-                    - placeholder.parameter().length();
+            if (placeholder == null) {
+                return offset;
             }
 
-            return offset + shift;
+            int end = placeholder.offset() + placeholder.parameter().length();
+
+            return offset < end
+                ? placeholder.sourceStart()
+                : offset - end + placeholder.sourceEnd();
+        }
+
+        /** The placeholder that begins at one offset of the source, or {@code null}. */
+        WrittenPlaceholder placeholderAtSource(int sourceOffset) {
+            WrittenPlaceholder placeholder = lastPlaceholder(WrittenPlaceholder::sourceStart, sourceOffset);
+
+            return placeholder == null || placeholder.sourceStart() != sourceOffset
+                ? null
+                : placeholder;
+        }
+
+        /**
+         * The last placeholder that begins at or before an offset, and
+         * {@code null} when none does. They are in the order of the source, so
+         * it is searched by halves.
+         */
+        private WrittenPlaceholder lastPlaceholder(ToIntFunction<WrittenPlaceholder> start, int offset) {
+            int from = 0;
+            int to = placeholders.size();
+
+            while (from < to) {
+                int middle = (from + to) >>> 1;
+
+                if (start.applyAsInt(placeholders.get(middle)) <= offset) {
+                    from = middle + 1;
+                } else {
+                    to = middle;
+                }
+            }
+
+            return from == 0
+                ? null
+                : placeholders.get(from - 1);
         }
     }
 }

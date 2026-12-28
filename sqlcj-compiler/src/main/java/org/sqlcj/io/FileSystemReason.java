@@ -1,6 +1,7 @@
 package org.sqlcj.io;
 
 import java.io.IOException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
@@ -34,6 +35,10 @@ public final class FileSystemReason {
 
         if (failure instanceof FileSystemException fileSystemFailure && fileSystemFailure.getReason() != null) {
             return fileSystemFailure.getReason().trim();
+        }
+
+        if (failure instanceof CharacterCodingException) {
+            return "The file is not valid UTF-8";
         }
 
         String message = failure.getMessage();

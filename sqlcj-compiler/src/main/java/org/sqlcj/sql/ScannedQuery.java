@@ -19,6 +19,7 @@ import org.sqlcj.pgparser.nodes.SortBy;
 import org.sqlcj.pgparser.nodes.TypeCast;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -223,8 +224,23 @@ public final class ScannedQuery implements ScannedStatement {
      * {@code -1} when the source writes no token there.
      */
     int tokenAtCharOffset(int charOffset) {
-        for (int index = 0; index < charStarts.length; index++) {
-            if (charOffset >= charStarts[index] && charOffset < charEnds[index]) {
+        int found = Arrays.binarySearch(charStarts, charOffset);
+        int index = found >= 0
+            ? found
+            : -found - 2;
+
+        return index >= 0 && charOffset < charEnds[index]
+            ? index
+            : -1;
+    }
+
+    /**
+     * The index of the token one character offset of the source stands in, or
+     * else of the next one, or {@code -1} when no token follows.
+     */
+    int tokenFrom(int charOffset) {
+        for (int index = 0; index < charEnds.length; index++) {
+            if (charOffset < charEnds[index]) {
                 return index;
             }
         }
@@ -329,17 +345,11 @@ public final class ScannedQuery implements ScannedStatement {
      * tokens, so the whole placeholder is the one token of the tree.
      */
     private int placeholderEnd(int location, int token) {
-        int offset = sourceOffsetOf(location);
+        PlaceholderPass.WrittenPlaceholder placeholder = passed.placeholderAtSource(sourceOffsetOf(location));
 
-        for (PlaceholderPass.WrittenPlaceholder placeholder : passed.placeholders()) {
-            if (offset == placeholder.sourceStart()) {
-                int last = tokenAtCharOffset(placeholder.sourceEnd() - 1);
-
-                return Math.max(token, last);
-            }
-        }
-
-        return token;
+        return placeholder == null
+            ? token
+            : Math.max(token, tokenAtCharOffset(placeholder.sourceEnd() - 1));
     }
 
     /**
