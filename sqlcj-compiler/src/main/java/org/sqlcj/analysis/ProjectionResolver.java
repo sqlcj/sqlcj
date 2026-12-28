@@ -365,6 +365,10 @@ final class ProjectionResolver {
                 implicitNames
             );
 
+            if (isLeftOut(expression, scope)) {
+                column = column.asNullable();
+            }
+
             columns.add(column);
             resultColumns.add(toQueryColumn(column, analysis.schema()));
         }
@@ -372,6 +376,17 @@ final class ProjectionResolver {
         requireDistinctImplicitNames(columns, implicitNames);
 
         return new ResolvedProjection(columns, resultColumns);
+    }
+
+    /**
+     * Whether one expression is a grouped one that a grouping set of its level
+     * leaves out of some rows, where it reads {@code NULL} whatever its own
+     * parts state.
+     */
+    private boolean isLeftOut(Node expression, Scope scope) {
+        return scope.leftOut()
+            .stream()
+            .anyMatch(leftOut -> GroupingSets.isSame(analyzer.sources, scope, leftOut, expression));
     }
 
     /**
@@ -1808,6 +1823,10 @@ final class ProjectionResolver {
      * column written in any of them resolves against the levels in scope there.
      */
     private boolean booleanReadsNoNull(Node expression, Analysis analysis, Scope scope) {
+        if (isLeftOut(expression, scope)) {
+            return false;
+        }
+
         if (expression instanceof SubLink subquery) {
             return subquery.subLinkType() == SubLinkType.EXISTS_SUBLINK;
         }
@@ -2309,7 +2328,10 @@ final class ProjectionResolver {
         FunctionCatalogue.Result nested = inferredExpressionResult(operand, analysis, scope);
 
         if (nested != null) {
-            return FunctionCatalogue.Argument.typed(nested.type(), nested.nonNull());
+            return FunctionCatalogue.Argument.typed(
+                nested.type(),
+                nested.nonNull() && !isLeftOut(operand, scope)
+            );
         }
 
         if (isBooleanExpression(operand)) {
@@ -2673,7 +2695,7 @@ final class ProjectionResolver {
                 type.enumType(),
                 type.array(),
                 type.blankPadded(),
-                operandReadsNoNull(cast.arg(), analysis, scope, reading)
+                operandReadsNoNull(cast.arg(), analysis, scope, reading) && !isLeftOut(cast, scope)
             );
         }
 
@@ -2686,7 +2708,10 @@ final class ProjectionResolver {
         );
 
         if (nested != null) {
-            return FunctionCatalogue.Argument.typed(nested.type(), nested.nonNull());
+            return FunctionCatalogue.Argument.typed(
+                nested.type(),
+                nested.nonNull() && !isLeftOut(argument, scope)
+            );
         }
 
         if (
@@ -3111,7 +3136,9 @@ final class ProjectionResolver {
                 && countedArgumentCount(function) == 1;
         }
 
-        return operand instanceof TypeCast cast && readsNoNull(cast.arg(), scope);
+        return operand instanceof TypeCast cast
+            && !isLeftOut(cast, scope)
+            && readsNoNull(cast.arg(), scope);
     }
 
     /**
