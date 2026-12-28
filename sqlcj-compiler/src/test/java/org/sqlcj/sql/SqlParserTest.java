@@ -67,6 +67,45 @@ class SqlParserTest {
         assertTrue(parsedSql.parameters().indexes().isEmpty());
     }
 
+    /**
+     * The driver runs every statement of a source, so one that sqlcj did not
+     * analyze must not reach it.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "UPDATE users SET name = 'a' WHERE id = :id;\nDELETE FROM users;",
+            "UPDATE users SET name = 'a' WHERE id = :id;\nDELETE FROM users WHERE id = :id",
+            "SELECT 1; SELECT 2"
+        }
+    )
+    void shouldRejectSeveralStatements(String sql) {
+        SqlParseException exception = assertThrows(
+            SqlParseException.class,
+            () -> PARSER.parse(sql)
+        );
+
+        assertEquals(
+            "A query is one statement, but this one has 2; write each statement as a query of its own, "
+                + "under its own '-- name:' header",
+            exception.getMessage()
+        );
+    }
+
+    /** A semicolon in a literal, a comment, or an empty statement ends no second statement. */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT ';' AS a;",
+            "SELECT 1; -- one; two",
+            "SELECT 1;;",
+            "SELECT 1 /* ; SELECT 2 */;\n"
+        }
+    )
+    void shouldAcceptOneStatementBesideOtherSemicolons(String sql) {
+        assertInstanceOf(SelectStmt.class, PARSER.parse(sql).statement());
+    }
+
     @Test
     void shouldPreserveCarriageReturns() {
         String sql = "UPDATE users\r\nSET name = $2\r\nWHERE id = $1\r\n";

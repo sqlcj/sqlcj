@@ -18,6 +18,14 @@ import java.util.List;
  */
 public final class SqlParser implements AutoCloseable {
 
+    /**
+     * The rejection of a source of several statements. The driver would run
+     * each of them, although only the first one is analyzed.
+     */
+    private static final String SEVERAL_STATEMENTS_REJECTION = """
+        A query is one statement, but this one has %d; write each statement as a query of its own, \
+        under its own '-- name:' header""";
+
     /** Writes the named placeholders of a source as PostgreSQL reads them. */
     private final PlaceholderPass placeholderPass = new PlaceholderPass();
 
@@ -39,6 +47,9 @@ public final class SqlParser implements AutoCloseable {
      * own message, with a {@code $n} the pass itself wrote quoted as the source
      * spells it.
      *
+     * <p>A source of more than one statement is rejected. An empty statement,
+     * such as the one between two semicolons, does not count.
+     *
      * <p>A source PostgreSQL rejects at an anonymous {@code ?} placeholder or at
      * an unsupported named placeholder is returned with no statement, because
      * sqlcj states the diagnostic of either itself and semantic analysis reports
@@ -58,7 +69,7 @@ public final class SqlParser implements AutoCloseable {
         Node statement;
 
         try {
-            statement = firstStatement(pgParser.parse(passed.text()).stmts());
+            statement = onlyStatement(pgParser.parse(passed.text()).stmts());
         } catch (PgParserException failure) {
             PlaceholderDiagnostics.Rejected rejected = PlaceholderDiagnostics.rejected(
                 pgParser,
@@ -92,8 +103,14 @@ public final class SqlParser implements AutoCloseable {
         pgParser.close();
     }
 
-    /** The statement one source states, and {@code null} when it states none. */
-    private Node firstStatement(List<RawStmt> statements) {
+    /** The one statement a source states, and {@code null} when it states none. */
+    private Node onlyStatement(List<RawStmt> statements) {
+        if (statements.size() > 1) {
+            throw new SqlParseException(
+                SEVERAL_STATEMENTS_REJECTION.formatted(statements.size())
+            );
+        }
+
         return statements.isEmpty()
             ? null
             : statements.get(0).stmt();
