@@ -1,0 +1,184 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.micronaut.platform</groupId>
+        <artifactId>micronaut-parent</artifactId>
+        <version>5.2.11</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.example</groupId>
+    <artifactId>sqlcj-micronaut-it</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+
+    <!--
+        A Micronaut application over the staged sqlcj artifacts. Its tests run
+        the generated repositories, a batch among them, in the transactions of
+        Micronaut. The '@...@' tokens are replaced with the reactor's values
+        when the invoker clones this project.
+
+        Micronaut has one transaction manager for JDBC and another one for JPA,
+        so 'invoker.properties' builds the project once with each profile, into
+        a build directory of its own.
+    -->
+
+    <properties>
+        <jdk.version>25</jdk.version>
+        <release.version>25</release.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!--
+                One version of every Testcontainers module, the reactor's,
+                ahead of the one that Micronaut manages.
+            -->
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers</artifactId>
+                <version>@testcontainers.version@</version>
+            </dependency>
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>database-commons</artifactId>
+                <version>@testcontainers.version@</version>
+            </dependency>
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>jdbc</artifactId>
+                <version>@testcontainers.version@</version>
+            </dependency>
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>postgresql</artifactId>
+                <version>@testcontainers.version@</version>
+            </dependency>
+            <!-- The version Testcontainers pulls carries two known vulnerabilities. -->
+            <dependency>
+                <groupId>org.apache.commons</groupId>
+                <artifactId>commons-compress</artifactId>
+                <version>@commons-compress.version@</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.sqlcj</groupId>
+            <artifactId>sqlcj-runtime</artifactId>
+            <version>@project.version@</version>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-classic</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.micronaut.test</groupId>
+            <artifactId>micronaut-test-junit5</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-engine</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <profiles>
+        <profile>
+            <id>jdbc</id>
+            <dependencies>
+                <dependency>
+                    <groupId>io.micronaut.sql</groupId>
+                    <artifactId>micronaut-jdbc-hikari</artifactId>
+                </dependency>
+                <dependency>
+                    <groupId>io.micronaut.data</groupId>
+                    <artifactId>micronaut-data-tx-jdbc</artifactId>
+                </dependency>
+            </dependencies>
+            <build>
+                <directory>${project.basedir}/target/jdbc</directory>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-compiler-plugin</artifactId>
+                        <configuration>
+                            <excludes>
+                                <exclude>**/Note.java</exclude>
+                            </excludes>
+                            <testExcludes>
+                                <testExclude>**/JpaTest.java</testExclude>
+                            </testExcludes>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <profile>
+            <id>jpa</id>
+            <dependencies>
+                <dependency>
+                    <groupId>io.micronaut.sql</groupId>
+                    <artifactId>micronaut-jdbc-hikari</artifactId>
+                </dependency>
+                <dependency>
+                    <groupId>io.micronaut.sql</groupId>
+                    <artifactId>micronaut-hibernate-jpa</artifactId>
+                </dependency>
+                <dependency>
+                    <groupId>io.micronaut.data</groupId>
+                    <artifactId>micronaut-data-tx-hibernate</artifactId>
+                </dependency>
+            </dependencies>
+            <build>
+                <directory>${project.basedir}/target/jpa</directory>
+            </build>
+        </profile>
+    </profiles>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-maven-plugin</artifactId>
+                <version>@project.version@</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>generate</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <annotationProcessorPaths combine.children="append">
+                        <path>
+                            <groupId>io.micronaut.data</groupId>
+                            <artifactId>micronaut-data-processor</artifactId>
+                            <version>${micronaut.data.version}</version>
+                        </path>
+                    </annotationProcessorPaths>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

@@ -7,8 +7,11 @@ description: Run several PostgreSQL writes in one transaction from plain Java, c
 After this page, you can store several writes together or not at all, and run a
 transaction again after a conflict.
 
-This page is for plain Java. In a Spring application, use
-[`@Transactional`](spring-boot.md#use-a-transaction).
+This page is for plain Java. In a framework, use its `@Transactional`:
+[Spring Boot](spring-boot.md#use-a-transaction),
+[Quarkus](quarkus.md#use-a-transaction),
+[Micronaut](micronaut.md#use-a-transaction), or
+[Jakarta EE](jakarta-ee.md#use-a-transaction).
 
 ## Run calls in one transaction
 
