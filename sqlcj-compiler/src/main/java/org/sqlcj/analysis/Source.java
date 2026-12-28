@@ -159,6 +159,33 @@ record Source(
         );
     }
 
+    /**
+     * The same source with one column read as nullable, because a grouping set
+     * leaves it out of some rows. Its rows are no longer the ones its table
+     * declares, so a wildcard of it embeds no row of that table.
+     */
+    Source leavingOut(String columnName) {
+        List<org.sqlcj.schema.Column> columns = table.columns()
+            .stream()
+            .map(
+                column -> column.name().equalsIgnoreCase(columnName)
+                    ? column.asNullable()
+                    : column
+            )
+            .toList();
+
+        return new Source(
+            name,
+            sqlName,
+            new org.sqlcj.schema.Table(table.name(), columns, List.of()),
+            true,
+            nullable,
+            unreadable,
+            groupSources,
+            mergedAway
+        );
+    }
+
     /** Reports whether this source is the merged source of a join group. */
     boolean merged() {
         return !groupSources.isEmpty();

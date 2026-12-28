@@ -2544,6 +2544,48 @@ class PostgresIntegrationTest {
     }
 
     /**
+     * The total row of a {@code ROLLUP} reads {@code null} for a grouped column
+     * the schema declares {@code NOT NULL}, directly and through a
+     * {@code WITH} query.
+     */
+    @Test
+    void shouldReadTheTotalRowOfARollupAgainstPostgres() throws Exception {
+        Path classesDirectory = generateAndCompile("""
+            -- name: CountByCode :many
+            SELECT code, count(*) AS total
+            FROM users
+            GROUP BY ROLLUP (code)
+            ORDER BY code;
+
+            -- name: CountByCodeThroughWith :many
+            WITH counted AS (SELECT code, count(*) AS total FROM users GROUP BY ROLLUP (code))
+            SELECT code, total
+            FROM counted
+            ORDER BY code;
+            """);
+
+        execute("""
+            INSERT INTO users (id, code, name, active, created_at, balance)
+            VALUES
+                (1, 1, 'Alice', TRUE, TIMESTAMP '2026-01-01 10:00:00', 10.50),
+                (2, 2, 'Amy', FALSE, TIMESTAMP '2026-02-02 11:00:00', 2.25)
+            """);
+
+        try (URLClassLoader classLoader = classLoader(classesDirectory)) {
+            Object repository = newRepository(classLoader);
+
+            for (String method : List.of("countByCode", "countByCodeThroughWith")) {
+                List<?> rows = (List<?>) repository.getClass().getMethod(method).invoke(repository);
+
+                assertEquals(3, rows.size());
+                assertNotNull(component(rows.get(0), "code"));
+                assertNull(component(rows.get(2), "code"));
+                assertEquals(2L, component(rows.get(2), "total"));
+            }
+        }
+    }
+
+    /**
      * Covers the three forms typed from an aggregate, a collected column, and
      * a JSON text path end to end: an uncast placeholder compared with a
      * {@code COUNT} and with a {@code SUM} in {@code HAVING} binds the value

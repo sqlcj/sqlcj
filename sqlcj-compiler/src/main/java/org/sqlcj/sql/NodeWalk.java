@@ -8,8 +8,10 @@ import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiPredicate;
 
 /**
  * One walk over the parts of PostgreSQL's parse tree.
@@ -109,6 +111,70 @@ public final class NodeWalk {
         for (Node child : children(node)) {
             walk(child, visitor);
         }
+    }
+
+    /**
+     * Whether two nodes are written the same, wherever each of them stands.
+     * {@code alternative} decides two nodes that are not.
+     */
+    public static boolean isSame(Node left, Node right, BiPredicate<Node, Node> alternative) {
+        return isWrittenSame(left, right, alternative) || alternative.test(left, right);
+    }
+
+    private static boolean isWrittenSame(
+        Node left,
+        Node right,
+        BiPredicate<Node, Node> alternative
+    ) {
+        if (left.getClass() != right.getClass()) {
+            return false;
+        }
+
+        RecordComponent[] components = left.getClass().getRecordComponents();
+
+        if (components == null) {
+            return left.equals(right);
+        }
+
+        for (RecordComponent component : components) {
+            if (LOCATION_NAMES.contains(component.getName())) {
+                continue;
+            }
+
+            Method accessor = component.getAccessor();
+
+            if (!isSameValue(read(accessor, left), read(accessor, right), alternative)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static boolean isSameValue(
+        Object left,
+        Object right,
+        BiPredicate<Node, Node> alternative
+    ) {
+        if (left instanceof Node one && right instanceof Node other) {
+            return isSame(one, other, alternative);
+        }
+
+        if (!(left instanceof List<?> one) || !(right instanceof List<?> other)) {
+            return Objects.equals(left, right);
+        }
+
+        if (one.size() != other.size()) {
+            return false;
+        }
+
+        for (int index = 0; index < one.size(); index++) {
+            if (!isSameValue(one.get(index), other.get(index), alternative)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static void collect(Object value, List<Node> children) {

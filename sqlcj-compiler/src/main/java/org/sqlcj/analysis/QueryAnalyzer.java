@@ -612,10 +612,12 @@ public final class QueryAnalyzer {
             enclosing
         );
 
+        Scope projected = GroupingSets.projected(this.sources, plainSelect, scope);
+
         ResolvedProjection projection = projectionResolver.resolveProjection(
             plainSelect,
             analysis,
-            scope,
+            projected,
             namesResultColumns,
             listedColumns
         );
@@ -631,7 +633,7 @@ public final class QueryAnalyzer {
             projection,
             projectionResolver.resolveSelectRowTable(
                 plainSelect,
-                sources,
+                projected.sources(),
                 analysis.parsedSql().scanned()
             )
         );

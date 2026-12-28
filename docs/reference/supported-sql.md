@@ -244,6 +244,9 @@ PostgreSQL rejects these when the query runs.
   them. sqlcj checks [the names](#which-names-sqlcj-checks) in them. PostgreSQL
   checks the rest when the query runs, or when you run
   [`verify`](../guides/checking-in-ci.md#check-the-queries-against-postgresql).
+- With `ROLLUP`, `CUBE`, and `GROUPING SETS`, a grouped column can be null in the
+  result, because PostgreSQL returns `NULL` for it in a total row. A column that
+  every grouping set lists keeps its own nullness.
 
 ## Set operations
 

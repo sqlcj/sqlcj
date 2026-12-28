@@ -22509,6 +22509,84 @@ class QueryAnalyzerTest {
         }
     }
 
+    /**
+     * A row of a grouping set reads each grouped value the set does not list as
+     * {@code NULL}, so a value is nullable unless every set lists it.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+        id | ROLLUP (id) | true
+        o.id | CUBE (id) | true
+        id, user_id | GROUPING SETS ((id), (user_id)) | true true
+        id, user_id | GROUPING SETS ((id, user_id), (id)) | false true
+        id, user_id | GROUPING SETS ((id, user_id)) | false false
+        id, user_id | id, ROLLUP (user_id) | false true
+        id, user_id | ROLLUP ((id, user_id)) | true true
+        id, user_id | ROLLUP (id), GROUPING SETS (user_id, ()) | true true
+        id AS key | ROLLUP (key) | true
+        id AS key | ROLLUP (1) | true
+        id::text AS a | ROLLUP (id) | true
+        abs(o.id) AS a | ROLLUP (abs(id)) | true
+        abs(id)::text AS a | ROLLUP (abs(id)) | true
+        id::bigint AS a, id::bigint::int AS b | ROLLUP (id::bigint) | true true
+        id > 1 AS a | ROLLUP (id > 1) | true
+        CASE WHEN id > 1 THEN 1 ELSE 2 END AS a | ROLLUP (CASE WHEN id > 1 THEN 1 ELSE 2 END) | true
+        coalesce(id, 0) AS a, count(*) AS n | ROLLUP (id) | false false
+        id, count(*) AS n | id | false false
+        """)
+    void shouldReadAValueAGroupingSetLeavesOutAsNullable(
+        String projection,
+        String grouping,
+        String nullable
+    ) {
+        String sql = "SELECT %s FROM orders o GROUP BY %s".formatted(projection, grouping);
+
+        assertEquals(
+            Arrays.stream(nullable.split(" ")).map(Boolean::valueOf).toList(),
+            groupingModel(sql).columns().stream().map(QueryColumn::nullable).toList()
+        );
+    }
+
+    /** A column a join merged is one value, whichever of its sources names it. */
+    @ParameterizedTest
+    @ValueSource(strings = { "user_id", "o.user_id", "p.user_id" })
+    void shouldReadAMergedColumnAGroupingSetLeavesOutAsNullable(String column) {
+        String sql = """
+            SELECT %s FROM orders o JOIN profiles p USING (user_id) GROUP BY ROLLUP (user_id)
+            """.formatted(column);
+
+        assertTrue(groupingModel(sql).columns().get(0).nullable());
+    }
+
+    /**
+     * A wildcard over left-out columns returns a result of its own, because the
+     * table's shared row record states them non-null.
+     */
+    @Test
+    void shouldReturnNoSharedRowOfColumnsAGroupingSetLeavesOut() {
+        QueryModel model = groupingModel(
+            "SELECT * FROM profiles GROUP BY ROLLUP ((id, user_id, nickname))"
+        );
+
+        assertNull(model.rowTable());
+        assertEquals(
+            List.of(
+                new QueryColumn("id", ColumnType.BIGINT, true),
+                new QueryColumn("user_id", ColumnType.BIGINT, true),
+                new QueryColumn("nickname", ColumnType.VARCHAR, true)
+            ),
+            model.columns()
+        );
+    }
+
+    private QueryModel groupingModel(String sql) {
+        return analyzer.analyze(
+            new Query("Totals", QueryType.MANY, sql),
+            PARSER.parse(sql),
+            joinSchema
+        );
+    }
+
     /** The parameter of an uncast {@code LIMIT} or {@code OFFSET}. */
     private static QueryParameter rowCount(int index, String name) {
         return new QueryParameter(index, name, ColumnType.INTEGER).asRowCount();
