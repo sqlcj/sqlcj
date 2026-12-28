@@ -1,11 +1,11 @@
 ---
-description: Run several PostgreSQL writes in one transaction from plain Java, cancel it, or run it again after a conflict.
+description: Run several PostgreSQL writes in one transaction from plain Java, cancel it, make it read-only, or run it again after a conflict.
 ---
 
 # Transactions
 
-After this page, you can store several writes together or not at all, and run a
-transaction again after a conflict.
+After this page, you can store several writes together or not at all, make a
+transaction read-only, and run a transaction again after a conflict.
 
 This page is for plain Java. In a framework, use its `@Transactional`:
 [Spring Boot](spring-boot.md#use-a-transaction),
@@ -73,6 +73,33 @@ public void payOrder(Long id) {
 `useTransaction` is for a callback that returns nothing. A callback can also
 throw a checked exception, and the method then throws the same type.
 
+## Set the isolation level or read-only mode
+
+These options need sqlcj 0.2.0. Each method returns a new `JdbcTransactions`
+with the option and does not change the first one:
+
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/OrderServiceTest.java -->
+```java
+JdbcTransactions reports = new JdbcTransactions(dataSource)
+    .withIsolation(IsolationLevel.REPEATABLE_READ)
+    .readOnly();
+```
+
+Use it as before:
+
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/OrderServiceTest.java -->
+```java
+List<UsersRow> users = reports.inTransaction(transaction ->
+    new UserRepository(transaction.executor()).listUsers());
+```
+
+- With `REPEATABLE_READ`, all queries of the transaction see the data as it was
+  at the first query.
+- In a read-only transaction, PostgreSQL refuses a write. You get a
+  `QueryExecutionException` with the SQLSTATE `25006`.
+- An option ends with its transaction. The next user of the connection does not
+  get it.
+
 ## Run it again after a conflict
 
 Two transactions can get in each other's way. PostgreSQL then stops one of them,
@@ -100,12 +127,14 @@ for (int attempt = 1;; attempt++) {
 
 A deadlock is a conflict too, at every isolation level. By default, PostgreSQL
 does not report that another transaction changed the order between the read and
-the write. To get a conflict for that, use the isolation level `SERIALIZABLE`.
-With the driver's `PGSimpleDataSource`, you can set it for all connections:
+the write. To get a conflict for that, use the isolation level `SERIALIZABLE`
+(needs sqlcj 0.2.0):
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/OrderServiceTest.java -->
 ```java
-dataSource.setOptions("-c default_transaction_isolation=serializable");
+OrderService orderService = new OrderService(
+    new JdbcTransactions(dataSource).withIsolation(IsolationLevel.SERIALIZABLE)
+);
 ```
 
 ## Next steps
