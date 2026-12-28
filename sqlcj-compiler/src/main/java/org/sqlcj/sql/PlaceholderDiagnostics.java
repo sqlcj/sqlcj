@@ -53,6 +53,12 @@ final class PlaceholderDiagnostics {
     /** The JSONB key-existence operators, which are not placeholders. */
     private static final Set<String> JSON_KEY_OPERATORS = Set.of("?", "?|", "?&");
 
+    /**
+     * The JSON path operator written with a {@code ?}, which is no placeholder
+     * either. The analysis rejects it as an operator of its own.
+     */
+    private static final String JSON_PATH_OPERATOR = "@?";
+
     /** The character of an anonymous placeholder. */
     private static final char ANONYMOUS_PARAMETER = '?';
 
@@ -72,14 +78,14 @@ final class PlaceholderDiagnostics {
     /**
      * Reports whether one query PostgreSQL read writes an anonymous {@code ?}
      * placeholder, which is an operator holding a {@code ?} that PostgreSQL read
-     * as anything but a binary JSONB key-existence operator.
+     * as anything but a binary JSONB key-existence or JSON path operator.
      */
     static boolean hasAnonymousPlaceholder(
         ScannedQuery scanned,
         Node statement,
         PlaceholderPass.PassedSql passed
     ) {
-        List<Integer> operators = jsonKeyOperatorTokens(scanned, statement);
+        List<Integer> operators = binaryOperatorTokens(scanned, statement);
 
         for (PlaceholderPass.AnonymousOperator operator : passed.operators()) {
             int token = scanned.tokenAtCharOffset(
@@ -202,10 +208,11 @@ final class PlaceholderDiagnostics {
     }
 
     /**
-     * The tokens of one query that write a binary JSONB key-existence operator,
-     * which are the only {@code ?} spellings that are not placeholders.
+     * The tokens of one query that write a binary JSONB key-existence or JSON
+     * path operator, which are the only {@code ?} spellings that are not
+     * placeholders.
      */
-    private static List<Integer> jsonKeyOperatorTokens(ScannedQuery scanned, Node statement) {
+    private static List<Integer> binaryOperatorTokens(ScannedQuery scanned, Node statement) {
         List<Integer> tokens = new ArrayList<>();
 
         NodeWalk.walk(statement, node -> {
@@ -214,7 +221,8 @@ final class PlaceholderDiagnostics {
                     && expression.kind() == A_Expr_Kind.AEXPR_OP
                     && expression.lexpr() != null
                     && expression.rexpr() != null
-                    && JSON_KEY_OPERATORS.contains(operatorName(expression))
+                    && (JSON_KEY_OPERATORS.contains(operatorName(expression))
+                        || JSON_PATH_OPERATOR.equals(operatorName(expression)))
             ) {
                 tokens.add(scanned.tokenIndexAt(expression.location()));
             }

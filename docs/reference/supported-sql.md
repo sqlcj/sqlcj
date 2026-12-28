@@ -290,6 +290,8 @@ sqlcj rejects these. The message says what to write instead, if there is a way:
   [`namespace`](configuration.md#fields), system tables included
 - other functions in `FROM`, `ROWS FROM`, `WITH ORDINALITY`, and `TABLESAMPLE`
 - a column list on the alias of a subquery, as in `(SELECT ...) AS t(a)`
+- `VALUES` in `FROM`; write `(SELECT 1 AS id UNION ALL SELECT 2) AS t`
+- the `JSONB` operator `@?`; write `jsonb_path_exists(data, '$.name')`
 - a write inside `WITH`, and the `SEARCH` and `CYCLE` clauses
 - `INSERT` without a list of columns, `DEFAULT VALUES`, and a `UNION` directly
   as the source of an `INSERT`; put the `UNION` in a subquery

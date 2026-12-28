@@ -261,6 +261,14 @@ final class SourceResolver {
         A column list on %s is not supported; alias the columns in its SELECT instead.""";
 
     /**
+     * The rejection of a {@code VALUES} list as a subquery source, which has no
+     * {@code SELECT} whose columns could take an alias.
+     */
+    private static final String VALUES_SOURCE_REJECTION = """
+        VALUES in FROM is not supported; write its rows as SELECT statements, such as \
+        (SELECT 1 AS id UNION ALL SELECT 2) AS %s""";
+
+    /**
      * The rejection of a derived source two of whose columns expose one name,
      * which makes a reference to that name ambiguous.
      */
@@ -943,6 +951,13 @@ final class SourceResolver {
         }
 
         String name = alias.aliasname();
+
+        if (
+            subquery.subquery() instanceof SelectStmt body
+                && !body.valuesLists().isEmpty()
+        ) {
+            throw new UnsupportedOperationException(VALUES_SOURCE_REJECTION.formatted(name));
+        }
 
         if (!alias.colnames().isEmpty()) {
             throw new UnsupportedOperationException(

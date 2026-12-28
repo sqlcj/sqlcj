@@ -19,6 +19,7 @@ import org.sqlcj.pgparser.nodes.SubLinkType;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.ColumnTypeMapping;
+import org.sqlcj.sql.NodeWalk;
 import org.sqlcj.sql.ParsedSql;
 import org.sqlcj.sql.PlaceholderOccurrence;
 import org.sqlcj.sql.ScannedQuery;
@@ -47,6 +48,31 @@ final class PlaceholderResolver {
 
     private static final String MIXED_PLACEHOLDER_REJECTION = """
         Indexed '$N' and named ':name' placeholders must not be mixed in one query""";
+
+    /**
+     * The rejection of the JSON path operator {@code @?}, whose {@code ?} is
+     * part of the operator and no placeholder.
+     */
+    private static final String JSON_PATH_OPERATOR_REJECTION = """
+        The operator @? is not supported; call jsonb_path_exists instead, such as \
+        jsonb_path_exists(data, '$.name')""";
+
+    /** The spelling of the JSON path operator sqlcj does not support. */
+    private static final String JSON_PATH_OPERATOR = "@?";
+
+    /**
+     * The rejection of an uncast pattern of a negated {@code LIKE}, which is
+     * written with the placeholder as the query spells it.
+     */
+    private static final String NEGATED_LIKE_REJECTION = """
+        The pattern of a negated LIKE needs a cast, such as %s::text""";
+
+    /**
+     * What to write where two uses of one placeholder have different types,
+     * which is written with the placeholder as the query spells it.
+     */
+    private static final String CONFLICTING_TYPES_REMEDY = """
+        ; write the same cast at every use, such as %s::<type>, or use two placeholders""";
 
     /**
      * The rejection of a parameter group placeholder in a {@code :batchexec}
@@ -590,14 +616,17 @@ final class PlaceholderResolver {
             return;
         }
 
+        String spelled = describePlaceholder(parameter.index(), names);
+        String remedy = CONFLICTING_TYPES_REMEDY.formatted(spelled);
+
         if (!names.isEmpty()) {
             throw new UnsupportedOperationException(
                 "Placeholder %s has conflicting types: %s and %s"
                     .formatted(
-                        describePlaceholder(parameter.index(), names),
+                        spelled,
                         parameterGroups.describeType(parameter),
                         parameterGroups.describeType(occurrence)
-                    )
+                    ) + remedy
             );
         }
 
@@ -609,7 +638,7 @@ final class PlaceholderResolver {
                     parameter.name(),
                     parameterGroups.describeType(occurrence),
                     occurrence.name()
-                )
+                ) + remedy
         );
     }
 
@@ -1131,7 +1160,11 @@ final class PlaceholderResolver {
         Placeholder pattern = placeholders.of(right);
 
         if (pattern != null) {
-            requireSupportedLikePattern(like);
+            if (isNegatedMatch(like)) {
+                throw new UnsupportedOperationException(
+                    NEGATED_LIKE_REJECTION.formatted(pattern.spelled())
+                );
+            }
 
             ColumnRef testedColumn = analyzer.sources.directColumn(left);
 
@@ -1157,7 +1190,7 @@ final class PlaceholderResolver {
 
         if (
             castPattern != null
-                && unsupportedLikePatternReason(like) == null
+                && !isNegatedMatch(like)
                 && testedColumn != null
         ) {
             addCastParameter(
@@ -1169,23 +1202,9 @@ final class PlaceholderResolver {
     }
 
     /**
-     * Requires the exact {@code LIKE}/{@code ILIKE} pattern shape this subset
-     * types, so a related keyword or modifier is never analyzed as a plain
-     * pattern match.
-     */
-    private void requireSupportedLikePattern(A_Expr like) {
-        String reason = unsupportedLikePatternReason(like);
-
-        if (reason != null) {
-            throw new UnsupportedOperationException(reason);
-        }
-    }
-
-    /**
-     * Reports why a {@code LIKE} expression is not the pattern shape this
-     * subset types, and {@code null} when it is that shape. The reason is the
-     * rejection of an uncast pattern placeholder, and it is also what decides
-     * whether a cast pattern is named after the tested column.
+     * Whether a {@code LIKE} expression is negated, whose uncast pattern this
+     * subset does not type and whose cast pattern is not named after the tested
+     * column.
      *
      * <p>PostgreSQL names a negated match with a {@code !} operator, so the
      * operator itself states the negation. Every other shape states no pattern
@@ -1194,10 +1213,8 @@ final class PlaceholderResolver {
      * {@code LIKE BINARY} casts it, so none of them writes a placeholder here
      * and each keeps the rejection its own form states.
      */
-    private String unsupportedLikePatternReason(A_Expr like) {
-        return operatorName(like).startsWith("!")
-            ? "A negated LIKE pattern placeholder is not supported."
-            : null;
+    private boolean isNegatedMatch(A_Expr like) {
+        return operatorName(like).startsWith("!");
     }
 
     /**
@@ -2015,7 +2032,9 @@ final class PlaceholderResolver {
      * traverse: an anonymous placeholder, which has no parameter to bind, a
      * named placeholder the compiler did not replace, which the executable SQL
      * would otherwise keep, and indexed and named placeholders in one query,
-     * whose parameter order would follow two rules at once.
+     * whose parameter order would follow two rules at once. The operator
+     * {@code @?} is rejected here too, because its {@code ?} would reach the
+     * JDBC driver as a parameter.
      */
     void requireSupportedPlaceholders(ParsedSql parsedSql) {
         if (parsedSql.parameters().hasAnonymousParameter()) {
@@ -2033,6 +2052,15 @@ final class PlaceholderResolver {
         if (parsedSql.parameters().hasPositionalParameter() && !parsedSql.parameters().names().isEmpty()) {
             throw new UnsupportedOperationException(MIXED_PLACEHOLDER_REJECTION);
         }
+
+        NodeWalk.walk(parsedSql.statement(), node -> {
+            if (
+                node instanceof A_Expr expression
+                    && JSON_PATH_OPERATOR.equals(operatorName(expression))
+            ) {
+                throw new UnsupportedOperationException(JSON_PATH_OPERATOR_REJECTION);
+            }
+        });
     }
 
     /**

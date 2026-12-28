@@ -2011,9 +2011,11 @@ class QueryAnalyzerTest {
         quoteCharacter = '"',
         value = {
             "SELECT id FROM users WHERE name NOT LIKE $1"
-                + "|A negated LIKE pattern placeholder is not supported.",
+                + "|The pattern of a negated LIKE needs a cast, such as $1::text",
             "SELECT id FROM users WHERE name NOT ILIKE $1"
-                + "|A negated LIKE pattern placeholder is not supported.",
+                + "|The pattern of a negated LIKE needs a cast, such as $1::text",
+            "SELECT id FROM users WHERE name NOT LIKE :term"
+                + "|The pattern of a negated LIKE needs a cast, such as :term::text",
             "SELECT id FROM users WHERE name SIMILAR TO $1"
                 + "|Cannot infer the type of $1 in SIMILAR TO $1;"
                 + " state it with a cast, such as $1::<type>",
@@ -4543,7 +4545,9 @@ class QueryAnalyzerTest {
     @Test
     void shouldRejectTwoCataloguePositionsOfConflictingTypes() {
         assertEquals(
-            "Placeholder :key has conflicting types: String and Long",
+            "Placeholder :key has conflicting types: String and Long"
+                + "; write the same cast at every use, such as :key::<type>,"
+                + " or use two placeholders",
             catalogueRejection(
                 "SELECT trim(:key) AS t, pg_try_advisory_xact_lock(:key) AS locked"
             )
@@ -6818,12 +6822,16 @@ class QueryAnalyzerTest {
     @Test
     void shouldRejectConflictingArrayComparedElementTypes() {
         assertEquals(
-            "Placeholder :p has conflicting types: String and Integer",
+            "Placeholder :p has conflicting types: String and Integer"
+                + "; write the same cast at every use, such as :p::<type>,"
+                + " or use two placeholders",
             expressionRejection("SELECT id FROM items WHERE :p = ANY(tags) AND :p = ANY(ranks)")
         );
 
         assertEquals(
-            "Placeholder :p has conflicting types: String and Integer",
+            "Placeholder :p has conflicting types: String and Integer"
+                + "; write the same cast at every use, such as :p::<type>,"
+                + " or use two placeholders",
             expressionRejection("SELECT id FROM items WHERE :p = ANY(tags) AND :p <> ALL(ranks)")
         );
     }
@@ -10903,7 +10911,9 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Placeholder $1 has conflicting types: String from 'name' and Long from 'id'",
+            "Placeholder $1 has conflicting types: String from 'name' and Long from 'id'"
+                + "; write the same cast at every use, such as $1::<type>,"
+                + " or use two placeholders",
             exception.getMessage()
         );
     }
@@ -11076,6 +11086,71 @@ class QueryAnalyzerTest {
         assertEquals(
             "Column not found in sources users: missing",
             exception.getMessage()
+        );
+    }
+
+    /**
+     * The {@code ?} of the JSON path operator is no anonymous placeholder, so
+     * the rejection names the operator and the call to write instead.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT id FROM users WHERE metadata @? '$.name'",
+            "SELECT id FROM users WHERE NOT (metadata @? :path::jsonpath) AND id = :id",
+            "SELECT id FROM users WHERE id IN (SELECT id FROM users WHERE metadata @? '$.name')"
+        }
+    )
+    void shouldRejectTheJsonPathOperatorAsAnOperator(String sql) {
+        assertEquals(
+            "The operator @? is not supported; call jsonb_path_exists instead,"
+                + " such as jsonb_path_exists(data, '$.name')",
+            jsonOperatorRejection(sql)
+        );
+    }
+
+    /** An anonymous placeholder beside the JSON path operator is still reported. */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT id FROM users WHERE metadata @? ?",
+            "SELECT id FROM users WHERE metadata @? '$.name' AND id = ?",
+            "SELECT id FROM users WHERE id = @?"
+        }
+    )
+    void shouldRejectAnonymousParameterBesideTheJsonPathOperator(String sql) {
+        assertEquals(
+            "Anonymous '?' parameters are not supported; use an indexed placeholder such as $1",
+            jsonOperatorRejection(sql)
+        );
+    }
+
+    /** The rejection of one query over the table with a JSONB column. */
+    private String jsonOperatorRejection(String sql) {
+        Query query = new Query("ListUsers", QueryType.MANY, sql);
+        ParsedSql parsedSql = PARSER.parse(sql);
+
+        return assertThrows(
+            UnsupportedOperationException.class,
+            () -> analyzer.analyze(query, parsedSql, untypedSchema)
+        )
+            .getMessage();
+    }
+
+    /** The cast that the rejection of two conflicting types names resolves them. */
+    @Test
+    void shouldAcceptOneCastAtEveryUseOfAConflictingPlaceholder() {
+        String sql = "SELECT id FROM users WHERE :id::integer IS NULL OR id = :id::integer";
+
+        QueryModel model = analyzer.analyze(
+            new Query("FindUsers", QueryType.MANY, sql),
+            PARSER.parse(sql),
+            schema
+        );
+
+        assertEquals(
+            List.of(ColumnType.INTEGER),
+            model.parameters().stream().map(QueryParameter::type).toList()
         );
     }
 
@@ -11805,7 +11880,9 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Placeholder :value has conflicting types: Long and String",
+            "Placeholder :value has conflicting types: Long and String"
+                + "; write the same cast at every use, such as :value::<type>,"
+                + " or use two placeholders",
             exception.getMessage()
         );
     }
@@ -12683,7 +12760,9 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Placeholder :value has conflicting types: String and Long",
+            "Placeholder :value has conflicting types: String and Long"
+                + "; write the same cast at every use, such as :value::<type>,"
+                + " or use two placeholders",
             exception.getMessage()
         );
     }
@@ -12940,7 +13019,9 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Placeholder :term has conflicting types: String and Integer",
+            "Placeholder :term has conflicting types: String and Integer"
+                + "; write the same cast at every use, such as :term::<type>,"
+                + " or use two placeholders",
             exception.getMessage()
         );
     }
@@ -13970,11 +14051,17 @@ class QueryAnalyzerTest {
         quoteCharacter = '"',
         value = {
             "UPDATE stages SET setting = $1 WHERE handle = $1|"
-                + "Placeholder $1 has conflicting types: stage_setting from 'setting' and String from 'handle'",
+                + "Placeholder $1 has conflicting types: stage_setting from 'setting' and String from 'handle'"
+                + "; write the same cast at every use, such as $1::<type>,"
+                + " or use two placeholders",
             "UPDATE stages SET handle = $1 WHERE setting = $1|"
-                + "Placeholder $1 has conflicting types: String from 'handle' and stage_setting from 'setting'",
+                + "Placeholder $1 has conflicting types: String from 'handle' and stage_setting from 'setting'"
+                + "; write the same cast at every use, such as $1::<type>,"
+                + " or use two placeholders",
             "UPDATE stages SET setting = $1 WHERE state = $1|"
                 + "Placeholder $1 has conflicting types: stage_setting from 'setting' and shelf_state from 'state'"
+                + "; write the same cast at every use, such as $1::<type>,"
+                + " or use two placeholders"
         }
     )
     void shouldRejectARepeatedIndexAcrossConflictingEnumTypes(String sql, String message) {
@@ -14162,9 +14249,13 @@ class QueryAnalyzerTest {
         quoteCharacter = '"',
         value = {
             "UPDATE stages SET tags = $1 WHERE handle = $1|"
-                + "Placeholder $1 has conflicting types: List<String> from 'tags' and String from 'handle'",
+                + "Placeholder $1 has conflicting types: List<String> from 'tags' and String from 'handle'"
+                + "; write the same cast at every use, such as $1::<type>,"
+                + " or use two placeholders",
             "UPDATE stages SET past_settings = $1 WHERE setting = $1|"
                 + "Placeholder $1 has conflicting types: stage_setting[] from 'past_settings' and stage_setting from 'setting'"
+                + "; write the same cast at every use, such as $1::<type>,"
+                + " or use two placeholders"
         }
     )
     void shouldRejectARepeatedIndexAcrossAnArrayAndItsElement(String sql, String message) {
@@ -16378,7 +16469,9 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Placeholder :ids has conflicting types: List<Long> and Long",
+            "Placeholder :ids has conflicting types: List<Long> and Long"
+                + "; write the same cast at every use, such as :ids::<type>,"
+                + " or use two placeholders",
             exception.getMessage()
         );
     }
@@ -18510,6 +18603,12 @@ class QueryAnalyzerTest {
                 + "|Only SELECT, INSERT, UPDATE, and DELETE statements are supported.",
             "MANY|SELECT s.n FROM (SELECT id FROM users) AS s(n)"
                 + "|A column list on s is not supported; alias the columns in its SELECT instead.",
+            "MANY|SELECT v.n FROM (VALUES (1), (2)) AS v(n)"
+                + "|VALUES in FROM is not supported; write its rows as SELECT statements,"
+                + " such as (SELECT 1 AS id UNION ALL SELECT 2) AS v",
+            "MANY|SELECT * FROM (VALUES (1), (2)) AS v"
+                + "|VALUES in FROM is not supported; write its rows as SELECT statements,"
+                + " such as (SELECT 1 AS id UNION ALL SELECT 2) AS v",
             "MANY|SELECT id FROM (SELECT id FROM users)"
                 + "|A subquery in FROM requires an alias, such as (SELECT ...) AS recent.",
             "MANY|SELECT u.id FROM users u JOIN (SELECT user_id FROM orders) ON TRUE"
@@ -22235,7 +22334,9 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Placeholder :p has conflicting types: Title and String",
+            "Placeholder :p has conflicting types: Title and String"
+                + "; write the same cast at every use, such as :p::<type>,"
+                + " or use two placeholders",
             exception.getMessage()
         );
 
@@ -22245,7 +22346,9 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Placeholder :p has conflicting types: List<Feeling> and List<Code>",
+            "Placeholder :p has conflicting types: List<Feeling> and List<Code>"
+                + "; write the same cast at every use, such as :p::<type>,"
+                + " or use two placeholders",
             exception.getMessage()
         );
     }
@@ -22474,7 +22577,9 @@ class QueryAnalyzerTest {
     @Test
     void shouldRejectACastOfAPlaceholderAnOverriddenColumnTypes() {
         assertEquals(
-            "Placeholder :id has conflicting types: Long and Id",
+            "Placeholder :id has conflicting types: Long and Id"
+                + "; write the same cast at every use, such as :id::<type>,"
+                + " or use two placeholders",
             assertThrows(
                 UnsupportedOperationException.class,
                 () -> ownOverrideModel("SELECT id FROM customers WHERE :id::bigint IS NULL OR id = :id")
