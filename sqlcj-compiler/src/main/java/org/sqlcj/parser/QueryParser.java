@@ -8,10 +8,21 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 public final class QueryParser {
 
     private static final String HEADER_PREFIX = "-- name:";
+
+    /**
+     * A comment line that states a whole header, whatever its white space, its
+     * letter case, and the column it begins at: a name, an annotation, and at
+     * most one option, with nothing after them.
+     */
+    private static final Pattern HEADER_SHAPE = Pattern.compile(
+        "\\s*--\\s*name\\s*:\\s*\\w+\\s+:\\w+(\\s+\\w+)?\\s*",
+        Pattern.CASE_INSENSITIVE
+    );
 
     /** The start of one comment line of a query, at the line's first column. */
     private static final String COMMENT_PREFIX = "--";
@@ -58,10 +69,12 @@ public final class QueryParser {
      *
      * <p>A header line always delimits its query, whether or not the name, the
      * annotation, and the option it writes parse, so a rejected query ends at
-     * the next header and the lines up to it are skipped. A query is rejected
-     * by an unreadable header, an annotation sqlcj does not parse, an option it
-     * does not parse or cannot honor, a header without SQL, and a header that
-     * repeats the name of an earlier accepted query.
+     * the next header and the lines up to it are skipped. A comment line that
+     * states a whole header but does not begin as one delimits its query too and
+     * is rejected, because its query would otherwise belong to the one before
+     * it. A query is rejected by an unreadable header, an annotation sqlcj does
+     * not parse, an option it does not parse or cannot honor, a header without
+     * SQL, and a header that repeats the name of an earlier accepted query.
      */
     public ParsedQueries parse(String source) {
         List<Query> queries = new ArrayList<>();
@@ -76,7 +89,7 @@ public final class QueryParser {
         for (String line : source.lines().toList()) {
             lineNumber++;
 
-            if (line.startsWith(HEADER_PREFIX)) {
+            if (line.startsWith(HEADER_PREFIX) || HEADER_SHAPE.matcher(line).matches()) {
                 if (currentHeader != null) {
                     complete(queries, rejections, names, lines, currentHeader, currentLine);
                 }
@@ -214,6 +227,13 @@ public final class QueryParser {
      * annotation cannot honor is rejected as such.
      */
     private ParsedHeader parseHeader(String line) {
+        if (!line.startsWith(HEADER_PREFIX)) {
+            return new ParsedHeader(
+                null,
+                "Invalid query header: " + line.trim() + "; begin the line with '" + HEADER_PREFIX + "'"
+            );
+        }
+
         String header = line.substring(HEADER_PREFIX.length()).trim();
         String[] parts = header.split("\\s+");
 
