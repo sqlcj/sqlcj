@@ -2031,7 +2031,7 @@ class DdlSchemaParserTest {
         assertEquals(
             "Table not found in schema: Missing",
             assertThrows(
-                IllegalArgumentException.class,
+                SchemaParseException.class,
                 () -> parser.parse(schema, "DROP FOREIGN TABLE Missing;")
             )
                 .getMessage()
@@ -2151,7 +2151,7 @@ class DdlSchemaParserTest {
         assertEquals(
             message,
             assertThrows(
-                IllegalArgumentException.class,
+                SchemaParseException.class,
                 () -> parser.parse(schema, statement)
             )
                 .getMessage()
@@ -2191,7 +2191,7 @@ class DdlSchemaParserTest {
         assertEquals(
             message,
             assertThrows(
-                IllegalArgumentException.class,
+                SchemaParseException.class,
                 () -> parser.parse(schema, statement)
             )
                 .getMessage()
@@ -3802,8 +3802,8 @@ class DdlSchemaParserTest {
     void shouldReportTheEnumStatementItCannotApply(String statement, String message) {
         Schema schema = enumSchema();
 
-        IllegalArgumentException exception = assertThrows(
-            IllegalArgumentException.class,
+        SchemaParseException exception = assertThrows(
+            SchemaParseException.class,
             () -> parser.parse(schema, statement)
         );
 
@@ -4952,7 +4952,7 @@ class DdlSchemaParserTest {
         assertEquals(
             message,
             assertThrows(
-                IllegalArgumentException.class,
+                SchemaParseException.class,
                 () -> parser.parse(schema, statement)
             )
                 .getMessage()
@@ -4977,7 +4977,7 @@ class DdlSchemaParserTest {
         assertEquals(
             "Table not found in schema: archive",
             assertThrows(
-                IllegalArgumentException.class,
+                SchemaParseException.class,
                 () -> parser.parse(schema, statement)
             )
                 .getMessage()
@@ -5389,7 +5389,7 @@ class DdlSchemaParserTest {
         assertEquals(
             message,
             assertThrows(
-                IllegalArgumentException.class,
+                SchemaParseException.class,
                 () -> parser.parse(schema, statement)
             )
                 .getMessage()
@@ -5959,7 +5959,7 @@ class DdlSchemaParserTest {
         Schema schema = parser.parse(BASE_SCHEMA);
 
         return assertThrows(
-            IllegalArgumentException.class,
+            SchemaParseException.class,
             () -> parser.parse(schema, statements)
         )
             .getMessage();
@@ -6037,7 +6037,7 @@ class DdlSchemaParserTest {
         assertEquals(
             "Table not found in schema: x.authors",
             assertThrows(
-                IllegalArgumentException.class,
+                SchemaParseException.class,
                 () -> parser.parse(schema, "CREATE TABLE copies (LIKE x.authors);")
             )
                 .getMessage()
@@ -6062,7 +6062,7 @@ class DdlSchemaParserTest {
         assertEquals(
             "Table not found in schema: nores. Did you mean '%s'?".formatted(suggested),
             assertThrows(
-                IllegalArgumentException.class,
+                SchemaParseException.class,
                 () -> parser.parse(schema, "DROP TABLE nores;")
             )
                 .getMessage()

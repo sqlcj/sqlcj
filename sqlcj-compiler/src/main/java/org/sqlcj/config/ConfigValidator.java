@@ -3,6 +3,7 @@ package org.sqlcj.config;
 import org.sqlcj.generator.JavaCodeGenerator;
 
 import javax.lang.model.SourceVersion;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
@@ -77,7 +78,7 @@ final class ConfigValidator {
             validateName(entry.name(), i, configFile);
 
             validateSchema(entry.schema(), i, configFile);
-            requireValue(entry.queries(), "sql[%d].queries".formatted(i), configFile);
+            requirePath(entry.queries(), "sql[%d].queries".formatted(i), configFile);
             validateNamespace(entry.namespace(), i, configFile);
 
             if (entry.java() != null) {
@@ -103,6 +104,10 @@ final class ConfigValidator {
         }
 
         validateValues(schema, field, "path", configFile);
+
+        for (String path : schema) {
+            requirePath(path, field, configFile);
+        }
     }
 
     /**
@@ -171,7 +176,7 @@ final class ConfigValidator {
             throw invalid(configFile, "'java' is required");
         }
 
-        requireValue(java.out(), "java.out", configFile);
+        requirePath(java.out(), "java.out", configFile);
         validatePackage(java.packageName(), "java.package", configFile);
         validateOverrides(java.overrides(), "java.overrides", configFile);
     }
@@ -301,6 +306,20 @@ final class ConfigValidator {
                         .formatted(inner, subpackage, outer)
                 );
             }
+        }
+    }
+
+    /** Requires a value that can name a file on this machine. */
+    private void requirePath(String value, String field, Path configFile) {
+        requireValue(value, field, configFile);
+
+        try {
+            Path.of(value);
+        } catch (InvalidPathException e) {
+            throw invalid(
+                configFile,
+                "'%s' value '%s' is not a valid path".formatted(field, value)
+            );
         }
     }
 

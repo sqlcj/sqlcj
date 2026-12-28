@@ -280,7 +280,7 @@ class GenerateMojoTest {
         assertEquals("sqlcj generation failed; see the diagnostics above", failure.getMessage());
         assertEquals(
             List.of(
-                "sqlcj: Invalid configuration in %s: unknown field 'java.output'"
+                "sqlcj: Invalid configuration in %s: unknown field 'java.output' at line 8"
                     .formatted(project.resolve("sqlcj.yaml"))
             ),
             log.errors()

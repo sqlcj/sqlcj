@@ -8,6 +8,11 @@ public class SchemaParseException extends RuntimeException {
 
     private final int line;
 
+    /** A failure of the statement being applied, whose line the parser adds. */
+    SchemaParseException(String message) {
+        this(message, 0, null);
+    }
+
     public SchemaParseException(String message, int line, Throwable cause) {
         super(message, cause);
 

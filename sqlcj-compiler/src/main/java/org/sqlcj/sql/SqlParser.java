@@ -32,6 +32,9 @@ public final class SqlParser implements AutoCloseable {
     /** PostgreSQL's own parser, which reads every source. */
     private final PgParser pgParser = new PgParser();
 
+    /** The character PostgreSQL's parser, which reads C text, ends a source at. */
+    private static final char NUL = '\0';
+
     /**
      * Parses one SQL source into its statement, its built positional parameters,
      * its placeholder occurrences in textual order, and its wildcard select
@@ -56,20 +59,31 @@ public final class SqlParser implements AutoCloseable {
      * it before every rule of its own; see {@link PlaceholderDiagnostics}.
      */
     public ParsedSql parse(String sql) {
+        int nul = sql.indexOf(NUL);
+
+        if (nul >= 0) {
+            throw new SqlParseException(
+                "The character U+0000 is not allowed, because PostgreSQL ends the text at it; remove it",
+                nul,
+                nul + 1,
+                null
+            );
+        }
+
         PlaceholderPass.PassedSql passed;
 
         try {
             passed = placeholderPass.pass(pgParser, sql);
         } catch (PgParserException failure) {
-            throw new SqlParseException(SyntaxReason.of(failure), failure);
+            throw scanFailure(sql, failure);
         }
 
         ScannedQuery scanned = new ScannedQuery(sql, passed);
 
-        Node statement;
+        List<RawStmt> statements;
 
         try {
-            statement = onlyStatement(pgParser.parse(passed.text()).stmts());
+            statements = pgParser.parse(passed.text()).stmts();
         } catch (PgParserException failure) {
             PlaceholderDiagnostics.Rejected rejected = PlaceholderDiagnostics.rejected(
                 pgParser,
@@ -78,15 +92,21 @@ public final class SqlParser implements AutoCloseable {
             );
 
             if (rejected == null) {
-                throw new SqlParseException(syntaxReason(passed, failure), failure);
+                throw syntaxFailure(passed, scanned, failure);
             }
 
             return rejectedSql(passed, rejected, scanned);
         }
 
-        if (statement == null) {
+        if (statements.isEmpty()) {
             throw new SqlParseException("SQL source contains no statement.");
         }
+
+        if (statements.size() > 1) {
+            throw severalStatements(statements, scanned);
+        }
+
+        Node statement = statements.get(0).stmt();
 
         List<PlaceholderOccurrence> placeholders = new ArrayList<>();
         List<WildcardOccurrence> wildcards = new ArrayList<>();
@@ -103,17 +123,68 @@ public final class SqlParser implements AutoCloseable {
         pgParser.close();
     }
 
-    /** The one statement a source states, and {@code null} when it states none. */
-    private Node onlyStatement(List<RawStmt> statements) {
-        if (statements.size() > 1) {
-            throw new SqlParseException(
-                SEVERAL_STATEMENTS_REJECTION.formatted(statements.size())
-            );
+    /**
+     * The rejection of a source of several statements, at the first word of the
+     * second one. A misspelled query header leaves one, because it is a comment
+     * of the query above it then.
+     */
+    private SqlParseException severalStatements(List<RawStmt> statements, ScannedQuery scanned) {
+        int from = scanned.sourceOffsetOf(statements.get(1).stmtLocation());
+        int token = scanned.tokenFrom(from);
+
+        return new SqlParseException(
+            SEVERAL_STATEMENTS_REJECTION.formatted(statements.size()),
+            token < 0 ? 0 : scanned.charStart(token),
+            token < 0 ? 0 : scanned.charEnd(token),
+            null
+        );
+    }
+
+    /**
+     * The failure of a source PostgreSQL's scanner rejects, at the line it
+     * stopped on from there on, because the scanner states no end.
+     */
+    private SqlParseException scanFailure(String sql, PgParserException failure) {
+        if (failure.cursorPosition() <= 0) {
+            return new SqlParseException(SyntaxReason.of(failure), failure);
         }
 
-        return statements.isEmpty()
-            ? null
-            : statements.get(0).stmt();
+        int start = SourcePositions.charOffsetOfCodePoint(sql, failure.cursorPosition());
+        int end = start;
+
+        while (end < sql.length() && sql.charAt(end) != '\n' && sql.charAt(end) != '\r') {
+            end++;
+        }
+
+        return new SqlParseException(SyntaxReason.of(failure), start, end, failure);
+    }
+
+    /**
+     * The failure of a source PostgreSQL's grammar rejects, at the token it
+     * stopped at, which is the last one for a source that ends too early.
+     */
+    private SqlParseException syntaxFailure(
+        PlaceholderPass.PassedSql passed,
+        ScannedQuery scanned,
+        PgParserException failure
+    ) {
+        String reason = syntaxReason(passed, failure);
+
+        if (failure.cursorPosition() <= 0 || scanned.tokens().isEmpty()) {
+            return new SqlParseException(reason, failure);
+        }
+
+        int token = scanned.tokenFrom(
+            passed.sourceOffset(
+                SourcePositions.charOffsetOfCodePoint(passed.text(), failure.cursorPosition())
+            )
+        );
+
+        if (token < 0) {
+            token = scanned.tokens().size() - 1;
+        }
+
+        return new SqlParseException(reason, scanned.charStart(token), scanned.charEnd(token), failure);
     }
 
     /**

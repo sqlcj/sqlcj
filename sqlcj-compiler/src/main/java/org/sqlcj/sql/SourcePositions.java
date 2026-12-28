@@ -114,7 +114,8 @@ public final class SourcePositions {
     }
 
     private static int utf8Length(int codePoint) {
-        if (codePoint < 0x80) {
+        // Java encodes half of a surrogate pair as one question mark.
+        if (codePoint < 0x80 || (codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE)) {
             return 1;
         }
 

@@ -929,7 +929,7 @@ final class AlterTableParser {
      * the name PostgreSQL would store for it. {@code names} is the span the
      * grammar writes that name in.
      */
-    private IllegalArgumentException columnNotFound(
+    private SchemaParseException columnNotFound(
         Table table,
         String columnName,
         int[] names,

@@ -141,7 +141,7 @@ sqlcj: /app/sql/users.sql:3: Invalid query 'FindUser': Column not found in sourc
 Otherwise, the message names the file later:
 
 ```text
-sqlcj: Invalid schema source /app/sql/schema.sql: Table not found in schema: orders
+sqlcj: Invalid schema source /app/sql/migrations: directory contains no .sql files
 ```
 
 - A rejected query does not stop the run. sqlcj checks all queries of all

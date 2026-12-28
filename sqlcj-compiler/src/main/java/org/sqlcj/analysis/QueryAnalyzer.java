@@ -14,8 +14,11 @@ import org.sqlcj.pgparser.nodes.SetOperation;
 import org.sqlcj.pgparser.nodes.StringValue;
 import org.sqlcj.pgparser.nodes.UpdateStmt;
 import org.sqlcj.pgparser.nodes.WithClause;
+import org.sqlcj.schema.Column;
 import org.sqlcj.schema.ColumnType;
+import org.sqlcj.schema.OverrideTarget;
 import org.sqlcj.schema.Schema;
+import org.sqlcj.schema.View;
 import org.sqlcj.schema.parser.ColumnTypeMapping;
 import org.sqlcj.sql.NodeWalk;
 import org.sqlcj.sql.ParsedSql;
@@ -24,12 +27,15 @@ import org.sqlcj.sql.SqlParser;
 import org.sqlcj.sql.SqlTokens;
 import org.sqlcj.sql.StoredName;
 import org.sqlcj.sql.WildcardOccurrence;
+import org.sqlcj.type.TypeOverride;
 
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 public final class QueryAnalyzer {
@@ -198,6 +204,17 @@ public final class QueryAnalyzer {
 
     /** Resolves the writes of a query and the result columns they return. */
     final WriteResolver writeResolver = new WriteResolver(this);
+
+    /**
+     * The columns of each view this analyzer has resolved, by the overrides of
+     * the schema it was read in, which are all of that schema its columns
+     * depend on. Without them, views that read other views more than once
+     * would each double the work.
+     */
+    final Map<View, Map<Map<OverrideTarget, TypeOverride>, List<Column>>> viewColumns = new IdentityHashMap<>();
+
+    /** The names each view exposes, by the schema of the query that reads it. */
+    final Map<View, Map<Schema, NameChecker.Result>> viewResults = new IdentityHashMap<>();
 
     public QueryAnalyzer(SqlParser sqlParser) {
         this.sqlParser = sqlParser;

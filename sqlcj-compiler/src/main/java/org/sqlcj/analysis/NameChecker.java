@@ -394,11 +394,11 @@ final class NameChecker {
      * @param call whether the item is a function call, whose value is never
      *             that of a column read directly
      */
-    private record ResultColumn(String name, NamedColumn read, boolean call) {
+    record ResultColumn(String name, NamedColumn read, boolean call) {
     }
 
     /** The known result columns of a {@code SELECT}, and whether they are all. */
-    private record Result(List<ResultColumn> columns, boolean complete) {
+    record Result(List<ResultColumn> columns, boolean complete) {
 
         List<ResultColumn> named(String name) {
             return columns.stream().filter(column -> column.name().equals(name)).toList();
@@ -1221,6 +1221,18 @@ final class NameChecker {
      * so it only leaves the columns unknown.
      */
     private Result viewResult(View view) {
+        Map<Schema, Result> results = analyzer.viewResults.computeIfAbsent(view, key -> new IdentityHashMap<>());
+        Result known = results.get(reading);
+
+        if (known == null) {
+            known = resolvedViewResult(view);
+            results.put(reading, known);
+        }
+
+        return known;
+    }
+
+    private Result resolvedViewResult(View view) {
         if (view.recursive()) {
             return new Result(
                 view.columnNames().stream()

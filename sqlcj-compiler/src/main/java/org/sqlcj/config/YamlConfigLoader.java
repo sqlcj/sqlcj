@@ -2,9 +2,13 @@ package org.sqlcj.config;
 
 import org.snakeyaml.engine.v2.exceptions.Mark;
 import org.snakeyaml.engine.v2.exceptions.MarkedYamlEngineException;
+import org.snakeyaml.engine.v2.exceptions.YamlEngineException;
 import org.sqlcj.io.FileSystemReason;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonPointer;
 import tools.jackson.core.JsonToken;
+import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.cfg.CoercionAction;
@@ -15,6 +19,7 @@ import tools.jackson.databind.exc.UnrecognizedPropertyException;
 import tools.jackson.databind.type.LogicalType;
 import tools.jackson.dataformat.yaml.YAMLMapper;
 
+import java.io.CharConversionException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -67,9 +72,12 @@ public class YamlConfigLoader implements ConfigLoader {
         try {
             config = OBJECT_MAPPER.readValue(content, Config.class);
         } catch (UnrecognizedPropertyException e) {
+            int line = fieldLine(content, e.getPath());
+
             throw new ConfigurationException(
-                "Invalid configuration in %s: unknown field '%s'"
-                    .formatted(configFile, propertyPath(e)),
+                "Invalid configuration in %s: unknown field '%s'%s"
+                    .formatted(configFile, propertyPath(e), atLine(line)),
+                line,
                 e
             );
         } catch (MismatchedInputException e) {
@@ -105,11 +113,23 @@ public class YamlConfigLoader implements ConfigLoader {
      * one-based line and column it reports the problem at.
      */
     private ConfigurationException malformed(Path configFile, JacksonException e) {
-        MarkedYamlEngineException yamlFailure = yamlFailure(e);
+        if (cause(e, CharConversionException.class) != null) {
+            return new ConfigurationException(
+                "Malformed configuration file: %s: The file is not valid UTF-8".formatted(configFile),
+                e
+            );
+        }
+
+        MarkedYamlEngineException yamlFailure = cause(e, MarkedYamlEngineException.class);
 
         Optional<Mark> mark = yamlFailure == null
             ? Optional.empty()
             : yamlFailure.getProblemMark();
+
+        // A YAML failure without a mark is located at the first line, wherever it is.
+        int line = mark
+            .map(problemMark -> problemMark.getLine() + 1)
+            .orElseGet(() -> cause(e, YamlEngineException.class) == null ? line(e) : 0);
 
         String detail = mark
             .map(
@@ -119,23 +139,75 @@ public class YamlConfigLoader implements ConfigLoader {
                     problemMark.getColumn() + 1
                 )
             )
-            .orElseGet(() -> firstLine(e.getOriginalMessage(), e));
+            .orElseGet(() -> withoutToken(firstLine(e.getOriginalMessage(), e)) + atLine(line));
 
         return new ConfigurationException(
             "Malformed configuration file: %s: %s".formatted(configFile, detail),
+            line,
             e
         );
     }
 
-    /** The YAML failure the exception chain carries, or {@code null}. */
-    private MarkedYamlEngineException yamlFailure(JacksonException e) {
+    /** The first failure of one type the exception chain carries, or {@code null}. */
+    private <T extends Throwable> T cause(JacksonException e, Class<T> type) {
         for (Throwable cause = e; cause != null; cause = cause.getCause()) {
-            if (cause instanceof MarkedYamlEngineException yamlFailure) {
-                return yamlFailure;
+            if (type.isInstance(cause)) {
+                return type.cast(cause);
             }
         }
 
         return null;
+    }
+
+    /** A message without the parser's own spelling of the token it read. */
+    private String withoutToken(String message) {
+        int token = message.indexOf(", got this instead:");
+
+        return token < 0
+            ? message
+            : message.substring(0, token);
+    }
+
+    /** The one-based line a failure is located at, and {@code 0} for none. */
+    private int line(JacksonException e) {
+        TokenStreamLocation location = e.getLocation();
+
+        return location == null
+            ? 0
+            : Math.max(location.getLineNr(), 0);
+    }
+
+    private String atLine(int line) {
+        return line > 0
+            ? " at line " + line
+            : "";
+    }
+
+    /**
+     * The one-based line of the field one path names, and {@code 0} when it is
+     * not found. An unknown field is reported without a location, so the tokens
+     * of the file are read again up to it.
+     */
+    private int fieldLine(byte[] content, List<JacksonException.Reference> path) {
+        JsonPointer field = JsonPointer.empty();
+
+        for (JacksonException.Reference reference : path) {
+            field = reference.getPropertyName() == null
+                ? field.appendIndex(reference.getIndex())
+                : field.appendProperty(reference.getPropertyName());
+        }
+
+        try (JsonParser parser = OBJECT_MAPPER.createParser(content)) {
+            for (JsonToken token = parser.nextToken(); token != null; token = parser.nextToken()) {
+                if (token == JsonToken.PROPERTY_NAME && parser.streamReadContext().pathAsPointer().equals(field)) {
+                    return parser.currentTokenLocation().getLineNr();
+                }
+            }
+        } catch (JacksonException e) {
+            // The mapping stopped at the field, so the rest of the file may be broken.
+        }
+
+        return 0;
     }
 
     private String firstLine(String message, JacksonException e) {
@@ -181,8 +253,11 @@ public class YamlConfigLoader implements ConfigLoader {
             detail.append(", expected ").append(expectedType);
         }
 
+        int line = line(e);
+
         return new ConfigurationException(
-            "Invalid configuration in %s: %s".formatted(configFile, detail),
+            "Invalid configuration in %s: %s%s".formatted(configFile, detail, atLine(line)),
+            line,
             e
         );
     }

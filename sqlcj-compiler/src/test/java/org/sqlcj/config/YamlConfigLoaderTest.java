@@ -152,7 +152,7 @@ class YamlConfigLoaderTest {
         assertInvalid(
             configFile,
             "invalid 'sql[0].schema[1]' value '42' of type number, "
-                + "expected a string"
+                + "expected a string at line 6"
         );
     }
 
@@ -334,7 +334,7 @@ class YamlConfigLoaderTest {
               indent: 2
             """);
 
-        assertInvalid(configFile, "unknown field 'java.indent'");
+        assertInvalid(configFile, "unknown field 'java.indent' at line 9");
     }
 
     @Test
@@ -349,7 +349,7 @@ class YamlConfigLoaderTest {
 
         assertInvalid(
             configFile,
-            "invalid 'sql' value of type string, expected a list"
+            "invalid 'sql' value of type string, expected a list at line 2"
         );
     }
 
@@ -369,7 +369,7 @@ class YamlConfigLoaderTest {
         assertInvalid(
             configFile,
             "invalid 'sql[0].schema' value '42' of type number, "
-                + "expected a string"
+                + "expected a string at line 4"
         );
     }
 
@@ -389,7 +389,7 @@ class YamlConfigLoaderTest {
 
         assertInvalid(
             configFile,
-            "invalid 'java.out' value of type list, expected a string"
+            "invalid 'java.out' value of type list, expected a string at line 9"
         );
     }
 
@@ -409,7 +409,7 @@ class YamlConfigLoaderTest {
         assertInvalid(
             configFile,
             "invalid 'version' value '1' of type number, "
-                + "expected a string"
+                + "expected a string at line 1"
         );
     }
 
@@ -711,11 +711,11 @@ class YamlConfigLoaderTest {
         delimiter = '|',
         value = {
             "{}|'sql[1].java.package' is required",
-            "com.x.y|invalid 'sql[1].java' value of type string, expected a mapping",
+            "com.x.y|invalid 'sql[1].java' value of type string, expected a mapping at line 9",
             "{ package: }|'sql[1].java.package' is required",
             "{ package: \" \" }|'sql[1].java.package' must not be blank",
             "{ package: com.class.x }|'sql[1].java.package' value 'com.class.x' is not a valid Java package name",
-            "{ package: com.y, out: gen }|unknown field 'sql[1].java.out'"
+            "{ package: com.y, out: gen }|unknown field 'sql[1].java.out' at line 9"
         },
         quoteCharacter = '`'
     )
@@ -726,11 +726,11 @@ class YamlConfigLoaderTest {
     @ParameterizedTest
     @CsvSource(
         {
-            "indent, indent",
-            "sql, sql[0].indent"
+            "indent, indent, 2",
+            "sql, sql[0].indent, 6"
         }
     )
-    void shouldNameAnUnknownFieldByItsFullPath(String block, String path) throws IOException {
+    void shouldNameAnUnknownFieldByItsFullPathAndLine(String block, String path, int line) throws IOException {
         Path configFile = write(
             """
                 version: "1"
@@ -747,7 +747,7 @@ class YamlConfigLoaderTest {
             )
         );
 
-        assertInvalid(configFile, "unknown field '%s'".formatted(path));
+        assertInvalid(configFile, "unknown field '%s' at line %d".formatted(path, line));
     }
 
     /** The configuration's own package is required though no entry uses it. */
@@ -929,7 +929,6 @@ class YamlConfigLoaderTest {
             "[{ type: uuid, javaType: 'a.B<C>', converter: a.C }]|'%s[0].javaType' value 'a.B<C>' is not a qualified Java class name",
             "[{ type: uuid, javaType: 'a.B[]', converter: a.C }]|'%s[0].javaType' value 'a.B[]' is not a qualified Java class name",
             "[{ type: uuid, javaType: a.B, converter: a.class.C }]|'%s[0].converter' value 'a.class.C' is not a qualified Java class name",
-            "[{ type: uuid, javaType: a.B, converter: a.C, columns: a.b }]|unknown field '%s[0].columns'",
             "[{ type: uuid, column: a.b, javaType: a.B, converter: a.C }]|'%s[0]' must state either 'type' or 'column', not both",
             "[{ column: null, javaType: a.B, converter: a.C }]|'%s[0]' must state either 'type' or 'column'",
             "[{ column: [], javaType: a.B, converter: a.C }]|'%s[0].column' must contain at least one column",
@@ -943,6 +942,14 @@ class YamlConfigLoaderTest {
     void shouldRejectAnInvalidOverride(String overrides, String detail) throws IOException {
         assertInvalid(writeOverrides("", overrides), detail.formatted("java.overrides"));
         assertInvalid(writeOverrides(overrides, ""), detail.formatted("sql[0].java.overrides"));
+    }
+
+    @Test
+    void shouldNameTheLineOfAnUnknownFieldOfAnOverride() throws IOException {
+        String overrides = "[{ type: uuid, javaType: a.B, converter: a.C, columns: a.b }]";
+
+        assertInvalid(writeOverrides("", overrides), "unknown field 'java.overrides[0].columns' at line 12");
+        assertInvalid(writeOverrides(overrides, ""), "unknown field 'sql[0].java.overrides[0].columns' at line 8");
     }
 
     /** An entry that overrides a type states its package all the same. */

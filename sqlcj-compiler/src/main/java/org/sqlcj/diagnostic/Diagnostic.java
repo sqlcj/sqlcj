@@ -15,6 +15,10 @@ import java.nio.file.Path;
  */
 public record Diagnostic(Path file, int line, SourceRange range, String message) {
 
+    public Diagnostic {
+        message = MessageText.oneLine(message);
+    }
+
     /**
      * The diagnostic as a run prints it. One of a source line begins with the
      * path of the source and the line, the form IDE terminals and CI log

@@ -18,6 +18,7 @@ import org.sqlcj.pgparser.nodes.SelectStmt;
 import org.sqlcj.pgparser.nodes.StringValue;
 import org.sqlcj.pgparser.nodes.SubLink;
 import org.sqlcj.schema.ColumnType;
+import org.sqlcj.schema.OverrideTarget;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.View;
 import org.sqlcj.schema.parser.SchemaNamespace;
@@ -25,8 +26,10 @@ import org.sqlcj.sql.NodeWalk;
 import org.sqlcj.sql.ParsedSql;
 import org.sqlcj.sql.ScannedQuery;
 import org.sqlcj.sql.StoredName;
+import org.sqlcj.type.TypeOverride;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -811,7 +814,16 @@ final class SourceResolver {
         Schema reading
     ) {
         try {
-            return viewColumns(view, reading);
+            Map<Map<OverrideTarget, TypeOverride>, List<org.sqlcj.schema.Column>> known = analyzer.viewColumns
+                .computeIfAbsent(view, key -> new HashMap<>());
+            List<org.sqlcj.schema.Column> columns = known.get(reading.overrides());
+
+            if (columns == null) {
+                columns = viewColumns(view, reading);
+                known.put(reading.overrides(), columns);
+            }
+
+            return columns;
         } catch (RuntimeException e) {
             if (e.getMessage() == null || e.getMessage().isBlank()) {
                 throw e;

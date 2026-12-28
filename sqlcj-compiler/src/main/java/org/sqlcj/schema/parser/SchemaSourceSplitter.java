@@ -47,6 +47,9 @@ final class SchemaSourceSplitter {
         Token.ASCII_59
     );
 
+    /** The character PostgreSQL's parser, which reads C text, ends a source at. */
+    private static final char NUL = '\0';
+
     private SchemaSourceSplitter() {
     }
 
@@ -69,6 +72,16 @@ final class SchemaSourceSplitter {
     static List<SourceStatement> split(PgParser parser, String source) {
         String scannable = blankMetaCommandLines(endAtUndoMarker(source));
         SourcePositions positions = new SourcePositions(scannable);
+        int nul = scannable.indexOf(NUL);
+
+        if (nul >= 0) {
+            throw new SchemaParseException(
+                "the character U+0000 is not allowed, because PostgreSQL ends the text at it; "
+                    + "remove it at column %d".formatted(positions.column(nul)),
+                positions.line(nul),
+                null
+            );
+        }
 
         List<StatementLocation> locations;
         List<ScanToken> tokens;

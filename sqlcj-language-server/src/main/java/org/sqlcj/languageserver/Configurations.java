@@ -13,7 +13,15 @@ import java.util.Set;
 /** Finds and loads the configurations that open documents lead to. */
 final class Configurations {
 
-    private final ConfigLoader configLoader = new YamlConfigLoader();
+    private final ConfigLoader configLoader;
+
+    Configurations() {
+        this(new YamlConfigLoader());
+    }
+
+    Configurations(ConfigLoader configLoader) {
+        this.configLoader = configLoader;
+    }
 
     /** The configuration file each document leads to, each once. */
     static Set<Path> nearest(Set<Path> documents) {
