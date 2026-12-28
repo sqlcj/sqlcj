@@ -3,6 +3,7 @@ package org.sqlcj.runtime;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.sqlcj.runtime.exception.ConstraintViolationException;
 import org.sqlcj.runtime.exception.QueryExecutionException;
 import org.sqlcj.runtime.type.NotNullColumn;
 import org.sqlcj.runtime.type.SqlArray;
@@ -113,6 +114,17 @@ class NullnessAnnotationsTest {
                 method(QueryExecutionException.class, "sqlState").getAnnotatedReturnType()
             )
         );
+    }
+
+    /** A violation may name no constraint, and a reader may find no name. */
+    @Test
+    void shouldAllowAViolationWithoutAConstraintName() {
+        for (Class<?> type : List.of(ConstraintViolationException.class, ConstraintNameReader.class)) {
+            assertTrue(
+                isNullable(method(type, "constraintName").getAnnotatedReturnType()),
+                type.getName()
+            );
+        }
     }
 
     /** An untyped text argument may be a SQL {@code NULL}. */

@@ -137,23 +137,42 @@ import java.util.Optional;
  * batch's auto-commit, rolling a failed batch back, and closing an acquired
  * connection.
  *
+ * <p>A {@link ConstraintViolationException} names its constraint when the
+ * executor was given a {@link ConstraintNameReader}. A {@link RuntimeException}
+ * the reader throws does not replace the violation: the violation is raised
+ * without a name, with the reader's exception attached as suppressed.
+ *
  * <p>This executor is blocking and synchronous. An instance constructed with a
  * caller-owned connection inherits that connection's confinement to a single
  * thread at a time.
  */
 public final class JdbcQueryExecutor implements QueryExecutor {
 
+    /** The reader of an executor that was given none. */
+    private static final ConstraintNameReader NO_NAME = failure -> null;
+
     private final @Nullable DataSource dataSource;
 
     private final @Nullable Connection connection;
+
+    private final ConstraintNameReader constraintNames;
 
     /**
      * Creates an executor that acquires and closes one connection from the
      * given {@code dataSource} per operation.
      */
     public JdbcQueryExecutor(DataSource dataSource) {
+        this(dataSource, NO_NAME);
+    }
+
+    /**
+     * Creates an executor like {@link #JdbcQueryExecutor(DataSource)} whose
+     * constraint violations carry the name {@code constraintNames} reads.
+     */
+    public JdbcQueryExecutor(DataSource dataSource, ConstraintNameReader constraintNames) {
         this.dataSource = dataSource;
         this.connection = null;
+        this.constraintNames = Objects.requireNonNull(constraintNames, "constraintNames");
     }
 
     /**
@@ -162,8 +181,17 @@ public final class JdbcQueryExecutor implements QueryExecutor {
      * back, or reconfigured by this executor.
      */
     public JdbcQueryExecutor(Connection connection) {
+        this(connection, NO_NAME);
+    }
+
+    /**
+     * Creates an executor like {@link #JdbcQueryExecutor(Connection)} whose
+     * constraint violations carry the name {@code constraintNames} reads.
+     */
+    public JdbcQueryExecutor(Connection connection, ConstraintNameReader constraintNames) {
         this.dataSource = null;
         this.connection = connection;
+        this.constraintNames = Objects.requireNonNull(constraintNames, "constraintNames");
     }
 
     @Override
@@ -601,8 +629,8 @@ public final class JdbcQueryExecutor implements QueryExecutor {
      * database-neutral exception its SQLSTATE names, or a plain
      * {@link QueryExecutionException} when no specific type covers that code.
      */
-    private static QueryExecutionException translate(String failureMessage, SQLException e) {
-        QueryExecutionException mapped = mapped(failureMessage, e);
+    private QueryExecutionException translate(String failureMessage, SQLException e) {
+        QueryExecutionException mapped = mapped(failureMessage, e, constraintNames);
 
         return mapped != null ? mapped : new QueryExecutionException(failureMessage, e);
     }
@@ -620,9 +648,18 @@ public final class JdbcQueryExecutor implements QueryExecutor {
      *
      * <p>{@link JdbcTransactions} maps a failed commit through this method,
      * because PostgreSQL reports a serialization conflict or a deferred
-     * constraint at the {@code COMMIT} rather than at the statement.
+     * constraint at the {@code COMMIT} rather than at the statement. It has no
+     * reader, so a violation mapped here names no constraint.
      */
     static @Nullable QueryExecutionException mapped(String failureMessage, SQLException e) {
+        return mapped(failureMessage, e, NO_NAME);
+    }
+
+    private static @Nullable QueryExecutionException mapped(
+        String failureMessage,
+        SQLException e,
+        ConstraintNameReader constraintNames
+    ) {
         String sqlState = e.getSQLState();
 
         if (sqlState == null) {
@@ -630,16 +667,65 @@ public final class JdbcQueryExecutor implements QueryExecutor {
         }
 
         return switch (sqlState) {
-            case "23505" -> new UniqueViolationException(failureMessage, e);
-            case "23503" -> new ForeignKeyViolationException(failureMessage, e);
-            case "23502" -> new NotNullViolationException(failureMessage, e);
-            case "23514" -> new CheckViolationException(failureMessage, e);
             case "40001", "40P01" -> new TransactionConflictException(failureMessage, e);
             case "57014" -> new QueryTimeoutException(failureMessage, e);
             default -> sqlState.startsWith("23")
-                ? new ConstraintViolationException(failureMessage, e)
+                ? violation(sqlState, failureMessage, e, constraintNames)
                 : null;
         };
+    }
+
+    /** The exception of a SQLSTATE of class {@code 23}, with its constraint's name. */
+    private static ConstraintViolationException violation(
+        String sqlState,
+        String failureMessage,
+        SQLException e,
+        ConstraintNameReader constraintNames
+    ) {
+        String name = null;
+        RuntimeException readerFailure = null;
+
+        try {
+            name = constraintName(e, constraintNames);
+        } catch (RuntimeException failure) {
+            readerFailure = failure;
+        }
+
+        ConstraintViolationException violation = switch (sqlState) {
+            case "23505" -> new UniqueViolationException(failureMessage, e, name);
+            case "23503" -> new ForeignKeyViolationException(failureMessage, e, name);
+            case "23502" -> new NotNullViolationException(failureMessage, e, name);
+            case "23514" -> new CheckViolationException(failureMessage, e, name);
+            default -> new ConstraintViolationException(failureMessage, e, name);
+        };
+
+        if (readerFailure != null) {
+            violation.addSuppressed(readerFailure);
+        }
+
+        return violation;
+    }
+
+    /**
+     * The first name the reader finds in the failure and its causes, because
+     * the PostgreSQL driver's {@link java.sql.BatchUpdateException} holds the
+     * exception that carries it as its cause.
+     */
+    private static @Nullable String constraintName(
+        SQLException e,
+        ConstraintNameReader constraintNames
+    ) {
+        for (Throwable failure = e; failure != null; failure = failure.getCause()) {
+            if (failure instanceof SQLException sqlFailure) {
+                String name = constraintNames.constraintName(sqlFailure);
+
+                if (name != null) {
+                    return name;
+                }
+            }
+        }
+
+        return null;
     }
 
     private static String failureMessage(String repository, String query) {

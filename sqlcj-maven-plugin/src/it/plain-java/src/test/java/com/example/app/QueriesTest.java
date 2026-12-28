@@ -12,11 +12,13 @@ import com.example.app.db.rows.OrdersRow;
 import com.example.app.db.rows.UsersRow;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.postgresql.util.PSQLException;
 import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.sqlcj.runtime.exception.NotNullViolationException;
 import org.sqlcj.runtime.exception.QueryCardinalityException;
 import org.sqlcj.runtime.exception.UniqueViolationException;
 
+import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.List;
@@ -73,6 +75,32 @@ class QueriesTest {
         );
         assertEquals(List.of(grace), userRepository.listUsersByIds(List.of(grace.id(), -1L)));
         assertEquals(List.of(), userRepository.listUsersByIds(List.of()));
+    }
+
+    @Test
+    void shouldNameTheConstraintOfADuplicateEmail() throws Exception {
+        DataSource dataSource = TestDatabase.empty();
+        JdbcQueryExecutor executor = new JdbcQueryExecutor(
+            dataSource,
+            e -> e instanceof PSQLException p && p.getServerErrorMessage() != null
+                ? p.getServerErrorMessage().getConstraint()
+                : null
+        );
+        UserRepository userRepository = new UserRepository(executor);
+        boolean emailTaken = false;
+
+        userRepository.createUser("Alan Turing", "alan@example.com");
+
+        try {
+            userRepository.createUser("Alan", "alan@example.com");
+        } catch (UniqueViolationException e) {
+            if (!"users_email_key".equals(e.constraintName())) {
+                throw e;
+            }
+            emailTaken = true;
+        }
+
+        assertTrue(emailTaken);
     }
 
     @Test
