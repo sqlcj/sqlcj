@@ -4591,6 +4591,87 @@ class QueryAnalyzerTest {
     }
 
     /**
+     * {@code lower} and {@code upper} of a range return the type of its bounds,
+     * which sqlcj does not know, so such a call needs a cast. A range type can
+     * have any name.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "lower(stay)",
+            "upper(s.stay)",
+            "lower(ratios)",
+            "lower(stay * daterange('2026-01-01', '2026-02-01'))",
+            "lower(coalesce(stay, stay))",
+            "lower(numrange(1.5, 2))",
+            "upper('[1,3)'::int4range)",
+            "coalesce(lower(stay), current_date)"
+        }
+    )
+    void shouldRequireACastOfARangeBound(String bound) {
+        UnsupportedOperationException exception = assertThrows(
+            UnsupportedOperationException.class,
+            () -> rangeColumns("SELECT " + bound + " AS a FROM stays s")
+        );
+
+        assertTrue(
+            exception.getMessage().contains("such as " + bound + "::<type> AS a"),
+            exception.getMessage()
+        );
+    }
+
+    @Test
+    void shouldAcceptACastOfARangeBound() {
+        assertEquals(
+            List.of(new QueryColumn("a", ColumnType.DATE, true)),
+            rangeColumns("SELECT lower(stay)::date AS a FROM stays")
+        );
+    }
+
+    /** Every other argument of no known type is still read as a text. */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "lower(owner)",
+            "upper(kind)",
+            "lower(concat_ws(' ', title, title))",
+            "lower(current_user)",
+            "lower(left(title, 2))"
+        }
+    )
+    void shouldTypeACaseChangeOfAnUnknownText(String call) {
+        assertEquals(
+            List.of(new QueryColumn("a", ColumnType.TEXT, true)),
+            rangeColumns("SELECT " + call + " AS a FROM stays")
+        );
+    }
+
+    private List<QueryColumn> rangeColumns(String sql) {
+        Schema schema = new Schema(
+            List.of(
+                new Table(
+                    "stays",
+                    List.of(
+                        new Column("stay", null, false, "DATERANGE"),
+                        new Column("ratios", null, true, "FLOATRANGE"),
+                        new Column("owner", null, false, "NAME"),
+                        new Column("kind", null, true, "\"char\""),
+                        new Column("title", ColumnType.TEXT, false)
+                    ),
+                    List.of()
+                )
+            )
+        );
+
+        return analyzer.analyze(
+            new Query("Bounds", QueryType.MANY, sql),
+            PARSER.parse(sql),
+            schema
+        )
+            .columns();
+    }
+
+    /**
      * A {@code trim} written without characters is read as the spelling it is,
      * which is the trimmed string alone, wherever the query writes it: the
      * parse tree reports no characters expression there, and the walks that

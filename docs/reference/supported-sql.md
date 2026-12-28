@@ -136,6 +136,8 @@ name.
 | `lag`, `lead`, `first_value`, `last_value`, with `OVER` | The type of the first argument | yes |
 
 - The arguments must be of types that PostgreSQL 16 accepts for the function.
+- `lower` and `upper` of a range return its bounds, and need a cast
+  to the type of the bounds, as in `lower(stay)::date AS first_day`.
 - Without an alias, the result has the column name that PostgreSQL gives it, so
   `trim(name)` gives `btrim`.
 - A name with a schema, such as `pg_catalog.lower(name)`, needs a cast.

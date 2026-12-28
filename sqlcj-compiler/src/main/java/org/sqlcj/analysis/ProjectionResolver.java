@@ -255,6 +255,32 @@ final class ProjectionResolver {
         ColumnType.INTERVAL, ColumnType.INTERVAL
     );
 
+    /** The functions that read a bound of a range, beside changing the case of a text. */
+    private static final Set<String> RANGE_BOUND_FUNCTIONS = Set.of("lower", "upper");
+
+    /** The functions of PostgreSQL that return a range or a multirange. */
+    private static final Set<String> RANGE_FUNCTIONS = Set.of(
+        "int4range",
+        "int8range",
+        "numrange",
+        "daterange",
+        "tsrange",
+        "tstzrange",
+        "int4multirange",
+        "int8multirange",
+        "nummultirange",
+        "datemultirange",
+        "tsmultirange",
+        "tstzmultirange",
+        "multirange",
+        "range_merge",
+        "range_agg",
+        "range_intersect_agg"
+    );
+
+    /** The unmapped types PostgreSQL converts to a text by itself. */
+    private static final Set<String> TEXT_LIKE_TYPES = Set.of("name", "\"char\"");
+
     /** The analysis whose query this projection is resolved for. */
     private final QueryAnalyzer analyzer;
 
@@ -2422,12 +2448,75 @@ final class ProjectionResolver {
             arguments.add(argumentFact(argument, analysis, scope, resolving, reading, rows));
         }
 
+        if (isRangeBound(call, analysis, scope)) {
+            return null;
+        }
+
         return analyzer.functionCatalogue.result(
             call.name(),
             call.form(),
             reading,
             arguments
         );
+    }
+
+    /**
+     * Whether one call may read a bound of a range. {@code lower} and
+     * {@code upper} are two functions each: of a text, which returns a text, and
+     * of a range, which returns the type of its bounds.
+     */
+    private boolean isRangeBound(CatalogueCall call, Analysis analysis, Scope scope) {
+        return RANGE_BOUND_FUNCTIONS.contains(call.name())
+            && call.arguments().size() == 1
+            && mayBeRange(call.arguments().get(0), analysis, scope);
+    }
+
+    /**
+     * Whether one expression may be a range: a column or a cast of a type sqlcj
+     * does not map and PostgreSQL does not read as a text, a call that builds a
+     * range, or an operator or a {@code COALESCE} over one of these. Any other
+     * expression of no known type is still read as a text.
+     */
+    private boolean mayBeRange(Node expression, Analysis analysis, Scope scope) {
+        ColumnRef column = analyzer.sources.directColumn(expression);
+
+        if (column != null) {
+            return analyzer.sources.lookupColumn(column, scope)
+                .map(resolved -> resolved.column().unsupportedType())
+                .filter(this::mayBeRangeType)
+                .isPresent();
+        }
+
+        if (expression instanceof TypeCast cast) {
+            String type = analysis.placeholders().castType(cast).unsupportedType();
+
+            return type != null && mayBeRangeType(type);
+        }
+
+        if (expression instanceof FuncCall function) {
+            String name = unqualifiedName(function, scope.scanned());
+
+            return name != null && RANGE_FUNCTIONS.contains(name);
+        }
+
+        if (expression instanceof A_Expr operation && operation.kind() == A_Expr_Kind.AEXPR_OP) {
+            return operation.lexpr() != null
+                && (mayBeRange(operation.lexpr(), analysis, scope)
+                    || mayBeRange(operation.rexpr(), analysis, scope));
+        }
+
+        return expression instanceof CoalesceExpr coalesce
+            && coalesce.args().stream().anyMatch(value -> mayBeRange(value, analysis, scope));
+    }
+
+    /**
+     * Whether an unmapped type may be a range type, which a schema can define
+     * under any name. An array is none, and PostgreSQL reads {@code name} and
+     * {@code "char"} as a text.
+     */
+    private boolean mayBeRangeType(String unsupportedType) {
+        return !unsupportedType.endsWith("]")
+            && !TEXT_LIKE_TYPES.contains(unsupportedType.toLowerCase(Locale.ROOT));
     }
 
     /**
