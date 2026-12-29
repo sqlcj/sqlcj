@@ -23,7 +23,6 @@ import org.sqlcj.pgparser.nodes.NullTest;
 import org.sqlcj.pgparser.nodes.ParamRef;
 import org.sqlcj.pgparser.nodes.ResTarget;
 import org.sqlcj.pgparser.nodes.SQLValueFunction;
-import org.sqlcj.pgparser.nodes.SQLValueFunctionOp;
 import org.sqlcj.pgparser.nodes.SelectStmt;
 import org.sqlcj.pgparser.nodes.StringValue;
 import org.sqlcj.pgparser.nodes.SubLink;
@@ -32,11 +31,13 @@ import org.sqlcj.pgparser.nodes.TypeCast;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.ColumnTypeMapping;
+import org.sqlcj.sql.NodeWalk;
 import org.sqlcj.sql.PlaceholderOccurrence;
 import org.sqlcj.sql.ScannedQuery;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -270,8 +271,30 @@ final class ProjectionResolver {
         ColumnType.DOUBLE_PRECISION
     );
 
+    /** The aggregates that take an expression, whose type may depend on a parameter. */
+    private static final Set<String> TYPED_AGGREGATES = Set.of("sum", "avg", "min", "max", "string_agg");
+
     /** The functions that read a bound of a range, beside changing the case of a text. */
     private static final Set<String> RANGE_BOUND_FUNCTIONS = Set.of("lower", "upper");
+
+    /**
+     * The type of the bounds of each range type and multirange type of
+     * PostgreSQL. The function that builds one has the name of its type.
+     */
+    private static final Map<String, ColumnType> RANGE_BOUND_TYPES = Map.ofEntries(
+        Map.entry("int4range", ColumnType.INTEGER),
+        Map.entry("int8range", ColumnType.BIGINT),
+        Map.entry("numrange", ColumnType.DECIMAL),
+        Map.entry("daterange", ColumnType.DATE),
+        Map.entry("tsrange", ColumnType.TIMESTAMP),
+        Map.entry("tstzrange", ColumnType.TIMESTAMP_WITH_TIME_ZONE),
+        Map.entry("int4multirange", ColumnType.INTEGER),
+        Map.entry("int8multirange", ColumnType.BIGINT),
+        Map.entry("nummultirange", ColumnType.DECIMAL),
+        Map.entry("datemultirange", ColumnType.DATE),
+        Map.entry("tsmultirange", ColumnType.TIMESTAMP),
+        Map.entry("tstzmultirange", ColumnType.TIMESTAMP_WITH_TIME_ZONE)
+    );
 
     /** The functions of PostgreSQL that return a range or a multirange. */
     private static final Set<String> RANGE_FUNCTIONS = Set.of(
@@ -405,6 +428,14 @@ final class ProjectionResolver {
                 namesResultColumns && columns.size() >= listedColumns,
                 implicitNames
             );
+
+            if (column == null) {
+                if (!analysis.missingTypes().collectsItemsOf(plainSelect)) {
+                    throw analysis.missingTypes().rejection();
+                }
+
+                continue;
+            }
 
             if (isLeftOut(expression, scope)) {
                 column = column.asNullable();
@@ -742,6 +773,9 @@ final class ProjectionResolver {
      * PostgreSQL gives their column there instead, and each is recorded in
      * {@code implicitNames} for the projection to check that name once every
      * item of it has resolved.
+     *
+     * <p>An item no rule types is added to the missing types of the analysis,
+     * and has no column.
      */
     private org.sqlcj.schema.Column resolveColumnItem(
         ResTarget selectItem,
@@ -779,7 +813,8 @@ final class ProjectionResolver {
                 function,
                 alias,
                 scope,
-                namesResultColumns
+                namesResultColumns,
+                analysis
             );
 
             if (aggregate == null && isPlainCall(function)) {
@@ -927,19 +962,61 @@ final class ProjectionResolver {
         }
 
         if (expression instanceof ParamRef placeholder) {
-            throw analyzer.placeholderResolver.untypedPlaceholder(
-                analyzer.placeholderResolver.occurrenceOf(analysis.parsedSql(), placeholder),
-                analysis.parsedSql().parameters().names()
-            );
+            analysis.missingTypes()
+                .addParameter(
+                    placeholder.number(),
+                    analyzer.placeholderResolver.untypedPlaceholder(
+                        analyzer.placeholderResolver.occurrenceOf(analysis.parsedSql(), placeholder),
+                        analysis.parsedSql().parameters().names()
+                    )
+                );
+        } else {
+            analysis.missingTypes()
+                .addItem(
+                    COMPUTED_PROJECTION_REJECTION.formatted(
+                        scanned.writtenGroup(expression),
+                        castOperand(expression, scanned),
+                        hintAlias(alias)
+                    ),
+                    typingParameters(expression, scanned)
+                );
         }
 
-        throw new UnsupportedOperationException(
-            COMPUTED_PROJECTION_REJECTION.formatted(
-                scanned.writtenGroup(expression),
-                castOperand(expression, scanned),
-                hintAlias(alias)
-            )
-        );
+        return null;
+    }
+
+    /**
+     * The parameters whose types may be all one untyped item needs, which are
+     * those inside it, and none for a call of a function whose result sqlcj
+     * never knows.
+     */
+    private Set<Integer> typingParameters(Node expression, ScannedQuery scanned) {
+        if (expression instanceof FuncCall function) {
+            CatalogueCall call = catalogueCall(function, scanned);
+            String name = unqualifiedName(function, scanned);
+
+            boolean known = name != null && TYPED_AGGREGATES.contains(name)
+                || call != null
+                    && analyzer.functionCatalogue.holds(
+                        call.name(),
+                        call.form(),
+                        FunctionCatalogue.Reading.INFERRED
+                    );
+
+            if (!known) {
+                return Set.of();
+            }
+        }
+
+        Set<Integer> parameters = new HashSet<>();
+
+        NodeWalk.walk(expression, node -> {
+            if (node instanceof ParamRef parameter) {
+                parameters.add(parameter.number());
+            }
+        });
+
+        return parameters;
     }
 
     /**
@@ -1076,15 +1153,25 @@ final class ProjectionResolver {
      * PostgreSQL 16 defines for the column's scalar type. A column of any other
      * type is left untyped, because PostgreSQL defines no such aggregate for
      * it.
+     *
+     * <p>Where {@code analysis} is given, they also take an expression whose
+     * type sqlcj knows, such as {@code sum(price * quantity)}, and a
+     * {@code string_agg} is typed too. It is {@code null} where nothing is
+     * required to resolve, and where a call keeps what it states without them.
      */
     org.sqlcj.schema.Column aggregateColumn(
         FuncCall function,
         ItemAlias alias,
         Scope scope,
-        boolean namesResultColumns
+        boolean namesResultColumns,
+        Analysis analysis
     ) {
         String aggregate = unqualifiedName(function, scope.scanned());
         List<Node> arguments = function.args();
+
+        if (aggregate != null && aggregate.equals("string_agg") && analysis != null) {
+            return stringAggregateColumn(function, alias, scope, namesResultColumns, analysis);
+        }
 
         if (aggregate == null || !function.aggOrder().isEmpty()) {
             return null;
@@ -1136,11 +1223,22 @@ final class ProjectionResolver {
 
         ColumnRef argumentColumn = analyzer.sources.directColumn(argument);
 
-        if (argumentColumn == null) {
-            return null;
+        org.sqlcj.schema.Column column;
+
+        if (argumentColumn != null) {
+            column = analyzer.sources.resolveColumn(argumentColumn, scope).column();
+        } else {
+            FunctionCatalogue.Argument fact = analysis == null
+                ? FunctionCatalogue.Argument.untyped()
+                : operandFact(argument, analysis, scope);
+
+            if (fact.kind() != FunctionCatalogue.Kind.TYPED) {
+                return null;
+            }
+
+            column = statedColumn(fact.type());
         }
 
-        org.sqlcj.schema.Column column = analyzer.sources.resolveColumn(argumentColumn, scope).column();
         ColumnType type = analyzer.sources.requireSupportedType(column);
 
         if (extremum) {
@@ -1174,6 +1272,63 @@ final class ProjectionResolver {
                 false,
                 aliasSqlName(alias, implicitName)
             );
+    }
+
+    /**
+     * Resolves a {@code string_agg} of a text into its single result column,
+     * which is a nullable {@code TEXT}, because it reads {@code NULL} over no
+     * row, and reports {@code null} for every other call.
+     *
+     * <p>The value has to state a type of PostgreSQL's text category, because a
+     * {@code string_agg} of a {@code bytea} is defined too. The separator may be
+     * a placeholder, which still needs a type of its own. {@code DISTINCT} and
+     * an {@code ORDER BY} inside the call change no type, but PostgreSQL takes
+     * neither with {@code OVER}.
+     */
+    private org.sqlcj.schema.Column stringAggregateColumn(
+        FuncCall function,
+        ItemAlias alias,
+        Scope scope,
+        boolean namesResultColumns,
+        Analysis analysis
+    ) {
+        List<Node> arguments = function.args();
+
+        if (
+            arguments.size() != 2
+                || function.over() != null && (function.aggDistinct() || !function.aggOrder().isEmpty())
+        ) {
+            return null;
+        }
+
+        FunctionCatalogue.Argument value = operandFact(arguments.get(0), analysis, scope);
+        FunctionCatalogue.Argument separator = operandFact(arguments.get(1), analysis, scope);
+
+        if (
+            value.kind() != FunctionCatalogue.Kind.TYPED
+                || !isTextOperand(value)
+                || !isTextOperand(separator) && separator.kind() != FunctionCatalogue.Kind.PLACEHOLDER
+        ) {
+            return null;
+        }
+
+        String implicitName = implicitAggregateName(
+            "string_agg",
+            function,
+            namesResultColumns,
+            scope.scanned()
+        );
+
+        return new org.sqlcj.schema.Column(
+            aggregateName(alias, implicitName),
+            ColumnType.TEXT,
+            true,
+            null,
+            null,
+            false,
+            false,
+            aliasSqlName(alias, implicitName)
+        );
     }
 
     /**
@@ -1592,8 +1747,8 @@ final class ProjectionResolver {
             return "nullif";
         }
 
-        if (expression instanceof SQLValueFunction) {
-            return "current_date";
+        if (expression instanceof SQLValueFunction value) {
+            return currentTimeName(value);
         }
 
         List<Node> name = ((FuncCall) expression).funcname();
@@ -2435,6 +2590,57 @@ final class ProjectionResolver {
         Analysis analysis,
         Scope scope
     ) {
+        FunctionCatalogue.Argument inferred = inferredFact(operand, analysis, scope);
+
+        if (inferred != null) {
+            return inferred;
+        }
+
+        if (
+            operand instanceof A_Const constant
+                && !constant.isnull()
+                && !(constant.val() instanceof StringValue)
+        ) {
+            ColumnType literal = literalType(constant);
+
+            if (literal != null) {
+                return FunctionCatalogue.Argument.typed(
+                    new FunctionCatalogue.ResultType(literal),
+                    true
+                );
+            }
+        }
+
+        return argumentFact(
+            operand,
+            analysis,
+            scope,
+            true,
+            FunctionCatalogue.Reading.INFERRED,
+            false
+        );
+    }
+
+    /**
+     * The facts one expression states that is neither a call nor a value: a
+     * {@code ||}, arithmetic, a {@code jsonb} element, a {@code CASE}, a scalar
+     * subquery, an aggregate with {@code OVER}, or a boolean expression, and
+     * {@code null} for every other one and for one whose parts state no type.
+     */
+    private FunctionCatalogue.Argument inferredFact(
+        Node expression,
+        Analysis analysis,
+        Scope scope
+    ) {
+        return analysis.inferredFacts()
+            .of(expression, scope, () -> readInferredFact(expression, analysis, scope));
+    }
+
+    private FunctionCatalogue.Argument readInferredFact(
+        Node operand,
+        Analysis analysis,
+        Scope scope
+    ) {
         FunctionCatalogue.Result nested = inferredExpressionResult(operand, analysis, scope);
 
         if (nested != null) {
@@ -2449,7 +2655,7 @@ final class ProjectionResolver {
                 && isWindowCall(function)
                 && !leavesAggregateUntyped(function, scope, true)
         ) {
-            org.sqlcj.schema.Column aggregate = aggregateColumn(function, null, scope, false);
+            org.sqlcj.schema.Column aggregate = aggregateColumn(function, null, scope, false, analysis);
 
             if (aggregate != null) {
                 return typedFact(
@@ -2471,22 +2677,7 @@ final class ProjectionResolver {
             );
         }
 
-        if (
-            operand instanceof A_Const constant
-                && !constant.isnull()
-                && !(constant.val() instanceof StringValue)
-        ) {
-            ColumnType literal = literalType(constant);
-
-            if (literal != null) {
-                return FunctionCatalogue.Argument.typed(
-                    new FunctionCatalogue.ResultType(literal),
-                    true
-                );
-            }
-        }
-
-        return argumentFact(operand, analysis, scope);
+        return null;
     }
 
     /**
@@ -2512,13 +2703,14 @@ final class ProjectionResolver {
      *
      * <p>The call is read in the catalogue's earlier reading first, with the
      * added functions unread at every depth beneath it, a cast operand included,
-     * and in the complete reading only where that states no result at all. So a
+     * and in each later reading only where that states no result at all. So a
      * call the earlier functions type keeps exactly the result and the nullness
      * it had before the added ones, and an added function is read only where
      * nothing was read before, such as the {@code nullif} inside
-     * {@code coalesce(nullif(nickname, ''), 'none')}. Neither reading records
-     * anything in the analysis, so reading a call twice states what reading it
-     * once states.
+     * {@code coalesce(nullif(nickname, ''), 'none')}. The first two readings
+     * record nothing in the analysis, and the inferring one reads an expression
+     * that types a parameter once, so reading a call again states what reading
+     * it once states.
      */
     private FunctionCatalogue.Result catalogueResult(
         Node expression,
@@ -2526,30 +2718,48 @@ final class ProjectionResolver {
         Scope scope,
         boolean resolving
     ) {
-        FunctionCatalogue.Result earlier = catalogueResult(
-            expression,
-            analysis,
-            scope,
-            resolving,
-            FunctionCatalogue.Reading.EARLIER
-        );
+        return catalogueResult(expression, analysis, scope, resolving, FunctionCatalogue.Reading.INFERRED);
+    }
 
-        return earlier == null
-            ? catalogueResult(
+    /**
+     * The result the first of the catalogue's readings states for one
+     * expression, up to the given one. The inferring reading types parameters
+     * and requires its references to resolve, so the operand of a cast is never
+     * read in it.
+     */
+    private FunctionCatalogue.Result catalogueResult(
+        Node expression,
+        Analysis analysis,
+        Scope scope,
+        boolean resolving,
+        FunctionCatalogue.Reading last
+    ) {
+        for (FunctionCatalogue.Reading reading : FunctionCatalogue.Reading.values()) {
+            if (reading == FunctionCatalogue.Reading.INFERRED && !resolving) {
+                return null;
+            }
+
+            FunctionCatalogue.Result result = readCatalogueResult(
                 expression,
                 analysis,
                 scope,
                 resolving,
-                FunctionCatalogue.Reading.ALL
-            )
-            : earlier;
+                reading
+            );
+
+            if (result != null || reading == last) {
+                return result;
+            }
+        }
+
+        return null;
     }
 
     /**
      * The result the catalogue states for one expression in one reading of its
      * functions, which every argument of the call is read in as well.
      */
-    private FunctionCatalogue.Result catalogueResult(
+    private FunctionCatalogue.Result readCatalogueResult(
         Node expression,
         Analysis analysis,
         Scope scope,
@@ -2573,7 +2783,9 @@ final class ProjectionResolver {
         }
 
         if (isRangeBound(call, analysis, scope)) {
-            return null;
+            return reading == FunctionCatalogue.Reading.INFERRED
+                ? rangeBoundResult(call.arguments().get(0), analysis, scope)
+                : null;
         }
 
         return analyzer.functionCatalogue.result(
@@ -2593,6 +2805,32 @@ final class ProjectionResolver {
         return RANGE_BOUND_FUNCTIONS.contains(call.name())
             && call.arguments().size() == 1
             && mayBeRange(call.arguments().get(0), analysis, scope);
+    }
+
+    /**
+     * The bound of one range, and {@code null} where the expression names none
+     * of PostgreSQL's own range types. A range without that bound and an empty
+     * range read {@code NULL}, so it is always nullable.
+     */
+    private FunctionCatalogue.Result rangeBoundResult(Node range, Analysis analysis, Scope scope) {
+        String type = null;
+        ColumnRef column = analyzer.sources.directColumn(range);
+
+        if (column != null) {
+            type = analyzer.sources.resolveColumn(column, scope).column().unsupportedType();
+        } else if (range instanceof TypeCast cast) {
+            type = analysis.placeholders().castType(cast).unsupportedType();
+        } else if (range instanceof FuncCall function) {
+            type = unqualifiedName(function, scope.scanned());
+        }
+
+        ColumnType bound = type == null
+            ? null
+            : RANGE_BOUND_TYPES.get(type.toLowerCase(Locale.ROOT));
+
+        return bound == null
+            ? null
+            : new FunctionCatalogue.Result(new FunctionCatalogue.ResultType(bound), false);
     }
 
     /**
@@ -2685,9 +2923,11 @@ final class ProjectionResolver {
         }
 
         if (expression instanceof SQLValueFunction value) {
-            return value.op() == SQLValueFunctionOp.SVFOP_CURRENT_DATE
-                ? writtenCall("current_date", FunctionCatalogue.Form.SYNTAX, List.of())
-                : null;
+            String name = currentTimeName(value);
+
+            return name == null
+                ? null
+                : writtenCall(name, FunctionCatalogue.Form.SYNTAX, List.of());
         }
 
         if (!(expression instanceof FuncCall function)) {
@@ -2713,6 +2953,22 @@ final class ProjectionResolver {
         return function.aggFilter() == null && !function.aggStar()
             ? writtenCall(name, plainForm(function), function.args())
             : null;
+    }
+
+    /**
+     * The name PostgreSQL gives one current date or time, whose precision, as in
+     * {@code current_timestamp(3)}, changes no type, and {@code null} for a
+     * {@code current_time}, whose type sqlcj does not map, and for every value
+     * that is no time.
+     */
+    private String currentTimeName(SQLValueFunction value) {
+        return switch (value.op()) {
+            case SVFOP_CURRENT_DATE -> "current_date";
+            case SVFOP_CURRENT_TIMESTAMP, SVFOP_CURRENT_TIMESTAMP_N -> "current_timestamp";
+            case SVFOP_LOCALTIMESTAMP, SVFOP_LOCALTIMESTAMP_N -> "localtimestamp";
+            case SVFOP_LOCALTIME, SVFOP_LOCALTIME_N -> "localtime";
+            default -> null;
+        };
     }
 
     /**
@@ -2851,10 +3107,9 @@ final class ProjectionResolver {
      * where {@code rows} states that the position takes the whole row of a
      * source as well.
      *
-     * <p>A nested call is read in the reading this argument is read in: the
-     * earlier reading reads it in that reading alone, so the added functions
-     * stay unread beneath a call the earlier ones type, while the complete
-     * reading reads it as a call of its own, the earlier reading first.
+     * <p>A nested call is read in the readings up to the one this argument is
+     * read in, so the added functions stay unread beneath a call the earlier ones
+     * type. Only the inferring reading reads an expression such as arithmetic.
      *
      * <p>At a position that takes a whole row, a one-part reference no level in
      * scope exposes as a column but that names a source in scope is that
@@ -2894,7 +3149,7 @@ final class ProjectionResolver {
             );
         }
 
-        FunctionCatalogue.Result nested = nestedResult(
+        FunctionCatalogue.Result nested = catalogueResult(
             argument,
             analysis,
             scope,
@@ -2914,7 +3169,13 @@ final class ProjectionResolver {
                 && isPlainCall(function)
                 && !leavesAggregateUntyped(function, scope, resolving)
         ) {
-            org.sqlcj.schema.Column aggregate = aggregateColumn(function, null, scope, false);
+            org.sqlcj.schema.Column aggregate = aggregateColumn(
+                function,
+                null,
+                scope,
+                false,
+                resolving && reading == FunctionCatalogue.Reading.INFERRED ? analysis : null
+            );
 
             if (aggregate != null) {
                 return typedFact(
@@ -2931,25 +3192,13 @@ final class ProjectionResolver {
             return FunctionCatalogue.Argument.placeholder(!testsNull(placeholder, analysis));
         }
 
-        return literalFact(argument);
-    }
+        FunctionCatalogue.Argument inferred = resolving && reading == FunctionCatalogue.Reading.INFERRED
+            ? inferredFact(argument, analysis, scope)
+            : null;
 
-    /**
-     * The result the catalogue states for one nested call, read in the reading
-     * the argument around it is read in: the earlier reading reads it in that
-     * reading alone, and the complete reading reads it as a call of its own, so
-     * a nested call there is read in the earlier reading first too.
-     */
-    private FunctionCatalogue.Result nestedResult(
-        Node argument,
-        Analysis analysis,
-        Scope scope,
-        boolean resolving,
-        FunctionCatalogue.Reading reading
-    ) {
-        return reading == FunctionCatalogue.Reading.EARLIER
-            ? catalogueResult(argument, analysis, scope, resolving, reading)
-            : catalogueResult(argument, analysis, scope, resolving);
+        return inferred == null
+            ? literalFact(argument)
+            : inferred;
     }
 
     /**

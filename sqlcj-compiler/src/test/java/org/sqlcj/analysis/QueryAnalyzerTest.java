@@ -24,6 +24,7 @@ import org.sqlcj.sql.SqlParseException;
 import org.sqlcj.sql.SqlParser;
 import org.sqlcj.type.TypeOverride;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -35,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class QueryAnalyzerTest {
@@ -4021,17 +4023,17 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Cannot infer the type of nullif(visits + score, 0) in SELECT;"
+            "Cannot infer the type of nullif(visits ^ score, 0) in SELECT;"
                 + " state it with a cast and an alias,"
-                + " such as nullif(visits + score, 0)::<type> AS s",
-            aggregateRejection("SELECT nullif(visits + score, 0) AS s FROM users")
+                + " such as nullif(visits ^ score, 0)::<type> AS s",
+            aggregateRejection("SELECT nullif(visits ^ score, 0) AS s FROM users")
         );
 
         assertEquals(
-            "Cannot infer the type of current_timestamp(3) in SELECT;"
+            "Cannot infer the type of current_time(3) in SELECT;"
                 + " state it with a cast and an alias,"
-                + " such as (current_timestamp(3))::<type> AS d",
-            aggregateRejection("SELECT current_timestamp(3) AS d FROM users")
+                + " such as (current_time(3))::<type> AS d",
+            aggregateRejection("SELECT current_time(3) AS d FROM users")
         );
 
         assertEquals(
@@ -4590,22 +4592,37 @@ class QueryAnalyzerTest {
         );
     }
 
+    /** A bound of one of PostgreSQL's own ranges can be missing, so it is always nullable. */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "lower(stay)|DATE|true",
+            "upper(s.stay)|DATE|true",
+            "lower(numrange(1.5, 2))|DECIMAL|true",
+            "upper('[1,3)'::int4range)|INTEGER|true",
+            "coalesce(lower(stay), current_date)|DATE|false",
+            "upper(stay) - lower(stay)|INTEGER|true"
+        }
+    )
+    void shouldTypeABoundOfABuiltInRange(String bound, ColumnType type, boolean nullable) {
+        assertEquals(
+            List.of(new QueryColumn("a", type, nullable)),
+            rangeColumns("SELECT " + bound + " AS a FROM stays s")
+        );
+    }
+
     /**
-     * {@code lower} and {@code upper} of a range return the type of its bounds,
-     * which sqlcj does not know, so such a call needs a cast. A range type can
-     * have any name.
+     * {@code lower} and {@code upper} of another range return the type of its
+     * bounds, which sqlcj does not know, so such a call needs a cast. A range
+     * type can have any name.
      */
     @ParameterizedTest
     @ValueSource(
         strings = {
-            "lower(stay)",
-            "upper(s.stay)",
             "lower(ratios)",
             "lower(stay * daterange('2026-01-01', '2026-02-01'))",
-            "lower(coalesce(stay, stay))",
-            "lower(numrange(1.5, 2))",
-            "upper('[1,3)'::int4range)",
-            "coalesce(lower(stay), current_date)"
+            "lower(coalesce(stay, stay))"
         }
     )
     void shouldRequireACastOfARangeBound(String bound) {
@@ -4743,10 +4760,6 @@ class QueryAnalyzerTest {
                 + "|Cannot infer the type of coalesce(tags, label) in SELECT;"
                 + " state it with a cast and an alias,"
                 + " such as coalesce(tags, label)::<type> AS n",
-            "SELECT coalesce(:name, label) AS n FROM events"
-                + "|Cannot infer the type of coalesce(:name, label) in SELECT;"
-                + " state it with a cast and an alias,"
-                + " such as coalesce(:name, label)::<type> AS n",
             "SELECT greatest(payload, payload) AS n FROM events"
                 + "|Cannot infer the type of greatest(payload, payload) in SELECT;"
                 + " state it with a cast and an alias,"
@@ -5512,7 +5525,6 @@ class QueryAnalyzerTest {
             "SELECT abs(label) AS n FROM events",
             "SELECT abs('1') AS n",
             "SELECT abs(NULL) AS n",
-            "SELECT abs(:p) AS n",
             "SELECT round(label) AS n FROM events",
             "SELECT round(weight, 2) AS n FROM events",
             "SELECT round(amount, label) AS n FROM events",
@@ -5530,7 +5542,6 @@ class QueryAnalyzerTest {
             "SELECT to_char(active, '9') AS n FROM events",
             "SELECT to_char(labels, '9') AS n FROM events",
             "SELECT to_char('1', '9') AS n",
-            "SELECT to_char(:p, '9') AS n",
             "SELECT to_char(amount, visits) AS n FROM events",
             "SELECT extract(YEAR FROM label) AS n FROM events",
             "SELECT extract(YEAR FROM 'x') AS n",
@@ -5552,8 +5563,6 @@ class QueryAnalyzerTest {
             "SELECT nullif(code, label) AS n FROM events",
             "SELECT nullif(at_zoned, at_local) AS n FROM events",
             "SELECT nullif('x', 'y') AS n",
-            "SELECT nullif(:p, 'y') AS n",
-            "SELECT nullif(label, :p) AS n FROM events",
             "SELECT nullif(tags, tags) AS n FROM events",
             "SELECT nullif(payload, payload) AS n FROM events",
             "SELECT nullif(network, network) AS n FROM events"
@@ -6207,6 +6216,7 @@ class QueryAnalyzerTest {
     @ParameterizedTest
     @CsvSource(
         delimiter = '|',
+        quoteCharacter = '"',
         value = {
             "score + 1|INTEGER|false",
             "score - id|BIGINT|false",
@@ -6219,7 +6229,30 @@ class QueryAnalyzerTest {
             "sum(score) - count(*)|BIGINT|true",
             "count(*) OVER () - 1|BIGINT|false",
             "sum(score) OVER (ORDER BY id)|BIGINT|true",
-            "max(at_day) OVER ()|DATE|true"
+            "max(at_day) OVER ()|DATE|true",
+            "sum(score * rating)|BIGINT|true",
+            "sum(score * 1.5) OVER ()|DECIMAL|true",
+            "sum(CASE WHEN active THEN score ELSE 0 END)|BIGINT|true",
+            "coalesce(sum(score * rating), 0)|BIGINT|false",
+            "avg(score + 1)|DECIMAL|true",
+            "max(at_zoned - now())|INTERVAL|true",
+            "max(lower(label))|TEXT|true",
+            "round(score * 1.19, 2)|DECIMAL|false",
+            "round(avg(score * 2), 2)|DECIMAL|true",
+            "abs(score - id)|BIGINT|false",
+            "coalesce(rating + 1, 0)|INTEGER|false",
+            "greatest(score + 1, rating)|INTEGER|false",
+            "coalesce(rating > 1, false)|BOOLEAN|false",
+            "string_agg(label, ', ')|TEXT|true",
+            "string_agg(DISTINCT name, ', ' ORDER BY name)|TEXT|true",
+            "string_agg(lower(handle), label) OVER ()|TEXT|true",
+            "coalesce(string_agg(note, ', '), '')|TEXT|false",
+            "current_timestamp|TIMESTAMP_WITH_TIME_ZONE|false",
+            "current_timestamp(3)|TIMESTAMP_WITH_TIME_ZONE|false",
+            "localtimestamp|TIMESTAMP|false",
+            "localtime(0)|TIME|false",
+            "current_timestamp - at_zoned|INTERVAL|true",
+            "coalesce(at_zoned, current_timestamp)|TIMESTAMP_WITH_TIME_ZONE|false"
         }
     )
     void shouldTypeArithmeticAndAggregatesWithAWindow(String item, ColumnType type, boolean nullable) {
@@ -6238,7 +6271,15 @@ class QueryAnalyzerTest {
             "score + label",
             "ranks + ranks",
             "score OPERATOR(pg_catalog.+) 1",
-            "sum(score) FILTER (WHERE active) OVER ()"
+            "sum(score) FILTER (WHERE active) OVER ()",
+            "sum(score ^ 2)",
+            "sum(label || 'x')",
+            "round(score * 1.19::real, 2)",
+            "string_agg('a', ', ')",
+            "string_agg(avatar, ', ')",
+            "string_agg(score, ', ')",
+            "string_agg(DISTINCT label, ', ') OVER ()",
+            "min(active AND flagged)"
         }
     )
     void shouldRejectArithmeticOfAnUnknownOperandType(String item) {
@@ -6252,6 +6293,60 @@ class QueryAnalyzerTest {
     void shouldKeepTheNullnessOfACastAroundAWindowCount() {
         assertTrue(expressionColumns("SELECT (count(*) OVER ())::bigint AS v FROM items").get(0).nullable());
         assertTrue(expressionColumns("SELECT (score + 1)::bigint AS v FROM items").get(0).nullable());
+        assertTrue(expressionColumns("SELECT coalesce(rating + 1, 0)::int AS v FROM items").get(0).nullable());
+        assertTrue(expressionColumns("SELECT length(label || name) AS v FROM items").get(0).nullable());
+        assertTrue(expressionColumns("SELECT lower(label || name) AS v FROM items").get(0).nullable());
+        assertTrue(expressionColumns("SELECT extract(year FROM current_timestamp) AS v FROM items").get(0).nullable());
+    }
+
+    /** Each such item takes the name PostgreSQL gives it where the query writes no alias. */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "sum(score * 2)|sum",
+            "string_agg(label, ', ')|string_agg",
+            "current_timestamp|current_timestamp",
+            "localtimestamp(0)|localtimestamp",
+            "round(score * 1.5, 1)|round"
+        }
+    )
+    void shouldNameAnUnaliasedItemAsPostgresDoes(String item, String name) {
+        assertEquals(name, expressionColumns("SELECT " + item + " FROM items").get(0).name());
+    }
+
+    /** Reading a call in several readings stays fast however deeply the calls nest. */
+    @Test
+    void shouldTypeDeeplyNestedCalls() {
+        String item = "score";
+
+        for (int depth = 0; depth < 40; depth++) {
+            item = "coalesce(round(" + item + " + 1.5, 2), abs(score * 2), 0)";
+        }
+
+        String sql = "SELECT " + item + " AS v FROM items";
+
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(10),
+            () -> assertEquals(ColumnType.DECIMAL, expressionColumns(sql).get(0).type())
+        );
+    }
+
+    /** A placeholder inside such an expression is typed once, as in a {@code WHERE} clause. */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "sum(CASE WHEN label = :p THEN score ELSE 0 END)|p TEXT non-null",
+            "coalesce(sum(CASE WHEN score > :p THEN 1 ELSE 0 END), 0)|p INTEGER non-null",
+            "round(coalesce(sum(CASE WHEN id = :p THEN score * 1.5 END), 0), 2)|p BIGINT non-null",
+            "coalesce(label = :p, false)|p TEXT non-null",
+            "coalesce((SELECT i.score + 1 FROM items i WHERE i.id = :p), 0)|p BIGINT non-null"
+        }
+    )
+    void shouldTypeAPlaceholderInsideAnArgument(String item, String parameter) {
+        assertEquals(parameter, expressionParameters("SELECT " + item + " AS v FROM items"));
     }
 
     /**
@@ -6322,8 +6417,6 @@ class QueryAnalyzerTest {
         value = {
             "SELECT name || id AS v FROM items;name || id",
             "SELECT score || label AS v FROM items;score || label",
-            "SELECT name || :p AS v FROM items;name || :p",
-            "SELECT :p || name AS v FROM items;:p || name",
             "SELECT tags || name AS v FROM items;tags || name",
             "SELECT tags || tags AS v FROM items;tags || tags",
             "SELECT avatar || avatar AS v FROM items;avatar || avatar",
@@ -6432,11 +6525,7 @@ class QueryAnalyzerTest {
             "SELECT CASE WHEN active THEN avatar ELSE label END AS v FROM items"
                 + ";CASE WHEN active THEN avatar ELSE label END",
             "SELECT CASE WHEN active THEN score ^ 2 ELSE score END AS v FROM items"
-                + ";CASE WHEN active THEN score ^ 2 ELSE score END",
-            "SELECT CASE WHEN active THEN label ELSE :p END AS v FROM items"
-                + ";CASE WHEN active THEN label ELSE :p END",
-            "SELECT CASE WHEN active THEN :p ELSE label END AS v FROM items"
-                + ";CASE WHEN active THEN :p ELSE label END"
+                + ";CASE WHEN active THEN score ^ 2 ELSE score END"
         }
     )
     void shouldRejectACaseProjectionOfNoSingleType(String sql, String written) {
@@ -6692,7 +6781,6 @@ class QueryAnalyzerTest {
             "SELECT document ->> 'a' -> 'b' AS v FROM items;document ->> 'a' -> 'b'",
             "SELECT label -> 'k' AS v FROM items;label -> 'k'",
             "SELECT 'x' -> 'k' AS v FROM items;'x' -> 'k'",
-            "SELECT :p -> 'k' AS v FROM items;:p -> 'k'",
             "SELECT (document -> 'a') || label AS v FROM items;(document -> 'a') || label"
         }
     )
@@ -6776,7 +6864,6 @@ class QueryAnalyzerTest {
             "SELECT unnest(label) AS v FROM items;unnest(label);unnest(label)",
             "SELECT unnest(tags::text[]) AS v FROM items"
                 + ";unnest(tags::text[]);unnest(tags::text[])",
-            "SELECT unnest(:p) AS v FROM items;unnest(:p);unnest(:p)",
             "SELECT pg_catalog.unnest(tags) AS v FROM items"
                 + ";pg_catalog.unnest(tags);pg_catalog.unnest(tags)",
             "SELECT unnest(tags, topics) AS v FROM items"
@@ -13351,27 +13438,83 @@ class QueryAnalyzerTest {
         );
     }
 
-    /**
-     * One query reports one untyped placeholder, which is the first in textual
-     * order, so a repaired query reports the next one.
-     */
+    /** One query reports each untyped placeholder once, in textual order. */
     @Test
-    void shouldRejectTheFirstUntypedPlaceholderOfAQuery() {
-        String sql = "SELECT id FROM users WHERE lower(name) = :a AND lower(email) = :b";
+    void shouldRejectEveryUntypedPlaceholderOfAQuery() {
+        String sql = "SELECT id FROM users WHERE lower(name) = :a AND lower(email) = :b OR lower(email) = :a";
 
         Query query = new Query("ListUsers", QueryType.MANY, sql);
         ParsedSql parsedSql = PARSER.parse(sql);
 
-        UnsupportedOperationException exception = assertThrows(
-            UnsupportedOperationException.class,
+        MissingTypesException exception = assertThrows(
+            MissingTypesException.class,
             () -> analyzer.analyze(query, parsedSql, untypedSchema)
         );
 
         assertEquals(
-            "Cannot infer the type of :a in lower(name) = :a;"
-                + " state it with a cast, such as :a::<type>",
-            exception.getMessage()
+            List.of(
+                "Cannot infer the type of :a in lower(name) = :a; state it with a cast, such as :a::<type>",
+                "Cannot infer the type of :b in lower(email) = :b; state it with a cast, such as :b::<type>"
+            ),
+            exception.messages()
         );
+    }
+
+    /**
+     * One query reports every item and every placeholder that needs a cast, and
+     * nothing that only follows from one of them.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT initcap(label) AS a, score ^ 2 AS b, id, note FROM items;initcap(label), score ^ 2",
+            "SELECT daterange(:from, :to) AS a FROM items;daterange(:from, :to), :from, :to",
+            "SELECT initcap(label) AS a FROM items WHERE lower(label) = :l;initcap(label), :l",
+            "SELECT initcap(label) AS a, d.b ^ 2 AS c FROM items, (SELECT score AS b FROM items) d"
+                + ";initcap(label), d.b ^ 2",
+            "SELECT d.a || 'x' AS b FROM (SELECT initcap(label) AS a FROM items) d;initcap(label)",
+            "SELECT initcap(label) AS a, (SELECT score ^ 2 FROM items) AS b FROM items;initcap(label), score ^ 2",
+            "SELECT :p AS a, :p AS b FROM items;:p",
+            "SELECT initcap(label) AS a, count(*), count(id) FROM items;initcap(label)"
+        }
+    )
+    void shouldReportEveryMissingCastOfAQuery(String sql, String expected) {
+        assertEquals(expected, missingCasts(sql));
+    }
+
+    /** Where the cast of a placeholder may be all an item needs, only that cast is reported. */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '"',
+        value = {
+            "SELECT name || :p AS v FROM items;:p",
+            "SELECT :p || name AS v FROM items;:p",
+            "SELECT score * :p AS v FROM items;:p",
+            "SELECT sum(score * :p) AS v FROM items;:p",
+            "SELECT coalesce(:p, note) AS v FROM items;:p",
+            "SELECT nullif(:p, 'y') AS v FROM items;:p",
+            "SELECT to_char(:p, '9') AS v FROM items;:p",
+            "SELECT string_agg(label, :p) AS v FROM items;:p",
+            "SELECT CASE WHEN active THEN label ELSE :p END AS v FROM items;:p",
+            "SELECT :p -> 'k' AS v FROM items;:p",
+            "SELECT initcap(:p) AS v FROM items;initcap(:p), :p",
+            "SELECT name || :p AS v FROM items WHERE id = :p;name || :p"
+        }
+    )
+    void shouldAskOnlyForTheCastOfAPlaceholderThatTypesItsItem(String sql, String expected) {
+        assertEquals(expected, missingCasts(sql));
+    }
+
+    /** The expressions one read of the expression schema asks a cast for. */
+    private String missingCasts(String sql) {
+        return assertThrows(MissingTypesException.class, () -> expressionModel(sql))
+            .messages()
+            .stream()
+            .map(message -> message.substring("Cannot infer the type of ".length(), message.lastIndexOf(" in ")))
+            .collect(Collectors.joining(", "));
     }
 
     @Test
@@ -14611,13 +14754,13 @@ class QueryAnalyzerTest {
             "SELECT id FROM stages WHERE tags[1:2] = :tag|MANY|:tag|tags[1:2] = :tag",
             "SELECT id FROM stages WHERE :tag = tags[1]|MANY|:tag|:tag = tags[1]",
             "SELECT id FROM stages WHERE :tag = tags[1:2]|MANY|:tag|:tag = tags[1:2]",
-            "SELECT id FROM stages WHERE tags[1] IN (:a, :b)|MANY|:a|tags[1] IN (:a, :b)",
+            "SELECT id FROM stages WHERE tags[1] IN (:a, 'x')|MANY|:a|tags[1] IN (:a, 'x')",
             "SELECT id FROM stages WHERE tags[1:2] IN (:a)|MANY|:a|tags[1:2] IN (:a)",
             "SELECT id FROM stages WHERE tags[1] LIKE :p|MANY|:p|tags[1] LIKE :p",
-            "SELECT id FROM stages WHERE scores[1] BETWEEN :a AND :b"
-                + "|MANY|:a|scores[1] BETWEEN :a AND :b",
-            "SELECT id FROM stages WHERE scores[1:2] BETWEEN :a AND :b"
-                + "|MANY|:a|scores[1:2] BETWEEN :a AND :b",
+            "SELECT id FROM stages WHERE scores[1] BETWEEN :a AND 2"
+                + "|MANY|:a|scores[1] BETWEEN :a AND 2",
+            "SELECT id FROM stages WHERE scores[1:2] BETWEEN :a AND NULL"
+                + "|MANY|:a|scores[1:2] BETWEEN :a AND NULL",
             "SELECT id FROM stages WHERE tags[1] = ANY(:xs)|MANY|:xs|tags[1] = ANY(:xs)",
             "SELECT s.id FROM stages s JOIN stages t ON s.tags[1] = :x AND t.id = s.id"
                 + "|MANY|:x|s.tags[1] = :x",
@@ -16636,7 +16779,7 @@ class QueryAnalyzerTest {
         quoteCharacter = '"',
         value = {
             "SELECT id FROM users WHERE id <> ANY($1)|id <> ANY($1)",
-            "SELECT id FROM users WHERE id = ANY(ARRAY[$1, $2])|ARRAY[$1, $2]"
+            "SELECT id FROM users WHERE id = ANY(ARRAY[$1])|ARRAY[$1]"
         }
     )
     void shouldRejectAPlaceholderOutsideTheListPredicateShape(String sql, String enclosing) {

@@ -1,5 +1,6 @@
 package org.sqlcj.compiler;
 
+import org.sqlcj.analysis.MissingTypesException;
 import org.sqlcj.analysis.ParameterGroups;
 import org.sqlcj.analysis.QueryAnalyzer;
 import org.sqlcj.analysis.QueryGroupModel;
@@ -626,7 +627,7 @@ public final class SqlcjCompiler {
                 queries.add(analysis.apply(query, schema));
                 analyzed.add(query);
             } catch (RuntimeException e) {
-                rejections.add(analysisRejection(source, query, e));
+                rejections.addAll(analysisRejections(source, query, e));
             } catch (StackOverflowError e) {
                 rejections.add(
                     located(
@@ -722,28 +723,39 @@ public final class SqlcjCompiler {
     }
 
     /**
-     * The diagnostic of one rejected query, located at its header line, which
+     * The diagnostics of one rejected query, located at its header line, which
+     * are one for each cast the query needs and one for every other failure. It
      * reports a parse or analysis failure in SQL terms and a failure sqlcj did
      * not foresee as that query's internal error. An unknown column carries the
      * range of its name too, and a syntax error that of the text PostgreSQL
      * stopped at.
      */
-    private Diagnostic analysisRejection(Source source, Query query, RuntimeException e) {
+    private List<Diagnostic> analysisRejections(Source source, Query query, RuntimeException e) {
         if (!isDiagnostic(e)) {
-            return located(
-                source.queriesPath(),
-                query.line(),
-                "Internal error while analyzing query '%s'%s"
-                    .formatted(query.name(), INTERNAL_ERROR_SUFFIX)
+            return List.of(
+                located(
+                    source.queriesPath(),
+                    query.line(),
+                    "Internal error while analyzing query '%s'%s"
+                        .formatted(query.name(), INTERNAL_ERROR_SUFFIX)
+                )
             );
         }
 
-        return new Diagnostic(
-            source.queriesPath().toAbsolutePath(),
-            query.line(),
-            rejectedRange(query, e),
-            "Invalid query '%s': %s".formatted(query.name(), reason(e))
-        );
+        List<String> reasons = e instanceof MissingTypesException missing
+            ? missing.messages()
+            : List.of(reason(e));
+
+        return reasons.stream()
+            .map(
+                reason -> new Diagnostic(
+                    source.queriesPath().toAbsolutePath(),
+                    query.line(),
+                    rejectedRange(query, e),
+                    "Invalid query '%s': %s".formatted(query.name(), reason)
+                )
+            )
+            .toList();
     }
 
     private SourceRange rejectedRange(Query query, RuntimeException e) {
@@ -846,7 +858,7 @@ public final class SqlcjCompiler {
      * compiled input, which sqlcj states in SQL terms.
      *
      * <p>The schema parser, the SQL parser, the configuration, the compiler
-     * itself, and an unknown column have exceptions of their own, and the schema
+     * itself, an unknown column, and a missing type have exceptions of their own, and the schema
      * parser, the analyzer, and the generator state a diagnostic by convention
      * as an unsupported operation or an illegal argument that carries a message.
      * Every other exception, including a subclass such as
@@ -860,6 +872,7 @@ public final class SqlcjCompiler {
                 || e instanceof ConfigurationException
                 || e instanceof CompilationException
                 || e instanceof UnknownColumnException
+                || e instanceof MissingTypesException
                 || e instanceof QueryNameException
         ) {
             return true;

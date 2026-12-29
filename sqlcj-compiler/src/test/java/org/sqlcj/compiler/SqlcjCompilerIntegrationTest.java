@@ -6977,6 +6977,50 @@ class SqlcjCompilerIntegrationTest {
         assertFalse(Files.exists(generatedDirectory));
     }
 
+    /** Every cast one query needs is a diagnostic of its own, at the line of the query's header. */
+    @Test
+    void shouldReportEveryMissingCastOfOneQuery() {
+        Path generatedDirectory = tempDir.resolve("generated");
+        Path queriesFile = tempDir.resolve("queries.sql");
+
+        CompilationException exception = assertThrows(
+            CompilationException.class,
+            () -> compileUsersQueries(
+                """
+                    -- name: ListUsers :many
+                    SELECT initcap(name) AS title
+                    FROM users
+                    WHERE lower(name) = :name AND upper(name) = :other;
+
+                    -- name: ListNames :mnay
+                    SELECT name
+                    FROM users;
+                    """,
+                generatedDirectory
+            )
+        );
+
+        assertEquals(
+            List.of(
+                "%s:1: Invalid query 'ListUsers': ".formatted(queriesFile)
+                    + "Cannot infer the type of initcap(name) in SELECT; state it with a cast and an alias,"
+                    + " such as initcap(name)::<type> AS title",
+                "%s:1: Invalid query 'ListUsers': ".formatted(queriesFile)
+                    + "Cannot infer the type of :name in lower(name) = :name; state it with a cast,"
+                    + " such as :name::<type>",
+                "%s:1: Invalid query 'ListUsers': ".formatted(queriesFile)
+                    + "Cannot infer the type of :other in upper(name) = :other; state it with a cast,"
+                    + " such as :other::<type>",
+                "%s:6: Invalid query source: ".formatted(queriesFile)
+                    + "Unknown query annotation ':mnay'; did you mean ':many'?"
+                    + " Use one of :one, :optional, :many, :exec, :batchexec"
+            ),
+            exception.diagnostics()
+        );
+
+        assertFalse(Files.exists(generatedDirectory));
+    }
+
     /**
      * Every rejected query of one source is reported in one run, in the order
      * the source writes its headers, so a rejected header stands between the

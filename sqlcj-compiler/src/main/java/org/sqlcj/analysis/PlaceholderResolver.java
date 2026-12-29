@@ -222,16 +222,18 @@ final class PlaceholderResolver {
      * Every remaining occurrence takes the parameter of the first occurrence of
      * its own logical parameter, in textual order, that one of the five typed,
      * wherever both stand, and sqlcj writes that parameter's type at it. A
-     * logical parameter no occurrence types has no type to write, so the first
-     * occurrence of such a parameter, in textual order, is rejected naming
-     * where the query writes it.
+     * logical parameter no occurrence types has no type to write, so the query
+     * is rejected with one message for each such parameter, which names where
+     * the query first writes it.
      *
      * <p>An occurrence the query tests for null is nullable wherever its
      * parameter's type comes from, because the test gives a {@code null} bound
      * at it a meaning, so the guard of a criteria query is nullable both where
      * it states its own cast and where another occurrence types it.
      */
-    ResolvedOccurrences resolveOccurrences(ParsedSql parsedSql, Placeholders placeholders) {
+    ResolvedOccurrences resolveOccurrences(Analysis analysis) {
+        ParsedSql parsedSql = analysis.parsedSql();
+        Placeholders placeholders = analysis.placeholders();
         List<PlaceholderOccurrence> reported = parsedSql.placeholders();
         List<QueryParameter> occurrences = new ArrayList<>(Collections.nCopies(reported.size(), null));
         Map<Integer, QueryParameter> firstTyped = new LinkedHashMap<>();
@@ -278,11 +280,21 @@ final class PlaceholderResolver {
             );
 
             if (parameter == null) {
-                throw untypedPlaceholder(occurrence, parsedSql.parameters().names());
+                analysis.missingTypes()
+                    .addParameter(
+                        occurrence.placeholder().number(),
+                        untypedPlaceholder(occurrence, parsedSql.parameters().names())
+                    );
+
+                continue;
             }
 
             occurrences.set(position, parameter);
             writtenTypes.add(position);
+        }
+
+        if (!analysis.missingTypes().isEmpty()) {
+            throw analysis.missingTypes().rejection();
         }
 
         for (int position = 0; position < reported.size(); position++) {
@@ -470,19 +482,17 @@ final class PlaceholderResolver {
     }
 
     /**
-     * The rejection of one placeholder occurrence no clause of the query typed
+     * The message about one placeholder occurrence no clause of the query typed
      * and no cast states the type of, which the SQL parser reported together
      * with where the query writes it.
      */
-    UnsupportedOperationException untypedPlaceholder(
+    String untypedPlaceholder(
         PlaceholderOccurrence occurrence,
         List<String> names
     ) {
         String spelled = spelledPlaceholder(occurrence.placeholder(), names);
 
-        return new UnsupportedOperationException(
-            UNTYPED_PLACEHOLDER_REJECTION.formatted(spelled, occurrence.enclosing(), spelled)
-        );
+        return UNTYPED_PLACEHOLDER_REJECTION.formatted(spelled, occurrence.enclosing(), spelled);
     }
 
     /**
@@ -842,7 +852,7 @@ final class PlaceholderResolver {
 
         return analyzer.projectionResolver.leavesAggregateUntyped(call, scope, false)
             ? null
-            : analyzer.projectionResolver.aggregateColumn(call, null, scope, true);
+            : analyzer.projectionResolver.aggregateColumn(call, null, scope, true, null);
     }
 
     /**

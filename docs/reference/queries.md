@@ -107,7 +107,7 @@ A parameter gets its type from the place where you use it:
 | Right side of the `JSONB` operators <code>?&#124;</code> and `?&` | `List<String>` |
 | Compared with a `->>` or `#>>` JSON value | `String` |
 | Added to, subtracted from, multiplied with, or divided by a numeric column, in a comparison such as `total * :factor > 100`, or in `SET` | The type of the column |
-| Compared with an aggregate in `HAVING` | The type of the aggregate |
+| Compared with an aggregate of a column in `HAVING` | The type of the aggregate |
 | `LIMIT`, `OFFSET` | `Integer` |
 | Argument of a function such as `lower(:text)` or `pg_try_advisory_xact_lock(:key)` | The type of the argument |
 
@@ -125,7 +125,8 @@ WHERE name ILIKE '%' || :term::text || '%';
   type too, and sqlcj writes the cast there for you.
 - Two places that give one parameter different types are an error. Write the same
   cast at both places, or use two parameters.
-- A parameter without a type is an error. The message shows the cast to add.
+- A parameter without a type is an error. The message shows the cast to add, and
+  one run reports the missing casts of a query together.
 - `NOT LIKE` and `NOT ILIKE` need the cast, as in `name NOT LIKE :term::text`.
 - Arithmetic with a column needs the cast in every other place, such as the list
   of `SELECT`, `ORDER BY`, a function call, `BETWEEN`, and `IN`, as in
