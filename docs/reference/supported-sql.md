@@ -77,9 +77,8 @@ any other, state the type with a cast and give it a name:
 
 ```sql
 -- name: ListUserEmails :many
-SELECT id, string_agg(email, ', ')::text AS emails
-FROM users
-GROUP BY id;
+SELECT id, initcap(email)::text AS title
+FROM users;
 ```
 
 A cast result can be null, with two exceptions: a cast of `count(...)`, and a
@@ -94,13 +93,14 @@ needed only if two results would have the same name.
 | Expression | Type | Nullable |
 | --- | --- | --- |
 | `count(*)`, `count(x)`, `count(DISTINCT x)`, also with `FILTER` | `bigint` | no |
-| `sum(column)` | `bigint` for `smallint` and `integer`, `numeric` for `bigint` and `numeric`, else the type of the column | yes |
-| `avg(column)` | `numeric` for whole numbers and `numeric`, `double precision` for `real` and `double precision`, `interval` for `interval` | yes |
-| `min(column)`, `max(column)` | The type of the column, `inet` for `cidr` | yes |
+| `sum(x)` | `bigint` for `smallint` and `integer`, `numeric` for `bigint` and `numeric`, else the type of `x` | yes |
+| `avg(x)` | `numeric` for whole numbers and `numeric`, `double precision` for `real` and `double precision`, `interval` for `interval` | yes |
+| `min(x)`, `max(x)` | The type of `x`, `inet` for `cidr` | yes |
+| `string_agg(x, ', ')` for text, also with `DISTINCT` or `ORDER BY` | `text` | yes |
 | `array_agg(column)`, also with `DISTINCT` or `ORDER BY` | An array of the type of the column | yes |
 
-- Except for `count`, the argument must be a column. `sum(total * 2)` needs a
-  cast.
+- `x` is a column, or an expression whose type sqlcj knows, as in
+  `sum(price * quantity)`. For `array_agg`, it must be a column.
 - Only `count` works with `FILTER`. The others need a cast then, and so does
   every aggregate with both `FILTER` and `OVER`.
 - `min` and `max` do not work for `boolean`, `uuid`, `bytea`, `json`, `jsonb`,
@@ -117,6 +117,8 @@ name.
 | --- | --- | --- |
 | `now()` | `timestamptz` | no |
 | `current_date` | `date` | no |
+| `current_timestamp`, also with a precision | `timestamptz` | no |
+| `localtimestamp`, `localtime`, also with a precision | `timestamp`, `time` | no |
 | `gen_random_uuid()` | `uuid` | no |
 | `concat` | `text` | no |
 | `jsonb_build_object` | `jsonb` | no |
@@ -138,14 +140,14 @@ name.
 | `lag`, `lead`, `first_value`, `last_value`, with `OVER` | The type of the first argument | yes |
 
 - The arguments must be of types that PostgreSQL 16 accepts for the function.
-- `lower` and `upper` of a range return its bounds, and need a cast
-  to the type of the bounds, as in `lower(stay)::date AS first_day`.
+- `lower` and `upper` of a range or multirange of PostgreSQL, such as
+  `daterange`, return a bound, which is always nullable. For a range type of your
+  own, add a cast to the type of the bounds.
 - Without an alias, the result has the column name that PostgreSQL gives it, so
   `trim(name)` gives `btrim`.
 - A name with a schema, such as `pg_catalog.lower(name)`, needs a cast.
-- `current_timestamp` needs a cast.
-- An argument such as `total + 1` needs a cast, as in
-  `round((total * 1.19)::numeric, 2)`.
+- An argument can be an expression whose type sqlcj knows, as in
+  `round(total * 1.19, 2)`.
 - A function that returns `void`, such as `pg_notify`, needs a cast to `text`
   and an alias, in a `:one` query.
 

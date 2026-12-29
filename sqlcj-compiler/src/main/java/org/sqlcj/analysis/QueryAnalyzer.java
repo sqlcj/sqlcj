@@ -347,21 +347,31 @@ public final class QueryAnalyzer {
         Analysis analysis = new Analysis(
             parsedSql,
             schema,
-            placeholderResolver.toPlaceholders(parsedSql, schema)
+            placeholderResolver.toPlaceholders(parsedSql, schema),
+            new MissingTypes(select)
         );
 
-        return toReadQueryModel(
-            query,
-            analysis,
-            analyzePlainSelect(
-                select,
+        try {
+            return toReadQueryModel(
+                query,
                 analysis,
-                analyzeCommonTableExpressions(select.withClause(), analysis, List.of()),
-                true,
-                0,
-                null
-            )
-        );
+                analyzePlainSelect(
+                    select,
+                    analysis,
+                    analyzeCommonTableExpressions(select.withClause(), analysis, List.of()),
+                    true,
+                    0,
+                    null
+                )
+            );
+        } catch (RuntimeException e) {
+            if (analysis.missingTypes().isEmpty()) {
+                throw e;
+            }
+
+            // What fails after an item without a type may fail because of it.
+            throw analysis.missingTypes().rejection();
+        }
     }
 
     /**
@@ -1305,7 +1315,7 @@ public final class QueryAnalyzer {
     ) {
         ParsedSql parsedSql = analysis.parsedSql();
 
-        ResolvedOccurrences resolved = placeholderResolver.resolveOccurrences(parsedSql, analysis.placeholders());
+        ResolvedOccurrences resolved = placeholderResolver.resolveOccurrences(analysis);
 
         List<QueryParameter> occurrences = resolved.occurrences();
 

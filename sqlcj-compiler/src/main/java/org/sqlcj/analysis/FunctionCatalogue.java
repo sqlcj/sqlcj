@@ -38,11 +38,12 @@ import java.util.function.Predicate;
  * that the arguments of every other call are left to the rules of the
  * projection item they stand in.
  *
- * <p>The catalogue holds its functions in two readings: the functions it held
- * before the added ones, which {@link Reading#EARLIER} sees alone, and every
- * function it holds, which {@link Reading#ALL} sees. A caller reads a call in
- * the earlier reading first, so a call that states a result without the added
- * functions keeps exactly the result it stated without them.
+ * <p>The catalogue holds its functions in three readings: the functions it held
+ * before the added ones, which {@link Reading#EARLIER} sees alone, every
+ * function it holds, which {@link Reading#ALL} sees, and those over arguments
+ * that are expressions, which {@link Reading#INFERRED} sees. A caller reads a
+ * call in this order, so a call that states a result in one reading keeps
+ * exactly that result.
  */
 final class FunctionCatalogue {
 
@@ -176,6 +177,8 @@ final class FunctionCatalogue {
 
     private static final ResultType UUID = new ResultType(ColumnType.UUID);
 
+    private static final ResultType TIME = new ResultType(ColumnType.TIME);
+
     private static final ResultType TIMESTAMP = new ResultType(ColumnType.TIMESTAMP);
 
     private static final ResultType TIMESTAMP_WITH_TIME_ZONE = new ResultType(
@@ -250,6 +253,16 @@ final class FunctionCatalogue {
         "nullif", this::nulled,
         "current_date", arguments -> fixed(arguments, DATE),
         "extract", this::extracted
+    );
+
+    /**
+     * The rule of each current time the grammar writes as syntax of its own,
+     * which only the inferring reading sees.
+     */
+    private final Map<String, Rule> currentTimes = Map.of(
+        "current_timestamp", arguments -> fixed(arguments, TIMESTAMP_WITH_TIME_ZONE),
+        "localtimestamp", arguments -> fixed(arguments, TIMESTAMP),
+        "localtime", arguments -> fixed(arguments, TIME)
     );
 
     /**
@@ -433,7 +446,9 @@ final class FunctionCatalogue {
 
         return switch (form) {
             case PLAIN -> addedCalls.get(called);
-            case SYNTAX -> syntaxCalls.get(called);
+            case SYNTAX -> reading == Reading.INFERRED && currentTimes.containsKey(called)
+                ? currentTimes.get(called)
+                : syntaxCalls.get(called);
             case WINDOW, VARIADIC -> null;
         };
     }
@@ -1166,8 +1181,16 @@ final class FunctionCatalogue {
          */
         EARLIER,
 
-        /** Every function the catalogue holds. */
-        ALL
+        /** Every function the catalogue holds, but no current time. */
+        ALL,
+
+        /**
+         * Every function and every current time, over arguments that are
+         * expressions, such as {@code round(total * 1.19, 2)}. A caller reads a
+         * call in it last, so a call that states a result without it keeps
+         * exactly that result.
+         */
+        INFERRED
     }
 
     /** What one analyzed argument states about its type. */
