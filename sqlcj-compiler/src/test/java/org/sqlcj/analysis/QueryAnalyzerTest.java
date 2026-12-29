@@ -6128,6 +6128,31 @@ class QueryAnalyzerTest {
         );
     }
 
+    /** From PostgreSQL 18 on, a JSON null of a NOT NULL column is cast to NULL. */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "document::int|true",
+            "document::boolean|true",
+            "document::int::bigint|true",
+            "document::jsonb::numeric|true",
+            "abs(document::int)|true",
+            "abs(coalesce(document, '1')::int)|true",
+            "document::int = 1|true",
+            "document::text|false",
+            "document::jsonb|false",
+            "document::text::int|false",
+            "score::bigint|false",
+            "abs(score::bigint)|false"
+        }
+    )
+    void shouldReadACastOfAJsonNullAsNullable(String item, boolean nullable) {
+        QueryColumn column = expressionColumns("SELECT " + item + " AS v FROM items").get(0);
+
+        assertEquals(nullable, column.nullable());
+    }
+
     /**
      * An alias is the name written after the whole item, also where the item
      * ends with words the tree states no location for, such as the parentheses

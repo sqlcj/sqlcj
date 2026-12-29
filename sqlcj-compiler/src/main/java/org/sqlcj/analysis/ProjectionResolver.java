@@ -255,6 +255,21 @@ final class ProjectionResolver {
         ColumnType.INTERVAL, ColumnType.INTERVAL
     );
 
+    /**
+     * The types PostgreSQL casts a {@code jsonb} scalar to. From PostgreSQL 18
+     * on, such a cast of a JSON {@code null} is {@code NULL}, and every other
+     * cast writes the JSON as a text.
+     */
+    private static final Set<ColumnType> JSON_SCALAR_TYPES = Set.of(
+        ColumnType.BOOLEAN,
+        ColumnType.SMALLINT,
+        ColumnType.INTEGER,
+        ColumnType.BIGINT,
+        ColumnType.DECIMAL,
+        ColumnType.REAL,
+        ColumnType.DOUBLE_PRECISION
+    );
+
     /** The functions that read a bound of a range, beside changing the case of a text. */
     private static final Set<String> RANGE_BOUND_FUNCTIONS = Set.of("lower", "upper");
 
@@ -2871,7 +2886,11 @@ final class ProjectionResolver {
                 type.enumType(),
                 type.array(),
                 type.blankPadded(),
-                operandReadsNoNull(cast.arg(), analysis, scope, reading) && !isLeftOut(cast, scope)
+                operandReadsNoNull(cast.arg(), analysis, scope, reading)
+                    && !isLeftOut(cast, scope)
+                    && !readsJsonNull(cast, analysis.placeholders(), scope)
+                    && !(isJsonScalar(type)
+                        && isJsonbOperand(argumentFact(cast.arg(), analysis, scope, false, reading, false)))
             );
         }
 
@@ -2978,7 +2997,7 @@ final class ProjectionResolver {
         FunctionCatalogue.Reading reading
     ) {
         return argumentFact(operand, analysis, scope, false, reading, false).nonNull()
-            || readsNoNull(operand, scope);
+            || readsNoNull(operand, analysis.placeholders(), scope);
     }
 
     /**
@@ -3262,7 +3281,7 @@ final class ProjectionResolver {
         return new org.sqlcj.schema.Column(
             name,
             type.type(),
-            !readsNoNull(cast.arg(), scope),
+            readsJsonNull(cast, placeholders, scope) || !readsNoNull(cast.arg(), placeholders, scope),
             null,
             type.enumType(),
             type.array(),
@@ -3293,7 +3312,7 @@ final class ProjectionResolver {
      * <p>A cast of such an operand reads no {@code NULL} either, so a cast
      * chain is read through to the operand it finally casts.
      */
-    private boolean readsNoNull(Node operand, Scope scope) {
+    private boolean readsNoNull(Node operand, Placeholders placeholders, Scope scope) {
         ColumnRef column = analyzer.sources.directColumn(operand);
 
         if (column != null) {
@@ -3314,7 +3333,42 @@ final class ProjectionResolver {
 
         return operand instanceof TypeCast cast
             && !isLeftOut(cast, scope)
-            && readsNoNull(cast.arg(), scope);
+            && !readsJsonNull(cast, placeholders, scope)
+            && readsNoNull(cast.arg(), placeholders, scope);
+    }
+
+    /**
+     * Reports whether one cast may read a JSON {@code null}, which is a value of
+     * a {@code NOT NULL} column, as {@code NULL}: a cast of a {@code jsonb}
+     * column, or of a cast to {@code jsonb}, to one of {@link #JSON_SCALAR_TYPES}.
+     */
+    private boolean readsJsonNull(TypeCast cast, Placeholders placeholders, Scope scope) {
+        ColumnTypeMapping.MappedType target = placeholders.castType(cast);
+
+        if (!isJsonScalar(target)) {
+            return false;
+        }
+
+        ColumnRef column = analyzer.sources.directColumn(cast.arg());
+
+        if (column != null) {
+            return analyzer.sources.lookupColumn(column, scope)
+                .filter(resolved -> resolved.column().type() == ColumnType.JSONB)
+                .filter(resolved -> !resolved.column().array())
+                .isPresent();
+        }
+
+        if (!(cast.arg() instanceof TypeCast inner)) {
+            return false;
+        }
+
+        ColumnTypeMapping.MappedType source = placeholders.castType(inner);
+
+        return source.type() == ColumnType.JSONB && !source.array();
+    }
+
+    private static boolean isJsonScalar(ColumnTypeMapping.MappedType type) {
+        return !type.array() && type.type() != null && JSON_SCALAR_TYPES.contains(type.type());
     }
 
     /**

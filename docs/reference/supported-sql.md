@@ -83,7 +83,8 @@ GROUP BY id;
 ```
 
 A cast result can be null, with two exceptions: a cast of `count(...)`, and a
-cast of a column that is never null.
+cast of a column that is never null. A cast of `jsonb` to a number or a `boolean`
+can always be null, because PostgreSQL 18 casts a JSON `null` to `NULL`.
 
 ### Aggregates
 
