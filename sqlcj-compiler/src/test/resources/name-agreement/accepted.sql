@@ -31,6 +31,7 @@ SELECT lower(name) AS label FROM users GROUP BY label;
 SELECT upper(name) AS id, id AS id FROM users GROUP BY id, name;
 SELECT upper(name) FROM users ORDER BY upper;
 SELECT s.int4, s."?column?" FROM (SELECT 1::int4, 1 + 1) s;
+-- since: 16
 SELECT s.xmlelement, s.json_array FROM (SELECT xmlelement(name a), json_array(1)) s;
 SELECT *, name FROM users ORDER BY name;
 SELECT id AS k FROM users UNION SELECT id FROM orders ORDER BY k;
@@ -141,3 +142,8 @@ DELETE FROM users WHERE CURRENT OF any_cursor;
 SELECT (u).name, (home).city FROM users u;
 SELECT (u).* FROM users u ORDER BY name;
 SELECT name, name::text AS name FROM users ORDER BY name;
+
+-- since: 18
+UPDATE users SET name = 'a' RETURNING old.name;
+-- since: 18
+DELETE FROM users RETURNING new.name;

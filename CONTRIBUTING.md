@@ -44,6 +44,12 @@ does, to make them fail instead of skip:
 mvn -Dsqlcj.test.requireDocker=true test
 ```
 
+To run them on another PostgreSQL version, name its major version:
+
+```bash
+mvn -Dsqlcj.test.requireDocker=true -Dsqlcj.test.postgresVersion=18 test
+```
+
 The Maven plugin's integration projects run under the invoker, in the `verify`
 phase rather than in `test`:
 

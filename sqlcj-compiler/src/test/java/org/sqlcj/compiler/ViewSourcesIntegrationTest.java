@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.sqlcj.TestPostgres;
 import org.sqlcj.config.Config;
 import org.sqlcj.config.JavaConfig;
 import org.sqlcj.config.SqlConfig;
@@ -13,7 +14,6 @@ import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
 import javax.sql.DataSource;
@@ -126,9 +126,7 @@ class ViewSourcesIntegrationTest {
      */
     @BeforeAll
     static void migrateAndDump() throws Exception {
-        postgres = new PostgreSQLContainer<>(
-            DockerImageName.parse("postgres:16-alpine")
-        );
+        postgres = new PostgreSQLContainer<>(TestPostgres.IMAGE);
 
         postgres.start();
 
