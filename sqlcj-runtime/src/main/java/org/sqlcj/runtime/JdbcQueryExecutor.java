@@ -90,9 +90,12 @@ import java.util.Optional;
  * <ul>
  * <li>On a connection obtained from the {@link DataSource} in auto-commit mode
  * the batch is one transaction: auto-commit is disabled for it, a successful
- * batch is committed, a failed one is rolled back, and auto-commit is restored
- * only after a successful commit or rollback, because changing it during an
- * open transaction commits that transaction.</li>
+ * batch is committed, one that fails, at its commit too, is rolled back, and
+ * auto-commit is restored only after a successful commit or rollback, because
+ * changing it during an open transaction commits that transaction. When the
+ * rollback fails or auto-commit cannot be restored, the connection is aborted
+ * before it is closed, so a pool cannot hand it out again in an unknown
+ * state.</li>
  * <li>A connection the {@link DataSource} hands out with auto-commit already
  * disabled is in a transaction of its own, so the batch takes part in it and is
  * never committed, rolled back, or reconfigured.</li>
@@ -343,21 +346,17 @@ public final class JdbcQueryExecutor implements QueryExecutor {
 
             try {
                 counts = addAndExecuteBatch(acquired, sql, batch);
+
+                if (autoCommitDisabled) {
+                    acquired.commit();
+
+                    restoreAutoCommit = true;
+                }
             } catch (SQLException e) {
                 failure = translate(failureMessage, e);
 
                 if (autoCommitDisabled) {
                     restoreAutoCommit = rollBack(acquired, failureMessage, failure);
-                }
-            }
-
-            if (failure == null && autoCommitDisabled) {
-                try {
-                    acquired.commit();
-
-                    restoreAutoCommit = true;
-                } catch (SQLException e) {
-                    failure = translate(failureMessage, e);
                 }
             }
         } catch (SQLException e) {
@@ -437,7 +436,7 @@ public final class JdbcQueryExecutor implements QueryExecutor {
      * Rolls the failed batch back, attaching a rollback failure to the pending
      * {@code failure} as suppressed, and reports whether the rollback
      * succeeded, because a failed rollback leaves a transaction the restore of
-     * auto-commit would commit.
+     * auto-commit would commit. A connection whose rollback failed is aborted.
      */
     private boolean rollBack(
         Connection target,
@@ -451,7 +450,22 @@ public final class JdbcQueryExecutor implements QueryExecutor {
         } catch (SQLException e) {
             failure.addSuppressed(new QueryExecutionException(failureMessage, e));
 
+            abort(target, failureMessage, failure);
+
             return false;
+        }
+    }
+
+    /**
+     * Ends the physical connection, so that closing it afterwards cannot give a
+     * pool a usable connection in an unknown state. A failure to do so is
+     * attached to the pending {@code failure} as suppressed.
+     */
+    private static void abort(Connection target, String failureMessage, Throwable failure) {
+        try {
+            target.abort(Runnable::run);
+        } catch (SQLException e) {
+            failure.addSuppressed(new QueryExecutionException(failureMessage, e));
         }
     }
 
@@ -459,7 +473,8 @@ public final class JdbcQueryExecutor implements QueryExecutor {
      * Restores auto-commit when asked and always closes the connection,
      * returning the pending {@code failure} with a failure of either step
      * attached to it as suppressed, that failure itself when none was pending,
-     * or {@code null} when nothing failed.
+     * or {@code null} when nothing failed. A connection whose auto-commit cannot
+     * be restored is aborted before it is closed.
      */
     private @Nullable QueryExecutionException release(
         Connection target,
@@ -474,6 +489,8 @@ public final class JdbcQueryExecutor implements QueryExecutor {
                 target.setAutoCommit(true);
             } catch (SQLException e) {
                 pending = attach(pending, failureMessage, e);
+
+                abort(target, failureMessage, pending);
             }
         }
 
