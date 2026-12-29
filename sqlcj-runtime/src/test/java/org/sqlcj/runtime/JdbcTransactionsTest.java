@@ -550,9 +550,9 @@ class JdbcTransactionsTest {
     }
 
     /**
-     * A commit that fails raises a {@link TransactionException}, leaves
-     * auto-commit untouched so that the restore cannot commit the open
-     * transaction, and still closes the connection, which discards the work.
+     * A commit that fails raises a {@link TransactionException}. The
+     * transaction is rolled back before auto-commit is restored, so that the
+     * restore cannot commit it, and the connection is closed.
      */
     @Test
     void shouldFailWhenTheCommitFails() throws SQLException {
@@ -575,7 +575,7 @@ class JdbcTransactionsTest {
         assertEquals(List.of(), names());
 
         assertEquals(
-            List.of("getConnection", "setAutoCommit(false)", "commit", "close"),
+            List.of("getConnection", "setAutoCommit(false)", "commit", "rollback", "setAutoCommit(true)", "close"),
             recorder.calls
         );
 
@@ -587,8 +587,7 @@ class JdbcTransactionsTest {
      * instead, so a serialization failure and a deadlock PostgreSQL reports at
      * the {@code COMMIT} are caught exactly as one a statement reported, and a
      * constraint PostgreSQL checked at the commit is a constraint violation.
-     * The message, the cause, and the auto-commit and closing behavior of a
-     * failed commit are unchanged.
+     * The message, the cause, and the cleanup are those of any failed commit.
      */
     @Test
     void shouldRaiseTheMappedExceptionOfACommitFailure() throws SQLException {
@@ -620,7 +619,7 @@ class JdbcTransactionsTest {
             assertEquals(List.of(), names());
 
             assertEquals(
-                List.of("getConnection", "setAutoCommit(false)", "commit", "close"),
+                List.of("getConnection", "setAutoCommit(false)", "commit", "rollback", "setAutoCommit(true)", "close"),
                 recorder.calls
             );
 
@@ -718,9 +717,9 @@ class JdbcTransactionsTest {
 
     /**
      * A rollback that fails is attached to the callback's failure as a
-     * suppressed {@link TransactionException}, and auto-commit is left
-     * untouched so that the restore cannot commit the work the rollback failed
-     * to discard.
+     * suppressed {@link TransactionException}. Auto-commit is left untouched so
+     * that the restore cannot commit the work the rollback failed to discard,
+     * and the connection is aborted.
      */
     @Test
     void shouldAttachARollbackFailureToTheCallbackFailure() throws SQLException {
@@ -756,7 +755,7 @@ class JdbcTransactionsTest {
         assertEquals(List.of(), names());
 
         assertEquals(
-            List.of("getConnection", "setAutoCommit(false)", "rollback", "close"),
+            List.of("getConnection", "setAutoCommit(false)", "rollback", "abort", "close"),
             recorder.calls
         );
 
@@ -766,7 +765,7 @@ class JdbcTransactionsTest {
     /**
      * Auto-commit that cannot be restored after a successful commit raises a
      * {@link TransactionException} naming the release, and the connection is
-     * closed all the same.
+     * aborted and closed.
      */
     @Test
     void shouldFailWhenAutoCommitCannotBeRestored() throws SQLException {
@@ -789,7 +788,7 @@ class JdbcTransactionsTest {
         assertEquals(List.of("Alice"), names());
 
         assertEquals(
-            List.of("getConnection", "setAutoCommit(false)", "commit", "setAutoCommit(true)", "close"),
+            List.of("getConnection", "setAutoCommit(false)", "commit", "setAutoCommit(true)", "abort", "close"),
             recorder.calls
         );
 
@@ -853,7 +852,7 @@ class JdbcTransactionsTest {
         assertSame(closeCause, suppressed.getCause());
 
         assertEquals(
-            List.of("getConnection", "setAutoCommit(false)", "commit", "close"),
+            List.of("getConnection", "setAutoCommit(false)", "commit", "rollback", "setAutoCommit(true)", "close"),
             pendingRecorder.calls
         );
 
@@ -881,6 +880,28 @@ class JdbcTransactionsTest {
             List.of("getConnection", "commit", "close"),
             recorder.calls
         );
+
+        recorder.assertOneClosedConnection();
+    }
+
+    /**
+     * Auto-commit that was already disabled stays disabled after a failed
+     * commit too. The transaction is still rolled back.
+     */
+    @Test
+    void shouldNotEnableAutoCommitThatWasDisabledBeforeAFailedCommit() throws SQLException {
+        TransactionRecorder recorder = new TransactionRecorder(dataSource)
+            .handingOutConnectionsWithoutAutoCommit()
+            .failing("commit", new SQLException("cannot commit"));
+
+        assertThrows(
+            TransactionException.class,
+            () -> new JdbcTransactions(recorder.dataSource())
+                .useTransaction(transaction -> insert(transaction.connection(), 1L, "Alice"))
+        );
+
+        assertEquals(List.of(), names());
+        assertEquals(List.of("getConnection", "commit", "rollback", "close"), recorder.calls);
 
         recorder.assertOneClosedConnection();
     }
@@ -964,54 +985,21 @@ class JdbcTransactionsTest {
     }
 
     /**
-     * With an option, a failed commit is rolled back before auto-commit is
-     * restored, and the conflict keeps its type.
+     * A connection that cannot be cleaned up is aborted before it is closed.
+     * Every failure is reported, also that of the abort.
      */
     @Test
-    void shouldRestoreAutoCommitAfterAFailedCommitWithOptions() throws SQLException {
-        SQLException cause = new SQLException("cannot commit", "40001");
-
-        TransactionRecorder recorder = new TransactionRecorder(dataSource)
-            .recordingStatements()
-            .failing("commit", cause);
-
-        TransactionConflictException failure = assertThrows(
-            TransactionConflictException.class,
-            () -> new JdbcTransactions(recorder.dataSource())
-                .withIsolation(IsolationLevel.SERIALIZABLE)
-                .useTransaction(transaction -> insert(transaction.connection(), 1L, "Alice"))
-        );
-
-        assertSame(cause, failure.getCause());
-        assertEquals(0, failure.getSuppressed().length);
-        assertEquals(List.of(), names());
-
-        assertEquals(
-            List.of("commit", "rollback", "setAutoCommit(true)", "close"),
-            recorder.calls.subList(3, recorder.calls.size())
-        );
-
-        recorder.assertOneClosedConnection();
-    }
-
-    /**
-     * With an option, a connection that cannot be cleaned up is aborted before
-     * it is closed. Every failure is reported, also that of the abort.
-     */
-    @Test
-    void shouldAbortAConnectionWithOptionsThatCannotBeCleanedUp() throws SQLException {
+    void shouldAbortAConnectionThatCannotBeCleanedUp() throws SQLException {
         SQLException abortCause = new SQLException("cannot abort");
         SQLException restoreCause = new SQLException("cannot restore");
 
         TransactionRecorder restoring = new TransactionRecorder(dataSource)
-            .recordingStatements()
             .failing("setAutoCommit(true)", restoreCause)
             .failing("abort", abortCause);
 
         TransactionException restoreFailure = assertThrows(
             TransactionException.class,
             () -> new JdbcTransactions(restoring.dataSource())
-                .readOnly()
                 .useTransaction(transaction -> {
                 })
         );
@@ -1021,21 +1009,19 @@ class JdbcTransactionsTest {
         assertSame(abortCause, restoreFailure.getSuppressed()[0].getCause());
         assertEquals(
             List.of("commit", "setAutoCommit(true)", "abort", "close"),
-            restoring.calls.subList(3, restoring.calls.size())
+            restoring.calls.subList(2, restoring.calls.size())
         );
 
         SQLException commitCause = new SQLException("cannot commit");
         SQLException rollbackCause = new SQLException("cannot roll back");
 
         TransactionRecorder rollingBack = new TransactionRecorder(dataSource)
-            .recordingStatements()
             .failing("commit", commitCause)
             .failing("rollback", rollbackCause);
 
         TransactionException commitFailure = assertThrows(
             TransactionException.class,
             () -> new JdbcTransactions(rollingBack.dataSource())
-                .readOnly()
                 .useTransaction(transaction -> {
                 })
         );
@@ -1045,7 +1031,7 @@ class JdbcTransactionsTest {
         assertSame(rollbackCause, commitFailure.getSuppressed()[0].getCause());
         assertEquals(
             List.of("commit", "rollback", "abort", "close"),
-            rollingBack.calls.subList(3, rollingBack.calls.size())
+            rollingBack.calls.subList(2, rollingBack.calls.size())
         );
     }
 

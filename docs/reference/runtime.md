@@ -55,13 +55,17 @@ UsersRow user = transactions.inTransaction(transaction -> {
 - The callback is a `TransactionCallback`, or a `TransactionConsumer` for
   `useTransaction`. It gets a `JdbcTransaction`.
 - If the callback throws, the transaction is rolled back, and you get the same
-  exception. If the rollback fails too, that failure is a suppressed exception
-  of yours.
+  exception.
 - Create the repositories in the callback, from `transaction.executor()`. A
   repository from outside does not take part in the transaction.
 - For plain JDBC, use `transaction.connection()`. Do not commit, roll back, or
   close it, and do not use it after the callback.
 - A transaction inside another one is independent and has its own connection.
+- If the commit fails, sqlcj rolls back. After each transaction, it turns
+  auto-commit on again, but only if it was on before.
+- If a rollback or turning on auto-commit fails, sqlcj ends the connection, so
+  that a pool cannot use it again. You get that failure as a suppressed
+  exception, or as a `TransactionException` if nothing else failed.
 - For a savepoint, manage a connection yourself and use
   `new JdbcQueryExecutor(connection)`.
 
@@ -83,11 +87,6 @@ the old one does not change.
 - A conflict is a `TransactionConflictException`, from a statement or from the
   commit. sqlcj does not run the transaction again;
   [your code can](../guides/transactions.md#run-it-again-after-a-conflict).
-- With an option, a failed commit is followed by a rollback, and auto-commit is
-  turned on again if it was on before. If a rollback or turning on auto-commit
-  fails, sqlcj ends the connection, so that a pool cannot use it again. You get
-  that failure as a suppressed exception, or as a `TransactionException` if
-  nothing else failed.
 
 In a Spring application, use `@Transactional` instead; see
 [Spring Boot](../guides/spring-boot.md#use-a-transaction).
