@@ -15,6 +15,7 @@ import org.springframework.orm.jpa.SharedEntityManagerCreator;
 import org.springframework.orm.jpa.persistenceunit.PersistenceManagedTypes;
 import org.springframework.orm.jpa.vendor.HibernateJpaVendorAdapter;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.sqlcj.TestPostgres;
 import org.sqlcj.config.Config;
 import org.sqlcj.config.JavaConfig;
 import org.sqlcj.config.SqlConfig;
@@ -22,7 +23,6 @@ import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.sqlcj.runtime.QueryExecutor;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityManager;
@@ -146,9 +146,7 @@ class SpringTransactionIntegrationTest {
      */
     @BeforeAll
     static void startPostgresAndBuildFixtures() throws Exception {
-        postgres = new PostgreSQLContainer<>(
-            DockerImageName.parse("postgres:16-alpine")
-        );
+        postgres = new PostgreSQLContainer<>(TestPostgres.IMAGE);
 
         postgres.start();
 

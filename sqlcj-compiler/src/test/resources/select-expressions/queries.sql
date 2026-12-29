@@ -16,13 +16,16 @@ SELECT 1                     AS small,
        100000000000000000000 AS huge,
        1.5                   AS fraction,
        1e3                   AS exponent,
-       0x80000000            AS hexadecimal,
-       5_000_000_000         AS separated,
        -1                    AS negative,
        -2147483648           AS least_integer,
        'x'                   AS text_value,
        true                  AS yes,
        false                 AS no;
+
+-- name: SelectNewerLiterals :one
+-- PostgreSQL 15 rejects these two spellings, which PostgreSQL 16 added.
+SELECT 0x80000000    AS hexadecimal,
+       5_000_000_000 AS separated;
 
 -- name: CheckItems :many
 SELECT score > 0                      AS positive,

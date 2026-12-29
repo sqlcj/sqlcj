@@ -107,6 +107,11 @@ public abstract class PostgresApplicationScenarios {
      */
     private static final String REQUIRE_DOCKER_PROPERTY = "sqlcj.test.requireDocker";
 
+    /** The database image, which {@code -Dsqlcj.test.postgresVersion} moves to another version. */
+    private static final DockerImageName POSTGRES = DockerImageName.parse(
+        "postgres:" + Integer.getInteger("sqlcj.test.postgresVersion", 16) + "-alpine"
+    );
+
     /**
      * The configured package of the generated code, below the application's.
      * The repositories themselves are generated into its {@code repositories}
@@ -299,7 +304,7 @@ public abstract class PostgresApplicationScenarios {
      */
     @BeforeAll
     void startDatabaseAndApplication() throws Exception {
-        postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
+        postgres = new PostgreSQLContainer<>(POSTGRES);
 
         postgres.start();
 

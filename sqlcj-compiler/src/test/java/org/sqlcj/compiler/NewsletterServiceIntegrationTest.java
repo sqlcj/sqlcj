@@ -13,6 +13,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.sqlcj.TestPostgres;
 import org.sqlcj.config.Config;
 import org.sqlcj.config.JavaConfig;
 import org.sqlcj.config.SqlConfig;
@@ -24,7 +25,6 @@ import org.sqlcj.runtime.exception.TransactionConflictException;
 import org.sqlcj.runtime.exception.UniqueViolationException;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import javax.sql.DataSource;
 import javax.tools.JavaCompiler;
@@ -162,9 +162,7 @@ class NewsletterServiceIntegrationTest {
      */
     @BeforeAll
     static void startPostgresAndBuildFixtures() throws Exception {
-        postgres = new PostgreSQLContainer<>(
-            DockerImageName.parse("postgres:16-alpine")
-        );
+        postgres = new PostgreSQLContainer<>(TestPostgres.IMAGE);
 
         postgres.start();
 

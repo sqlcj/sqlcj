@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.sqlcj.TestPostgres;
 import org.sqlcj.config.Config;
 import org.sqlcj.config.JavaConfig;
 import org.sqlcj.config.SqlConfig;
@@ -16,7 +17,6 @@ import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
 import javax.sql.DataSource;
@@ -133,7 +133,7 @@ class SelectExpressionsIntegrationTest {
      */
     @BeforeAll
     static void migrateAndGenerate() throws Exception {
-        postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
+        postgres = new PostgreSQLContainer<>(TestPostgres.IMAGE);
 
         postgres.start();
 
@@ -262,6 +262,11 @@ class SelectExpressionsIntegrationTest {
         try (Connection connection = dataSource.getConnection()) {
             for (Map.Entry<String, String> statement : statements.entrySet()) {
                 String queryName = statement.getKey();
+
+                if (queryName.equals("SelectNewerLiterals") && TestPostgres.VERSION < 16) {
+                    continue;
+                }
+
                 List<ExpectedColumn> columns = EXPECTED_RESULTS.get(queryName);
 
                 assertEquals(
@@ -293,7 +298,7 @@ class SelectExpressionsIntegrationTest {
             Object literals = invoke(repository, "selectLiterals");
 
             assertEquals(
-                "1 3000000000 100000000000000000000 1.5 1000 2147483648 5000000000"
+                "1 3000000000 100000000000000000000 1.5 1000"
                     + " -1 -2147483648 x true false",
                 values(
                     literals,
@@ -302,8 +307,6 @@ class SelectExpressionsIntegrationTest {
                     "huge",
                     "fraction",
                     "exponent",
-                    "hexadecimal",
-                    "separated",
                     "negative",
                     "leastInteger",
                     "textValue",
@@ -312,6 +315,13 @@ class SelectExpressionsIntegrationTest {
                 ),
                 "each literal reads the value PostgreSQL reads it as"
             );
+
+            if (TestPostgres.VERSION >= 16) {
+                assertEquals(
+                    "2147483648 5000000000",
+                    values(invoke(repository, "selectNewerLiterals"), "hexadecimal", "separated")
+                );
+            }
 
             assertEquals(
                 List.of(
@@ -609,13 +619,19 @@ class SelectExpressionsIntegrationTest {
                 new ExpectedColumn("huge", "BigDecimal", false, "huge", "numeric"),
                 new ExpectedColumn("fraction", "BigDecimal", false, "fraction", "numeric"),
                 new ExpectedColumn("exponent", "BigDecimal", false, "exponent", "numeric"),
-                new ExpectedColumn("hexadecimal", "Long", false, "hexadecimal", "int8"),
-                new ExpectedColumn("separated", "Long", false, "separated", "int8"),
                 new ExpectedColumn("negative", "Integer", false, "negative", "int4"),
                 new ExpectedColumn("leastInteger", "Integer", false, "least_integer", "int4"),
                 new ExpectedColumn("textValue", "String", false, "text_value", "text"),
                 new ExpectedColumn("yes", "Boolean", false, "yes", "bool"),
                 new ExpectedColumn("no", "Boolean", false, "no", "bool")
+            )
+        );
+
+        results.put(
+            "SelectNewerLiterals",
+            List.of(
+                new ExpectedColumn("hexadecimal", "Long", false, "hexadecimal", "int8"),
+                new ExpectedColumn("separated", "Long", false, "separated", "int8")
             )
         );
 

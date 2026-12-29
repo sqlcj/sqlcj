@@ -10,6 +10,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.sqlcj.TestPostgres;
 import org.sqlcj.runtime.IsolationLevel;
 import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.sqlcj.runtime.JdbcTransactions;
@@ -19,7 +20,6 @@ import org.sqlcj.runtime.exception.TransactionConflictException;
 import org.sqlcj.runtime.exception.TransactionException;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;
@@ -70,7 +70,7 @@ class TransactionOptionsIntegrationTest {
 
     @BeforeAll
     static void startPostgres() {
-        postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
+        postgres = new PostgreSQLContainer<>(TestPostgres.IMAGE);
 
         postgres.start();
 

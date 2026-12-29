@@ -9,6 +9,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.sqlcj.TestPostgres;
 import org.sqlcj.config.Config;
 import org.sqlcj.config.JavaConfig;
 import org.sqlcj.config.SqlConfig;
@@ -206,9 +207,7 @@ class ReferenceServiceIntegrationTest {
     /** Starts the shared database, migrates it, and dumps its schema. */
     @BeforeAll
     static void startPostgres() throws Exception {
-        postgres = new PostgreSQLContainer<>(
-            DockerImageName.parse("postgres:16-alpine")
-        );
+        postgres = new PostgreSQLContainer<>(TestPostgres.IMAGE);
 
         postgres.start();
 

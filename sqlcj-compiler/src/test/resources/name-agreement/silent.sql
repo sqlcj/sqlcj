@@ -53,5 +53,7 @@ SELECT id FROM "PUBLIC".users;
 SELECT "PUBLIC".users.id FROM public.users;
 
 -- silent: the row before or after a write, which PostgreSQL 18 has
+-- until: 17
 UPDATE users SET name = 'a' RETURNING old.name;
+-- until: 17
 DELETE FROM users RETURNING new.name;

@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.sqlcj.TestPostgres;
 import org.sqlcj.compiler.SqlcjCompiler;
 import org.sqlcj.config.Config;
 import org.sqlcj.config.JavaConfig;
@@ -16,7 +17,6 @@ import org.sqlcj.schema.parser.DdlSchemaParser;
 import org.sqlcj.schema.parser.SchemaParseException;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import javax.sql.DataSource;
 import javax.tools.JavaCompiler;
@@ -761,7 +761,7 @@ class KeywordNamesIntegrationTest {
             return;
         }
 
-        postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
+        postgres = new PostgreSQLContainer<>(TestPostgres.IMAGE);
 
         postgres.start();
 

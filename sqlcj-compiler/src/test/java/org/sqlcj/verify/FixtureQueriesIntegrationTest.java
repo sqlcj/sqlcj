@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.sqlcj.TestPostgres;
 import org.sqlcj.compiler.CompilationException;
 import org.sqlcj.compiler.SchemaFile;
 import org.sqlcj.compiler.Source;
@@ -19,7 +20,6 @@ import org.sqlcj.schema.Schema;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
 import java.io.IOException;
@@ -33,6 +33,7 @@ import java.util.TreeSet;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Proves that every query file of sqlcj's own fixtures and example projects
@@ -98,7 +99,7 @@ class FixtureQueriesIntegrationTest {
 
     @BeforeAll
     static void start() {
-        postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
+        postgres = new PostgreSQLContainer<>(TestPostgres.IMAGE);
 
         postgres.start();
     }
@@ -116,7 +117,18 @@ class FixtureQueriesIntegrationTest {
         String database = migrate(fixture);
         String before = dump(database);
 
-        assertEquals("", String.join("\n", verify(fixture, database)), "Findings of " + fixture);
+        List<String> findings = verify(fixture, database);
+
+        if (TestPostgres.VERSION < 16 && fixture.name().equals("select-expressions/schema.sql")) {
+            assertEquals(1, findings.size(), "Findings of " + fixture);
+            assertTrue(
+                findings.get(0).contains("'SelectNewerLiterals': PostgreSQL rejects it"),
+                findings.get(0)
+            );
+        } else {
+            assertEquals("", String.join("\n", findings), "Findings of " + fixture);
+        }
+
         assertEquals(before, dump(database), "The database of " + fixture);
     }
 

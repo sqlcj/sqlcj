@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.postgresql.util.PSQLException;
+import org.sqlcj.TestPostgres;
 import org.sqlcj.runtime.ConstraintNameReader;
 import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.sqlcj.runtime.QueryExecutor;
@@ -17,7 +18,6 @@ import org.sqlcj.runtime.exception.NotNullViolationException;
 import org.sqlcj.runtime.exception.UniqueViolationException;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import java.sql.Connection;
 import java.sql.Statement;
@@ -76,7 +76,7 @@ class ConstraintNameIntegrationTest {
 
     @BeforeAll
     static void createSchema() throws Exception {
-        postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
+        postgres = new PostgreSQLContainer<>(TestPostgres.IMAGE);
 
         postgres.start();
 

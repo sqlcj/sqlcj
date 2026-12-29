@@ -38,6 +38,11 @@ class VerifyMojoTest {
     /** Turns an unavailable Docker into a failure, as in continuous integration. */
     private static final String REQUIRE_DOCKER_PROPERTY = "sqlcj.test.requireDocker";
 
+    /** The database image, which {@code -Dsqlcj.test.postgresVersion} moves to another version. */
+    private static final DockerImageName POSTGRES = DockerImageName.parse(
+        "postgres:" + Integer.getInteger("sqlcj.test.postgresVersion", 16) + "-alpine"
+    );
+
     private static final String SCHEMA = "CREATE TABLE users (id BIGINT NOT NULL, name TEXT);\n";
 
     /** A port that nothing listens on. */
@@ -112,7 +117,7 @@ class VerifyMojoTest {
     @Test
     @EnabledIf("dockerAvailable")
     void shouldVerifyAMigratedDatabase() throws Exception {
-        try (PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"))) {
+        try (PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(POSTGRES)) {
             postgres.start();
 
             execute(postgres, SCHEMA);

@@ -17,13 +17,29 @@ concurrency:
 
 jobs:
   test:
-    name: Maven test on Java ${{ matrix.java-version }}
+    name: Maven test on Java ${{ matrix.java-version }}${{ matrix.name-suffix }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        java-version: ["17", "21"]
+        # Each run covers one PostgreSQL version, so that every supported
+        # version is tested without testing every pair. The branch rules
+        # require some of these jobs by name, so a suffix names only the runs
+        # that repeat a Java version.
+        include:
+          - java-version: "17"
+            postgres-version: "15"
+          - java-version: "21"
+            postgres-version: "16"
+          - java-version: "25"
+            postgres-version: "19"
+          - java-version: "21"
+            postgres-version: "17"
+            name-suffix: " and PostgreSQL 17"
+          - java-version: "21"
+            postgres-version: "18"
+            name-suffix: " and PostgreSQL 18"
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -38,8 +54,12 @@ jobs:
           cache: maven
           cache-dependency-path: pom.xml
 
-      - name: Run tests
-        run: mvn --batch-mode --no-transfer-progress -Dsqlcj.test.requireDocker=true test
+      - name: Run tests on PostgreSQL ${{ matrix.postgres-version }}
+        run: >-
+          mvn --batch-mode --no-transfer-progress
+          -Dsqlcj.test.requireDocker=true
+          -Dsqlcj.test.postgresVersion=${{ matrix.postgres-version }}
+          test
 
   integration:
     name: Maven plugin integration tests on Maven ${{ matrix.maven-version }} and Java ${{ matrix.java-version }}
