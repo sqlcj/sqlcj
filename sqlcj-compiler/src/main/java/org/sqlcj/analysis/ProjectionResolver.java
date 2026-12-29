@@ -664,7 +664,7 @@ final class ProjectionResolver {
      * cast, an aliased JSON path that reads {@code text}, an aliased
      * {@code unnest} of an array column, an aliased literal or boolean
      * expression, or an aliased {@code ||} of text, {@code jsonb} element
-     * access, {@code CASE}, or scalar subquery. Every other item is a computed
+     * access, arithmetic expression, {@code CASE}, or scalar subquery. Every other item is a computed
      * projection, which a cast states the type of.
      *
      * <p>A {@code COUNT} written with {@code FILTER (WHERE ...)}, which the
@@ -759,7 +759,7 @@ final class ProjectionResolver {
             );
         }
 
-        if (expression instanceof FuncCall function && isPlainCall(function)) {
+        if (expression instanceof FuncCall function && (isPlainCall(function) || isWindowCall(function))) {
             org.sqlcj.schema.Column aggregate = aggregateColumn(
                 function,
                 alias,
@@ -767,7 +767,7 @@ final class ProjectionResolver {
                 namesResultColumns
             );
 
-            if (aggregate == null) {
+            if (aggregate == null && isPlainCall(function)) {
                 aggregate = arrayAggregateColumn(
                     function,
                     alias,
@@ -936,6 +936,16 @@ final class ProjectionResolver {
     }
 
     /**
+     * Reports whether one call writes an {@code OVER} window and no
+     * {@code FILTER} condition. An aggregate written so keeps the type and the
+     * nullness of its plain call, because a window without rows counts
+     * {@code 0} and reads every other aggregate as {@code NULL}.
+     */
+    private boolean isWindowCall(FuncCall function) {
+        return function.aggFilter() == null && function.over() != null;
+    }
+
+    /**
      * Reports whether one call writes a {@code FILTER} condition and no
      * {@code OVER} window, which is the filtered form of an aggregate.
      */
@@ -1025,10 +1035,10 @@ final class ProjectionResolver {
      * <p>A typed aggregate is an unqualified case-insensitive {@code COUNT},
      * {@code MIN}, {@code MAX}, {@code SUM}, or {@code AVG} of exactly one
      * argument, written with or without {@code DISTINCT} or {@code ALL}, so a
-     * qualified name such as {@code pg_catalog.count(*)}, another function, and
-     * the {@code FILTER} and {@code OVER} forms, which the parser reports as
-     * expressions of their own, are typed by no rule here; a filtered
-     * {@code COUNT} is typed by {@link #filteredCountColumn} instead.
+     * qualified name such as {@code pg_catalog.count(*)} and another function
+     * are typed by no rule here. A caller decides which calls it hands over: a
+     * projected one may write {@code OVER}, and a filtered {@code COUNT} is
+     * typed by {@link #filteredCountColumn} instead.
      *
      * <p>A typed aggregate names its own result column, so it needs no alias:
      * the column takes the alias the query writes, and the name PostgreSQL
@@ -1953,8 +1963,8 @@ final class ProjectionResolver {
 
     /**
      * Resolves one projected item this subset types from what the expressions
-     * inside it state — a {@code ||} of text, a {@code jsonb} element access, a
-     * {@code CASE}, or a scalar subquery — into its single result column, and
+     * inside it state — a {@code ||} of text, a {@code jsonb} element access,
+     * arithmetic, a {@code CASE}, or a scalar subquery — into its single result column, and
      * reports {@code null} for every other expression and for one of these forms
      * whose own parts state no type, which the computed-projection rejection
      * then names as the query writes it.
@@ -2007,9 +2017,9 @@ final class ProjectionResolver {
      * every other expression and for one of them whose own parts state no type.
      *
      * <p>Each form is read from the node PostgreSQL states it as, so the query's
-     * own text decides none of them: a {@code ||} and a {@code jsonb} element
-     * access are operator expressions of their own operator, a {@code CASE} is
-     * PostgreSQL's own {@code CaseExpr}, and a scalar subquery is a subquery
+     * own text decides none of them: a {@code ||}, a {@code jsonb} element
+     * access, and arithmetic are operator expressions of their own operator, a
+     * {@code CASE} is PostgreSQL's own {@code CaseExpr}, and a scalar subquery is a subquery
      * link that reads one value. {@code ARRAY(SELECT ...)} is a link of its own
      * kind, so it stays a computed projection.
      */
@@ -2024,6 +2034,10 @@ final class ProjectionResolver {
 
         if (expression instanceof A_Expr element && isJsonElementAccess(element)) {
             return jsonElementResult(element, analysis, scope);
+        }
+
+        if (expression instanceof A_Expr arithmetic && isArithmetic(arithmetic)) {
+            return arithmeticResult(arithmetic, analysis, scope);
         }
 
         if (expression instanceof CaseExpr conditional) {
@@ -2103,6 +2117,60 @@ final class ProjectionResolver {
         FunctionCatalogue.ResultType type = fact.type();
 
         return !type.array() && TEXT_CONCATENATION_TYPES.contains(type.type());
+    }
+
+    /**
+     * Reports whether one operator expression calculates with two written
+     * operands, which is one of the one-part operators {@link Arithmetic}
+     * reads. A quoted {@code OPERATOR(...)} names its schema as a part of its
+     * own, so it is no such operator.
+     */
+    private boolean isArithmetic(A_Expr operation) {
+        return operation.kind() == A_Expr_Kind.AEXPR_OP
+            && operation.lexpr() != null
+            && operation.rexpr() != null
+            && Arithmetic.isOperator(analyzer.placeholderResolver.operatorName(operation));
+    }
+
+    /**
+     * The result one projected arithmetic expression states, whose type
+     * {@link Arithmetic} reads from the types of its operands, and which reads
+     * no {@code NULL} exactly where both of its operands read none.
+     *
+     * <p>An operand of no type, an array, an untyped literal such as
+     * {@code '1 day'}, and an uncast placeholder each leave the item a computed
+     * projection, because PostgreSQL chooses the operator by a rule this subset
+     * does not state then.
+     */
+    private FunctionCatalogue.Result arithmeticResult(
+        A_Expr operation,
+        Analysis analysis,
+        Scope scope
+    ) {
+        FunctionCatalogue.Argument left = operandFact(operation.lexpr(), analysis, scope);
+        FunctionCatalogue.Argument right = operandFact(operation.rexpr(), analysis, scope);
+
+        if (!isScalar(left) || !isScalar(right)) {
+            return null;
+        }
+
+        ColumnType type = Arithmetic.result(
+            analyzer.placeholderResolver.operatorName(operation),
+            left.type().type(),
+            right.type().type()
+        );
+
+        return type == null
+            ? null
+            : new FunctionCatalogue.Result(
+                new FunctionCatalogue.ResultType(type),
+                left.nonNull() && right.nonNull()
+            );
+    }
+
+    /** Reports whether one operand states a type that is no array. */
+    private boolean isScalar(FunctionCatalogue.Argument fact) {
+        return fact.kind() == FunctionCatalogue.Kind.TYPED && !fact.type().array();
     }
 
     /**
@@ -2329,12 +2397,13 @@ final class ProjectionResolver {
     }
 
     /**
-     * The facts one operand of a {@code ||} and one result of a {@code CASE}
-     * state, which are the facts a catalogue argument states with three
-     * exceptions.
+     * The facts one operand of a {@code ||} or of arithmetic and one result of a
+     * {@code CASE} state, which are the facts a catalogue argument states with
+     * four exceptions.
      *
-     * <p>A nested {@code ||}, {@code CASE}, or scalar subquery states what its
-     * own rule resolves for it. A nested boolean expression is a
+     * <p>A nested {@code ||}, arithmetic expression, {@code CASE}, or scalar
+     * subquery states what its own rule resolves for it. An aggregate written
+     * with {@code OVER} states what the same projected aggregate does. A nested boolean expression is a
      * {@code BOOLEAN}, whose placeholders resolve as the same expression's do in
      * a {@code WHERE} clause and whose nullness is the one a projected boolean
      * expression carries. A number or a boolean literal states the type a
@@ -2358,6 +2427,24 @@ final class ProjectionResolver {
                 nested.type(),
                 nested.nonNull() && !isLeftOut(operand, scope)
             );
+        }
+
+        if (
+            operand instanceof FuncCall function
+                && isWindowCall(function)
+                && !leavesAggregateUntyped(function, scope, true)
+        ) {
+            org.sqlcj.schema.Column aggregate = aggregateColumn(function, null, scope, false);
+
+            if (aggregate != null) {
+                return typedFact(
+                    aggregate.type(),
+                    aggregate.enumType(),
+                    aggregate.array(),
+                    aggregate.blankPadded(),
+                    !aggregate.nullable()
+                );
+            }
         }
 
         if (isBooleanExpression(operand)) {
