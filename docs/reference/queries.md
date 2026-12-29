@@ -57,6 +57,9 @@ The lines that start with `--` directly under the header are the query's
 comment. They become the Javadoc of the method, and they stay in the SQL that
 runs.
 
+The SQL that runs ends at the query's last `;`, so a comment after it does not
+run.
+
 ## Placeholders
 
 Write a parameter as `:name`:

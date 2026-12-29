@@ -2,6 +2,8 @@ package org.sqlcj.sql;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 
@@ -64,6 +66,51 @@ class SqlParameterBuilderTest {
             '?',
             parameters.executableSql().charAt(parameters.offsets().get(0))
         );
+    }
+
+    /**
+     * The built SQL ends at the semicolon that ends the statement, because the
+     * driver runs a comment after it as a statement of its own.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "\n\n-- The next query.",
+            " -- on the same line",
+            " -- one; two",
+            "\n/* one; two */",
+            "\n-- $2 and :name and ?",
+            ";",
+            " ; -- after an empty statement\n;"
+        }
+    )
+    void shouldEndAtTheSemicolonOfTheStatement(String rest) {
+        SqlParameters parameters = parameters("SELECT * FROM users WHERE id = $1;" + rest);
+
+        assertEquals("SELECT * FROM users WHERE id = ?;", parameters.executableSql());
+        assertEquals(List.of(1), parameters.indexes());
+        assertEquals(List.of(31), parameters.offsets());
+    }
+
+    /**
+     * A semicolon inside a literal, a quoted name, or a comment ends no
+     * statement, and a comment that no semicolon stands before is kept.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT ';' AS a -- b",
+            "SELECT $$a; -- b$$ AS a;",
+            "SELECT 1 AS \"a;b\" /* c */;",
+            "SELECT 1 -- a; b\n;",
+            "SELECT 1 /* a; b */ AS c",
+            "-- a; b\nSELECT 1 AS c;",
+            "SELECT 1 AS c\n\n-- The next query; no semicolon before it.",
+            "SELECT 1 AS c"
+        }
+    )
+    void shouldKeepEverythingUpToTheEndOfTheStatement(String sql) {
+        assertEquals(sql, parameters(sql).executableSql());
     }
 
     /** A {@code $1} written inside an identifier is that identifier's own text. */
