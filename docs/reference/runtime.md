@@ -62,8 +62,32 @@ UsersRow user = transactions.inTransaction(transaction -> {
 - For plain JDBC, use `transaction.connection()`. Do not commit, roll back, or
   close it, and do not use it after the callback.
 - A transaction inside another one is independent and has its own connection.
-- To set an isolation level or a savepoint, manage a connection yourself and use
+- For a savepoint, manage a connection yourself and use
   `new JdbcQueryExecutor(connection)`.
+
+### Transaction options
+
+These methods need sqlcj 0.2.0. Each one returns a new `JdbcTransactions` with
+the option. The new one keeps the other options and your executor function, and
+the old one does not change.
+
+| Method | Transactions of the result |
+| --- | --- |
+| `withIsolation(IsolationLevel)` | Run at `READ_COMMITTED`, `REPEATABLE_READ`, or `SERIALIZABLE` |
+| `readOnly()` | Cannot write. A write gives a `QueryExecutionException` with the SQLSTATE `25006`. |
+
+- Without an option, a transaction uses the settings of its connection.
+- sqlcj sets the options with `SET TRANSACTION`, before your callback runs. They
+  end with the transaction, so they never stay on a pooled connection. If they
+  cannot be set, you get a `TransactionException`, and the callback does not run.
+- A conflict is a `TransactionConflictException`, from a statement or from the
+  commit. sqlcj does not run the transaction again;
+  [your code can](../guides/transactions.md#run-it-again-after-a-conflict).
+- With an option, a failed commit is followed by a rollback, and auto-commit is
+  turned on again if it was on before. If a rollback or turning on auto-commit
+  fails, sqlcj ends the connection, so that a pool cannot use it again. You get
+  that failure as a suppressed exception, or as a `TransactionException` if
+  nothing else failed.
 
 In a Spring application, use `@Transactional` instead; see
 [Spring Boot](../guides/spring-boot.md#use-a-transaction).

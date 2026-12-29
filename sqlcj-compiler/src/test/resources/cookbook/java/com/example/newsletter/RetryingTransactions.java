@@ -19,10 +19,10 @@ import org.sqlcj.runtime.exception.TransactionConflictException;
  * safe to repeat: it reads what it needs inside the transaction it is given
  * and keeps no state of an attempt that was rolled back.
  *
- * <p>The {@code DataSource} the transactions are opened on must open
- * {@code SERIALIZABLE} transactions, by its own configuration or by the
- * server's {@code default_transaction_isolation}, for the database to report
- * the conflicts this loop retries.
+ * <p>The transactions must be {@code SERIALIZABLE}, by
+ * {@link JdbcTransactions#withIsolation} or by the configuration of their
+ * {@code DataSource}, for the database to report the conflicts this loop
+ * retries.
  */
 public final class RetryingTransactions {
 

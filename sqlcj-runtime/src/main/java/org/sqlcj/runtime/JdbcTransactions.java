@@ -8,6 +8,8 @@ import org.sqlcj.runtime.exception.TransactionException;
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.Objects;
 import java.util.function.Function;
 
 /**
@@ -75,11 +77,34 @@ import java.util.function.Function;
  * callback is an independent transaction: it commits or rolls back on its own,
  * and the outer transaction's outcome does not change it.
  *
+ * <p>{@link #withIsolation} and {@link #readOnly} return a helper whose
+ * transactions have that option, and leave the helper they are called on
+ * unchanged:
+ *
+ * <pre>{@code
+ * JdbcTransactions reports = transactions
+ *     .withIsolation(IsolationLevel.REPEATABLE_READ)
+ *     .readOnly();
+ * }</pre>
+ *
+ * <p>A transaction with an option differs from the rules above as follows:
+ *
+ * <ul>
+ * <li>The options are set by a {@code SET TRANSACTION} statement before the
+ * executor function and the callback run. They end with the transaction, so
+ * they never remain on the connection. A failure to set them is a failure to
+ * begin.</li>
+ * <li>After a failed commit the transaction is rolled back, and auto-commit is
+ * then restored as after any other rollback.</li>
+ * <li>When the rollback fails or auto-commit cannot be restored, the connection
+ * is aborted before it is closed, so a pool cannot hand it out again in an
+ * unknown state. The failure is reported as described above.</li>
+ * </ul>
+ *
  * <p>This helper covers one transaction over one connection. Anything else a
- * transaction may need, such as an isolation level, a savepoint, or a
- * {@code SET LOCAL} setting, is applied by the application on a connection it
- * owns itself, with repositories bound over
- * {@link JdbcQueryExecutor#JdbcQueryExecutor(Connection)}.
+ * transaction may need, such as a savepoint or a {@code SET LOCAL} setting, is
+ * applied by the application on a connection it owns itself, with repositories
+ * bound over {@link JdbcQueryExecutor#JdbcQueryExecutor(Connection)}.
  *
  * <p>This helper is blocking and synchronous, and its connection is confined to
  * the thread that runs the call.
@@ -97,6 +122,11 @@ public final class JdbcTransactions {
     private final DataSource dataSource;
 
     private final Function<Connection, QueryExecutor> executorFactory;
+
+    /** The isolation level to set, or {@code null} for the connection's own. */
+    private final @Nullable IsolationLevel isolation;
+
+    private final boolean readOnly;
 
     /**
      * Creates a helper that obtains one connection from the given
@@ -133,8 +163,47 @@ public final class JdbcTransactions {
         DataSource dataSource,
         Function<Connection, QueryExecutor> executorFactory
     ) {
+        this(dataSource, executorFactory, null, false);
+    }
+
+    private JdbcTransactions(
+        DataSource dataSource,
+        Function<Connection, QueryExecutor> executorFactory,
+        @Nullable IsolationLevel isolation,
+        boolean readOnly
+    ) {
         this.dataSource = dataSource;
         this.executorFactory = executorFactory;
+        this.isolation = isolation;
+        this.readOnly = readOnly;
+    }
+
+    /**
+     * Returns a helper like this one whose transactions run at the given
+     * isolation level. This helper is unchanged.
+     *
+     * <p>A conflict PostgreSQL reports at that level is a
+     * {@link TransactionConflictException}, whether a statement or the commit
+     * failed. This helper retries nothing.
+     */
+    public JdbcTransactions withIsolation(IsolationLevel level) {
+        return new JdbcTransactions(
+            dataSource,
+            executorFactory,
+            Objects.requireNonNull(level, "level"),
+            readOnly
+        );
+    }
+
+    /**
+     * Returns a helper like this one whose transactions are read-only, so
+     * PostgreSQL refuses a write to a table. This helper is unchanged.
+     *
+     * <p>A refused write of a generated operation is a
+     * {@link QueryExecutionException} whose SQLSTATE is {@code 25006}.
+     */
+    public JdbcTransactions readOnly() {
+        return new JdbcTransactions(dataSource, executorFactory, isolation, true);
     }
 
     /**
@@ -146,6 +215,10 @@ public final class JdbcTransactions {
         TransactionCallback<T, X> callback
     ) throws X {
         Transaction transaction = begin();
+
+        if (hasOptions()) {
+            setOptions(transaction);
+        }
 
         T result;
 
@@ -209,11 +282,44 @@ public final class JdbcTransactions {
         }
     }
 
+    private boolean hasOptions() {
+        return isolation != null || readOnly;
+    }
+
+    /**
+     * Sets the options as the transaction's first statement, which limits them
+     * to this transaction. The setters of {@link Connection} would change the
+     * connection itself. A failure ends the transaction and raises a
+     * {@link TransactionException}, so the callback never runs.
+     */
+    private void setOptions(Transaction transaction) {
+        StringBuilder sql = new StringBuilder("SET TRANSACTION");
+
+        if (isolation != null) {
+            sql.append(" ISOLATION LEVEL ").append(isolation.sql());
+        }
+
+        if (readOnly) {
+            sql.append(" READ ONLY");
+        }
+
+        try (Statement statement = transaction.connection().createStatement()) {
+            statement.execute(sql.toString());
+        } catch (SQLException e) {
+            TransactionException failure = new TransactionException(BEGIN_FAILURE, e);
+
+            rollBack(transaction, failure);
+
+            throw failure;
+        }
+    }
+
     /**
      * Commits the transaction and releases its connection. A commit failure
-     * raises the exception its own SQLSTATE names and leaves auto-commit
-     * untouched, so a transaction the commit left open is not committed by the
-     * restore.
+     * raises the exception its own SQLSTATE names. Without options it leaves
+     * auto-commit untouched, so a transaction the commit left open is not
+     * committed by the restore. With options the transaction is rolled back
+     * first, which makes the restore safe.
      */
     private void commit(Transaction transaction) {
         RuntimeException commitFailure = null;
@@ -222,6 +328,12 @@ public final class JdbcTransactions {
             transaction.connection().commit();
         } catch (SQLException e) {
             commitFailure = commitFailure(e);
+        }
+
+        if (commitFailure != null && hasOptions()) {
+            rollBack(transaction, commitFailure);
+
+            throw commitFailure;
         }
 
         TransactionException releaseFailure = release(
@@ -260,7 +372,8 @@ public final class JdbcTransactions {
      * Rolls the transaction back and releases its connection, attaching a
      * rollback failure and a release failure to the pending {@code failure} as
      * suppressed exceptions. A failed rollback leaves auto-commit untouched, so
-     * the restore cannot commit the work the rollback failed to discard.
+     * the restore cannot commit the work the rollback failed to discard. With
+     * options, the connection is then aborted.
      */
     private void rollBack(Transaction transaction, Throwable failure) {
         boolean rolledBack = true;
@@ -271,6 +384,10 @@ public final class JdbcTransactions {
             rolledBack = false;
 
             failure.addSuppressed(new TransactionException(ROLLBACK_FAILURE, e));
+
+            if (hasOptions()) {
+                attach(failure, abort(transaction.connection()));
+            }
         }
 
         attach(
@@ -285,7 +402,9 @@ public final class JdbcTransactions {
     /**
      * Restores auto-commit when asked and always closes the connection,
      * returning the first failure of either step, with a later one attached to
-     * it as suppressed, or {@code null} when both succeeded.
+     * it as suppressed, or {@code null} when both succeeded. With options, a
+     * connection whose auto-commit cannot be restored is aborted before it is
+     * closed.
      */
     private @Nullable TransactionException release(Connection connection, boolean restoreAutoCommit) {
         TransactionException failure = null;
@@ -295,6 +414,10 @@ public final class JdbcTransactions {
                 connection.setAutoCommit(true);
             } catch (SQLException e) {
                 failure = new TransactionException(RELEASE_FAILURE, e);
+
+                if (hasOptions()) {
+                    attach(failure, abort(connection));
+                }
             }
         }
 
@@ -311,6 +434,21 @@ public final class JdbcTransactions {
         }
 
         return failure;
+    }
+
+    /**
+     * Ends the physical connection, so that closing it afterwards cannot give a
+     * pool a usable connection in an unknown state. Returns the failure to do
+     * so, or {@code null}.
+     */
+    private static @Nullable TransactionException abort(Connection connection) {
+        try {
+            connection.abort(Runnable::run);
+
+            return null;
+        } catch (SQLException e) {
+            return new TransactionException(RELEASE_FAILURE, e);
+        }
     }
 
     private static void attach(Throwable failure, @Nullable TransactionException suppressed) {

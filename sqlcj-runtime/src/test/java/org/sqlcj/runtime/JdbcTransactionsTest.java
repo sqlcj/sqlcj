@@ -886,6 +886,170 @@ class JdbcTransactionsTest {
     }
 
     /**
+     * The options are one statement, run before the executor function and the
+     * callback. Each method returns a new helper that keeps the options and the
+     * executor function of the one it is called on, which stays unchanged.
+     */
+    @Test
+    void shouldSetTheOptionsBeforeTheCallback() {
+        TransactionRecorder recorder = new TransactionRecorder(dataSource).recordingStatements();
+
+        JdbcTransactions plain = new JdbcTransactions(recorder.dataSource(), connection -> {
+            recorder.calls.add("executor");
+
+            return new JdbcQueryExecutor(connection);
+        });
+
+        Map<JdbcTransactions, List<String>> expected = new LinkedHashMap<>();
+
+        JdbcTransactions serializable = plain.withIsolation(IsolationLevel.SERIALIZABLE);
+
+        expected.put(serializable, List.of("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"));
+        expected.put(plain.readOnly(), List.of("SET TRANSACTION READ ONLY"));
+        expected.put(
+            serializable.readOnly().withIsolation(IsolationLevel.REPEATABLE_READ),
+            List.of("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        );
+        expected.put(plain, List.of());
+
+        for (Map.Entry<JdbcTransactions, List<String>> entry : expected.entrySet()) {
+            recorder.calls.clear();
+
+            entry.getKey().useTransaction(transaction -> recorder.calls.add("callback"));
+
+            List<String> calls = new ArrayList<>(List.of("getConnection", "setAutoCommit(false)"));
+
+            calls.addAll(entry.getValue());
+            calls.addAll(List.of("executor", "callback", "commit", "setAutoCommit(true)", "close"));
+
+            assertEquals(calls, recorder.calls);
+        }
+
+        assertThrows(NullPointerException.class, () -> plain.withIsolation(null));
+    }
+
+    /** Options that cannot be set are a failure to begin, and the connection is clean. */
+    @Test
+    void shouldFailWhenTheOptionsCannotBeSet() throws SQLException {
+        SQLException cause = new SQLException("cannot set");
+
+        TransactionRecorder recorder = new TransactionRecorder(dataSource)
+            .recordingStatements()
+            .failing("SET TRANSACTION READ ONLY", cause);
+
+        TransactionException failure = assertThrows(
+            TransactionException.class,
+            () -> new JdbcTransactions(recorder.dataSource())
+                .readOnly()
+                .useTransaction(transaction -> recorder.calls.add("callback"))
+        );
+
+        assertEquals("Failed to begin a transaction", failure.getMessage());
+        assertSame(cause, failure.getCause());
+        assertEquals(0, failure.getSuppressed().length);
+
+        assertEquals(
+            List.of(
+                "getConnection",
+                "setAutoCommit(false)",
+                "SET TRANSACTION READ ONLY",
+                "rollback",
+                "setAutoCommit(true)",
+                "close"
+            ),
+            recorder.calls
+        );
+
+        recorder.assertOneClosedConnection();
+    }
+
+    /**
+     * With an option, a failed commit is rolled back before auto-commit is
+     * restored, and the conflict keeps its type.
+     */
+    @Test
+    void shouldRestoreAutoCommitAfterAFailedCommitWithOptions() throws SQLException {
+        SQLException cause = new SQLException("cannot commit", "40001");
+
+        TransactionRecorder recorder = new TransactionRecorder(dataSource)
+            .recordingStatements()
+            .failing("commit", cause);
+
+        TransactionConflictException failure = assertThrows(
+            TransactionConflictException.class,
+            () -> new JdbcTransactions(recorder.dataSource())
+                .withIsolation(IsolationLevel.SERIALIZABLE)
+                .useTransaction(transaction -> insert(transaction.connection(), 1L, "Alice"))
+        );
+
+        assertSame(cause, failure.getCause());
+        assertEquals(0, failure.getSuppressed().length);
+        assertEquals(List.of(), names());
+
+        assertEquals(
+            List.of("commit", "rollback", "setAutoCommit(true)", "close"),
+            recorder.calls.subList(3, recorder.calls.size())
+        );
+
+        recorder.assertOneClosedConnection();
+    }
+
+    /**
+     * With an option, a connection that cannot be cleaned up is aborted before
+     * it is closed. Every failure is reported, also that of the abort.
+     */
+    @Test
+    void shouldAbortAConnectionWithOptionsThatCannotBeCleanedUp() throws SQLException {
+        SQLException abortCause = new SQLException("cannot abort");
+        SQLException restoreCause = new SQLException("cannot restore");
+
+        TransactionRecorder restoring = new TransactionRecorder(dataSource)
+            .recordingStatements()
+            .failing("setAutoCommit(true)", restoreCause)
+            .failing("abort", abortCause);
+
+        TransactionException restoreFailure = assertThrows(
+            TransactionException.class,
+            () -> new JdbcTransactions(restoring.dataSource())
+                .readOnly()
+                .useTransaction(transaction -> {
+                })
+        );
+
+        assertSame(restoreCause, restoreFailure.getCause());
+        assertEquals(1, restoreFailure.getSuppressed().length);
+        assertSame(abortCause, restoreFailure.getSuppressed()[0].getCause());
+        assertEquals(
+            List.of("commit", "setAutoCommit(true)", "abort", "close"),
+            restoring.calls.subList(3, restoring.calls.size())
+        );
+
+        SQLException commitCause = new SQLException("cannot commit");
+        SQLException rollbackCause = new SQLException("cannot roll back");
+
+        TransactionRecorder rollingBack = new TransactionRecorder(dataSource)
+            .recordingStatements()
+            .failing("commit", commitCause)
+            .failing("rollback", rollbackCause);
+
+        TransactionException commitFailure = assertThrows(
+            TransactionException.class,
+            () -> new JdbcTransactions(rollingBack.dataSource())
+                .readOnly()
+                .useTransaction(transaction -> {
+                })
+        );
+
+        assertSame(commitCause, commitFailure.getCause());
+        assertEquals(1, commitFailure.getSuppressed().length);
+        assertSame(rollbackCause, commitFailure.getSuppressed()[0].getCause());
+        assertEquals(
+            List.of("commit", "rollback", "abort", "close"),
+            rollingBack.calls.subList(3, rollingBack.calls.size())
+        );
+    }
+
+    /**
      * A call made inside another call's callback runs on its own connection as
      * an independent transaction: its commit stands even though the outer
      * transaction is rolled back afterwards.
@@ -1076,6 +1240,7 @@ class JdbcTransactionsTest {
             "setAutoCommit",
             "commit",
             "rollback",
+            "abort",
             "close"
         );
 
@@ -1088,6 +1253,8 @@ class JdbcTransactionsTest {
         private final Map<String, SQLException> failures = new LinkedHashMap<>();
 
         private boolean autoCommitAlreadyDisabled;
+
+        private boolean recordingStatements;
 
         private TransactionRecorder(DataSource delegate) {
             this.delegate = delegate;
@@ -1108,6 +1275,34 @@ class JdbcTransactionsTest {
             autoCommitAlreadyDisabled = true;
 
             return this;
+        }
+
+        /**
+         * Records the SQL of a plain statement instead of running it, because
+         * H2 does not know {@code SET TRANSACTION}.
+         */
+        private TransactionRecorder recordingStatements() {
+            recordingStatements = true;
+
+            return this;
+        }
+
+        private Statement recordedStatement() {
+            return (Statement) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[] { Statement.class },
+                (proxy, method, arguments) -> {
+                    if ("execute".equals(method.getName())) {
+                        record((String) arguments[0]);
+
+                        return false;
+                    }
+
+                    assertEquals("close", method.getName());
+
+                    return null;
+                }
+            );
         }
 
         private DataSource dataSource() {
@@ -1141,6 +1336,10 @@ class JdbcTransactionsTest {
                 (proxy, method, arguments) -> {
                     if (RECORDED.contains(method.getName())) {
                         record(call(method, arguments));
+                    }
+
+                    if (recordingStatements && "createStatement".equals(method.getName())) {
+                        return recordedStatement();
                     }
 
                     return invoke(connection, method, arguments);

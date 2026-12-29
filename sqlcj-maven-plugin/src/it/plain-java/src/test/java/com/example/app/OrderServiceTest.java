@@ -4,9 +4,11 @@ import com.example.app.db.enums.OrderStatus;
 import com.example.app.db.repositories.OrderRepository;
 import com.example.app.db.repositories.UserRepository;
 import com.example.app.db.rows.OrdersRow;
+import com.example.app.db.rows.UsersRow;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.sqlcj.runtime.IsolationLevel;
 import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.sqlcj.runtime.JdbcTransactions;
 import org.sqlcj.runtime.QueryExecutor;
@@ -16,6 +18,7 @@ import org.sqlcj.runtime.exception.TransactionConflictException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -73,15 +76,15 @@ class OrderServiceTest {
 
         // By default, PostgreSQL reports no conflict if another transaction
         // changes the order between the read and the write.
-        service(transactions, 1, order.id()).payOrderWithRetry(order.id());
+        new OrderService(conflicting(transactions, 1, order.id())).payOrderWithRetry(order.id());
 
         assertEquals(1, transactions.get());
 
-        dataSource.setOptions("-c default_transaction_isolation=serializable");
         orderRepository.setOrderStatus(OrderStatus.OPEN, order.id());
         transactions.set(0);
 
-        OrderService conflictingOnce = service(transactions, 1, order.id());
+        OrderService conflictingOnce = new OrderService(
+            conflicting(transactions, 1, order.id()).withIsolation(IsolationLevel.SERIALIZABLE));
 
         conflictingOnce.payOrderWithRetry(order.id());
 
@@ -91,16 +94,52 @@ class OrderServiceTest {
         orderRepository.setOrderStatus(OrderStatus.OPEN, order.id());
         transactions.set(0);
 
-        OrderService conflictingAlways = service(transactions, 3, order.id());
+        OrderService conflictingAlways = new OrderService(
+            conflicting(transactions, 3, order.id()).withIsolation(IsolationLevel.SERIALIZABLE));
 
         assertThrows(TransactionConflictException.class, () -> conflictingAlways.payOrderWithRetry(order.id()));
         assertEquals(3, transactions.get());
         assertEquals(OrderStatus.OPEN, orderRepository.getOrder(order.id()).status());
     }
 
-    /** A service whose first transactions each meet a rival write after their read. */
-    private OrderService service(AtomicInteger transactions, int conflicts, Long orderId) {
-        return new OrderService(new JdbcTransactions(dataSource, connection -> {
+    @Test
+    void shouldPayAnOrderInASerializableTransaction() {
+        userRepository.createUser("Ada Lovelace", "ada@example.com");
+        OrdersRow order = orderRepository.createOrder(1L, BigDecimal.TEN);
+
+        OrderService orderService = new OrderService(
+            new JdbcTransactions(dataSource).withIsolation(IsolationLevel.SERIALIZABLE)
+        );
+
+        orderService.payOrderWithRetry(order.id());
+
+        assertEquals(OrderStatus.PAID, orderRepository.getOrder(order.id()).status());
+    }
+
+    @Test
+    void shouldRefuseAWriteInAReadOnlyTransaction() {
+        userRepository.createUser("Ada Lovelace", "ada@example.com");
+
+        JdbcTransactions reports = new JdbcTransactions(dataSource)
+            .withIsolation(IsolationLevel.REPEATABLE_READ)
+            .readOnly();
+
+        List<UsersRow> users = reports.inTransaction(transaction ->
+            new UserRepository(transaction.executor()).listUsers());
+
+        assertEquals(1, users.size());
+
+        QueryExecutionException failure = assertThrows(QueryExecutionException.class, () ->
+            reports.useTransaction(transaction ->
+                new UserRepository(transaction.executor()).createUser("Grace Hopper", "grace@example.com")));
+
+        assertEquals("25006", failure.sqlState());
+        assertEquals(1, userRepository.listUsers().size());
+    }
+
+    /** Transactions of which the first ones each meet a rival write after their read. */
+    private JdbcTransactions conflicting(AtomicInteger transactions, int conflicts, Long orderId) {
+        return new JdbcTransactions(dataSource, connection -> {
             QueryExecutor executor = new JdbcQueryExecutor(connection);
             boolean conflicting = transactions.incrementAndGet() <= conflicts;
 
@@ -119,6 +158,6 @@ class OrderServiceTest {
                     }
                 }
             );
-        }));
+        });
     }
 }
