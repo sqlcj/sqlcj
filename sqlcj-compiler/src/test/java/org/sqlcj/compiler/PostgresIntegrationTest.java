@@ -7267,6 +7267,86 @@ class PostgresIntegrationTest {
     }
 
     /**
+     * A comment above a later header belongs to the query before it. After the
+     * semicolon of that query the driver would run it as a statement of its own,
+     * so every kind of generated method is run with one there, and a read
+     * without a semicolon too, whose comment ends its one statement.
+     */
+    @Test
+    void shouldExecuteGeneratedQueriesFollowedByACommentAgainstPostgres() throws Exception {
+        Path classesDirectory = generateAndCompile("""
+            -- name: InsertUser :one
+            INSERT INTO users (id, code, name)
+            VALUES (:id, :code, :name)
+            RETURNING id;
+
+            -- Adds many users; one row each.
+
+            -- name: InsertUsers :batchexec
+            INSERT INTO users (id, code, name)
+            VALUES (:id, :code, :name);
+
+            -- Renames one user.
+
+            -- name: RenameUser :exec
+            UPDATE users SET name = :name WHERE id = :id; -- on the same line
+
+            -- name: GetUserName :one
+            SELECT name FROM users WHERE id = :id;
+
+            /* Reads every name. */
+
+            -- name: ListUserNames :many
+            SELECT name FROM users ORDER BY id
+
+            -- The last comment; no header follows it.
+            """);
+
+        try (URLClassLoader classLoader = classLoader(classesDirectory)) {
+            Object repository = newRepository(classLoader);
+
+            assertEquals(
+                1L,
+                repository.getClass()
+                    .getMethod("insertUser", Long.class, Integer.class, String.class)
+                    .invoke(repository, 1L, 1, "Alice")
+            );
+
+            Class<?> insertParams = paramsType(repository, "InsertUsersParams");
+
+            assertArrayEquals(
+                new int[] { 1, 1 },
+                batch(
+                    repository,
+                    "insertUsers",
+                    List.of(params(insertParams, 2L, 2, "Bob"), params(insertParams, 3L, 3, "Carol"))
+                )
+            );
+
+            assertEquals(
+                1,
+                repository.getClass()
+                    .getMethod("renameUser", String.class, Long.class)
+                    .invoke(repository, "Alicia", 1L)
+            );
+
+            Object read = repository.getClass()
+                .getMethod("getUserName", Long.class)
+                .invoke(repository, 1L);
+
+            assertEquals("Alicia", component(read, "name"));
+
+            List<Object> names = new ArrayList<>();
+
+            for (Object row : (List<?>) repository.getClass().getMethod("listUserNames").invoke(repository)) {
+                names.add(component(row, "name"));
+            }
+
+            assertEquals(List.of("Alicia", "Bob", "Carol"), names);
+        }
+    }
+
+    /**
      * Covers a returning update: the repeated and out-of-order placeholders are
      * bound in textual order, the returned columns keep their declared order,
      * and a no-row update fails the {@code :one} cardinality check after the

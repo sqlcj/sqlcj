@@ -32,7 +32,8 @@ import java.util.Set;
  * as a {@code :name} the pass wrote a {@code $n} for, becomes one JDBC
  * {@code ?} of its own, and every other character is copied from the source, so
  * placeholder text inside a string literal, a quoted identifier, a comment, and
- * an identifier stays byte-for-byte unchanged.
+ * an identifier stays byte-for-byte unchanged. The built SQL ends at the
+ * semicolon that ends the statement; see {@link #statementEnd()}.
  *
  * <p>The JSONB key-existence operators {@code ?}, {@code ?|}, and {@code ?&} are
  * written doubled, which is the escape the JDBC driver reads as the operator
@@ -47,6 +48,9 @@ final class SqlParameterBuilder {
 
     /** The character of an anonymous placeholder and of those operators. */
     private static final char ANONYMOUS_PARAMETER = '?';
+
+    /** The token that ends a statement. */
+    private static final String STATEMENT_END = ";";
 
     /** The parameter number of a span that writes no {@code ?} at all. */
     private static final int NO_PARAMETER = -1;
@@ -155,7 +159,7 @@ final class SqlParameterBuilder {
             copied = edit.end();
         }
 
-        executableSql.append(source, copied, source.length());
+        executableSql.append(source, copied, statementEnd());
 
         collectPlaceholders(placeholders);
         collectWildcards(wildcards, edits);
@@ -230,6 +234,27 @@ final class SqlParameterBuilder {
         edits.sort(Comparator.comparingInt(Edit::begin));
 
         return List.copyOf(edits);
+    }
+
+    /**
+     * The offset in the source the built SQL ends at: directly after the
+     * semicolon that ends the statement, or the end of a source that writes
+     * none there or only white space after it. The driver would run whatever follows that semicolon, even a
+     * comment alone, as a statement of its own. Only comments, white space, and
+     * empty statements can follow it, because a source is one statement.
+     */
+    private int statementEnd() {
+        int end = source.length();
+
+        for (int token = scanned.tokens().size() - 1; token >= 0; token--) {
+            if (!scanned.tokens().get(token).equals(STATEMENT_END)) {
+                break;
+            }
+
+            end = scanned.charEnd(token);
+        }
+
+        return source.substring(end).isBlank() ? source.length() : end;
     }
 
     private boolean isDigits(String word) {
