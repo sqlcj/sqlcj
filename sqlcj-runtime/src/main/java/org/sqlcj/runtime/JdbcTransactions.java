@@ -62,11 +62,16 @@ import java.util.function.Function;
  * {@code SQLException} is the cause, so a retry loop around
  * {@link #inTransaction} catches a conflict of a statement and a conflict of
  * the commit as one type.</li>
- * <li>A failure to roll back is attached to the callback's failure as a
- * suppressed {@link TransactionException}.</li>
+ * <li>After a failed commit the transaction is rolled back, so nothing of it
+ * remains open on the connection.</li>
+ * <li>A failure to roll back is attached to the failure that caused the
+ * rollback as a suppressed {@link TransactionException}.</li>
  * <li>Auto-commit is restored to {@code true} only when this helper disabled it,
  * and only after a successful commit or rollback, because changing
  * auto-commit during an open transaction commits it.</li>
+ * <li>When the rollback fails or auto-commit cannot be restored, the connection
+ * is aborted before it is closed, so a pool cannot hand it out again in an
+ * unknown state.</li>
  * <li>The connection is closed on every path. A failure to restore auto-commit
  * or to close raises {@link TransactionException} when no other failure is
  * pending, and is attached to the pending failure as a suppressed
@@ -87,19 +92,10 @@ import java.util.function.Function;
  *     .readOnly();
  * }</pre>
  *
- * <p>A transaction with an option differs from the rules above as follows:
- *
- * <ul>
- * <li>The options are set by a {@code SET TRANSACTION} statement before the
+ * <p>The options are set by a {@code SET TRANSACTION} statement before the
  * executor function and the callback run. They end with the transaction, so
  * they never remain on the connection. A failure to set them is a failure to
- * begin.</li>
- * <li>After a failed commit the transaction is rolled back, and auto-commit is
- * then restored as after any other rollback.</li>
- * <li>When the rollback fails or auto-commit cannot be restored, the connection
- * is aborted before it is closed, so a pool cannot hand it out again in an
- * unknown state. The failure is reported as described above.</li>
- * </ul>
+ * begin.
  *
  * <p>This helper covers one transaction over one connection. Anything else a
  * transaction may need, such as a savepoint or a {@code SET LOCAL} setting, is
@@ -216,7 +212,7 @@ public final class JdbcTransactions {
     ) throws X {
         Transaction transaction = begin();
 
-        if (hasOptions()) {
+        if (isolation != null || readOnly) {
             setOptions(transaction);
         }
 
@@ -282,10 +278,6 @@ public final class JdbcTransactions {
         }
     }
 
-    private boolean hasOptions() {
-        return isolation != null || readOnly;
-    }
-
     /**
      * Sets the options as the transaction's first statement, which limits them
      * to this transaction. The setters of {@link Connection} would change the
@@ -316,36 +308,25 @@ public final class JdbcTransactions {
 
     /**
      * Commits the transaction and releases its connection. A commit failure
-     * raises the exception its own SQLSTATE names. Without options it leaves
-     * auto-commit untouched, so a transaction the commit left open is not
-     * committed by the restore. With options the transaction is rolled back
-     * first, which makes the restore safe.
+     * raises the exception its own SQLSTATE names, after the transaction was
+     * rolled back, so restoring auto-commit cannot commit a transaction the
+     * commit left open.
      */
     private void commit(Transaction transaction) {
-        RuntimeException commitFailure = null;
-
         try {
             transaction.connection().commit();
         } catch (SQLException e) {
-            commitFailure = commitFailure(e);
-        }
+            RuntimeException failure = commitFailure(e);
 
-        if (commitFailure != null && hasOptions()) {
-            rollBack(transaction, commitFailure);
+            rollBack(transaction, failure);
 
-            throw commitFailure;
+            throw failure;
         }
 
         TransactionException releaseFailure = release(
             transaction.connection(),
-            transaction.autoCommitDisabled() && commitFailure == null
+            transaction.autoCommitDisabled()
         );
-
-        if (commitFailure != null) {
-            attach(commitFailure, releaseFailure);
-
-            throw commitFailure;
-        }
 
         if (releaseFailure != null) {
             throw releaseFailure;
@@ -372,8 +353,8 @@ public final class JdbcTransactions {
      * Rolls the transaction back and releases its connection, attaching a
      * rollback failure and a release failure to the pending {@code failure} as
      * suppressed exceptions. A failed rollback leaves auto-commit untouched, so
-     * the restore cannot commit the work the rollback failed to discard. With
-     * options, the connection is then aborted.
+     * the restore cannot commit the work the rollback failed to discard, and
+     * aborts the connection.
      */
     private void rollBack(Transaction transaction, Throwable failure) {
         boolean rolledBack = true;
@@ -385,9 +366,7 @@ public final class JdbcTransactions {
 
             failure.addSuppressed(new TransactionException(ROLLBACK_FAILURE, e));
 
-            if (hasOptions()) {
-                attach(failure, abort(transaction.connection()));
-            }
+            attach(failure, abort(transaction.connection()));
         }
 
         attach(
@@ -402,9 +381,8 @@ public final class JdbcTransactions {
     /**
      * Restores auto-commit when asked and always closes the connection,
      * returning the first failure of either step, with a later one attached to
-     * it as suppressed, or {@code null} when both succeeded. With options, a
-     * connection whose auto-commit cannot be restored is aborted before it is
-     * closed.
+     * it as suppressed, or {@code null} when both succeeded. A connection whose
+     * auto-commit cannot be restored is aborted before it is closed.
      */
     private @Nullable TransactionException release(Connection connection, boolean restoreAutoCommit) {
         TransactionException failure = null;
@@ -415,9 +393,7 @@ public final class JdbcTransactions {
             } catch (SQLException e) {
                 failure = new TransactionException(RELEASE_FAILURE, e);
 
-                if (hasOptions()) {
-                    attach(failure, abort(connection));
-                }
+                attach(failure, abort(connection));
             }
         }
 

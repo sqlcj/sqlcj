@@ -1627,8 +1627,9 @@ class JdbcQueryExecutorTest {
 
     /**
      * The commit of a batch that is its own transaction is mapped like a
-     * statement, because PostgreSQL reports a serialization conflict there,
-     * and the connection is still closed, which discards the batch.
+     * statement, because PostgreSQL reports a serialization conflict there.
+     * The batch is then rolled back, so that restoring auto-commit cannot
+     * commit it.
      */
     @Test
     void shouldMapTheFailedCommitOfABatchOnAnAcquiredConnection() throws SQLException {
@@ -1636,7 +1637,11 @@ class JdbcQueryExecutorTest {
 
         FailingConnections failingToCommit = new FailingConnections(dataSource, "commit", cause);
 
-        JdbcQueryExecutor batchExecutor = new JdbcQueryExecutor(failingToCommit.dataSource());
+        JdbcResourceTracker tracker = new JdbcResourceTracker();
+
+        JdbcQueryExecutor batchExecutor = new JdbcQueryExecutor(
+            tracker.track(DataSource.class, failingToCommit.dataSource())
+        );
 
         TransactionConflictException failure = assertThrows(
             TransactionConflictException.class,
@@ -1657,6 +1662,18 @@ class JdbcQueryExecutorTest {
         assertEquals("40001", failure.sqlState());
         assertEquals(0, failure.getSuppressed().length);
 
+        assertEquals(
+            List.of(
+                "getConnection",
+                "setAutoCommit(false)",
+                "commit",
+                "rollback",
+                "setAutoCommit(true)",
+                "close"
+            ),
+            tracker.calls
+        );
+
         assertTrue(
             executor.queryMany(
                 REPOSITORY,
@@ -1665,6 +1682,42 @@ class JdbcQueryExecutorTest {
                 List.of(3L),
                 userMapper()
             ).isEmpty()
+        );
+    }
+
+    /**
+     * A connection whose batch cannot be rolled back is aborted before it is
+     * closed, and its auto-commit is left alone.
+     */
+    @Test
+    void shouldAbortAnAcquiredConnectionWhoseBatchCannotBeRolledBack() {
+        SQLException cause = new SQLException("cannot roll back");
+
+        JdbcResourceTracker tracker = new JdbcResourceTracker();
+
+        JdbcQueryExecutor batchExecutor = new JdbcQueryExecutor(
+            tracker.track(
+                DataSource.class,
+                new FailingConnections(dataSource, "rollback", cause).dataSource()
+            )
+        );
+
+        QueryExecutionException failure = assertThrows(
+            QueryExecutionException.class,
+            () -> batchExecutor.executeBatch(
+                REPOSITORY,
+                "InsertUsers",
+                "INSERT INTO users (id, name) VALUES (?, ?)",
+                List.of(List.of(4L, "Dora"), List.of(4L, "Eve"))
+            )
+        );
+
+        assertEquals(1, failure.getSuppressed().length);
+        assertSame(cause, failure.getSuppressed()[0].getCause());
+
+        assertEquals(
+            List.of("getConnection", "setAutoCommit(false)", "rollback", "abort", "close"),
+            tracker.calls
         );
     }
 
@@ -2315,6 +2368,7 @@ class JdbcQueryExecutorTest {
             "setAutoCommit",
             "commit",
             "rollback",
+            "abort",
             "close"
         );
 

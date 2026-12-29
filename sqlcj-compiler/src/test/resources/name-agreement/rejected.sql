@@ -45,6 +45,7 @@ SELECT name, lower(name) AS name FROM users ORDER BY name;
 SELECT upper(name) FROM users ORDER BY uper;
 SELECT s.int8 FROM (SELECT 1::int4) s;
 SELECT s.element FROM (SELECT xmlelement(name a)) s;
+-- since: 16
 SELECT s.object FROM (SELECT json_object('a': 1)) s;
 SELECT id AS k FROM users UNION SELECT id FROM orders ORDER BY id;
 SELECT id FROM users UNION SELECT id FROM orders ORDER BY users.id;

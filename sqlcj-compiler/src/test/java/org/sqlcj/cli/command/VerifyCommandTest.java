@@ -4,9 +4,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
+import org.sqlcj.TestPostgres;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -120,7 +120,7 @@ class VerifyCommandTest {
     @Test
     @EnabledIf("dockerAvailable")
     void shouldVerifyAMigratedDatabase() throws Exception {
-        try (PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"))) {
+        try (PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(TestPostgres.IMAGE)) {
             postgres.start();
 
             try (

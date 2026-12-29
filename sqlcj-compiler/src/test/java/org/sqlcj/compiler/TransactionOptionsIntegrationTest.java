@@ -10,6 +10,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.sqlcj.TestPostgres;
 import org.sqlcj.runtime.IsolationLevel;
 import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.sqlcj.runtime.JdbcTransactions;
@@ -19,7 +20,6 @@ import org.sqlcj.runtime.exception.TransactionConflictException;
 import org.sqlcj.runtime.exception.TransactionException;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;
@@ -36,8 +36,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Proves the transaction helper's isolation level and read-only mode against
- * PostgreSQL, on a pool of one connection that restores nothing itself, so
+ * Proves the transaction helper's isolation level and read-only mode, and the
+ * cleanup after a transaction of the helper or of a batch, against PostgreSQL.
+ * The tests run on a pool of one connection that restores nothing itself, so
  * whatever a transaction leaves behind is seen by the next one.
  *
  * <p>The class is skipped when Docker is unavailable, unless
@@ -69,7 +70,7 @@ class TransactionOptionsIntegrationTest {
 
     @BeforeAll
     static void startPostgres() {
-        postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
+        postgres = new PostgreSQLContainer<>(TestPostgres.IMAGE);
 
         postgres.start();
 
@@ -236,6 +237,66 @@ class TransactionOptionsIntegrationTest {
         assertCleanConnection("read committed");
     }
 
+    /**
+     * Without an option too, a failed commit leaves a clean connection, so a
+     * later write outside a transaction is stored. The commit fails here on a
+     * constraint that PostgreSQL checks only then.
+     */
+    @Test
+    void shouldLeaveTheConnectionCleanAfterAFailedCommitWithoutOptions() throws SQLException {
+        createCodes();
+
+        QueryExecutionException failure = assertThrows(
+            QueryExecutionException.class,
+            () -> new JdbcTransactions(pool.dataSource()).useTransaction(
+                transaction -> execute(transaction.executor(), "INSERT INTO codes VALUES (1), (1)")
+            )
+        );
+
+        assertEquals("Failed to commit the transaction", failure.getMessage());
+        assertEquals("23505", failure.sqlState());
+        assertCleanConnection("read committed");
+
+        execute(new JdbcQueryExecutor(pool.dataSource()), "INSERT INTO users VALUES (3, 'Carol')");
+
+        assertEquals("3", userCount(new JdbcQueryExecutor(direct)));
+    }
+
+    /** The same for a batch, which is a transaction of its own here. */
+    @Test
+    void shouldLeaveTheConnectionCleanAfterAFailedCommitOfABatch() throws SQLException {
+        createCodes();
+
+        QueryExecutor executor = new JdbcQueryExecutor(pool.dataSource());
+
+        QueryExecutionException failure = assertThrows(
+            QueryExecutionException.class,
+            () -> executor.executeBatch(
+                "Test",
+                "InsertCodes",
+                "INSERT INTO codes VALUES (?)",
+                List.of(List.of(1), List.of(1))
+            )
+        );
+
+        assertEquals("23505", failure.sqlState());
+        assertEquals(0, failure.getSuppressed().length);
+        assertEquals("0", text(new JdbcQueryExecutor(direct), "SELECT count(*) FROM codes"));
+        assertCleanConnection("read committed");
+
+        execute(executor, "INSERT INTO users VALUES (3, 'Carol')");
+
+        assertEquals("3", userCount(new JdbcQueryExecutor(direct)));
+    }
+
+    /** A table whose unique constraint PostgreSQL checks only at the commit. */
+    private static void createCodes() {
+        QueryExecutor executor = new JdbcQueryExecutor(direct);
+
+        execute(executor, "DROP TABLE IF EXISTS codes");
+        execute(executor, "CREATE TABLE codes (code INT UNIQUE DEFERRABLE INITIALLY DEFERRED)");
+    }
+
     /** A conflict a statement reports is the same type as one of the commit. */
     @Test
     void shouldReportAConflictOfAStatementAndLeaveTheConnectionClean() throws SQLException {
@@ -269,7 +330,7 @@ class TransactionOptionsIntegrationTest {
 
         IllegalStateException failure = assertThrows(
             IllegalStateException.class,
-            () -> new JdbcTransactions(pool.dataSource()).readOnly().useTransaction(transaction -> {
+            () -> new JdbcTransactions(pool.dataSource()).useTransaction(transaction -> {
                 throw new IllegalStateException("callback failed");
             })
         );
@@ -277,6 +338,29 @@ class TransactionOptionsIntegrationTest {
         assertEquals(1, failure.getSuppressed().length);
         assertInstanceOf(TransactionException.class, failure.getSuppressed()[0]);
         assertTrue(pool.connection.isClosed());
+    }
+
+    /** The same for a batch, here one whose second row fails. */
+    @ParameterizedTest
+    @ValueSource(strings = { "rollback", "setAutoCommit(true)" })
+    void shouldEndAConnectionABatchCannotCleanUp(String failingCall) throws SQLException {
+        pool.failingCall = failingCall;
+
+        QueryExecutionException failure = assertThrows(
+            QueryExecutionException.class,
+            () -> new JdbcQueryExecutor(pool.dataSource()).executeBatch(
+                "Test",
+                "InsertUsers",
+                "INSERT INTO users VALUES (?, ?)",
+                List.of(List.of(3L, "Carol"), List.of(1L, "Alice"))
+            )
+        );
+
+        assertEquals("23505", failure.sqlState());
+        assertEquals(1, failure.getSuppressed().length);
+        assertInstanceOf(QueryExecutionException.class, failure.getSuppressed()[0]);
+        assertTrue(pool.connection.isClosed());
+        assertEquals("2", userCount(new JdbcQueryExecutor(direct)));
     }
 
     /**

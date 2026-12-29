@@ -4,13 +4,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.sqlcj.TestPostgres;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.DdlSchemaParser;
 import org.sqlcj.sql.ParsedSql;
 import org.sqlcj.sql.SqlParser;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,11 +27,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
- * Proves that the names check and PostgreSQL 16 agree, over one schema and
+ * Proves that the names check and PostgreSQL agree, over one schema and
  * three lists of statements in {@code name-agreement}: those both accept, those
  * both reject for a name, and those whose name PostgreSQL alone rejects,
  * because sqlcj cannot know better. Each of the last states the case it belongs
  * to. PostgreSQL only prepares a statement and never runs one.
+ *
+ * <p>A statement whose verdict depends on the server's version names the first
+ * or the last version it is listed for, and is left out on the others.
  *
  * <p>The whole class is skipped when Docker is unavailable, so that
  * {@code mvn test} stays runnable without Docker. Setting
@@ -50,6 +53,12 @@ class NameAgreementIntegrationTest {
 
     /** Starts the line that names the case of the silent statements below it. */
     private static final String CASE_PREFIX = "-- silent: ";
+
+    /** Starts the line that names the first version the next statement is listed for. */
+    private static final String SINCE_PREFIX = "-- since: ";
+
+    /** Starts the line that names the last version the next statement is listed for. */
+    private static final String UNTIL_PREFIX = "-- until: ";
 
     /**
      * The states of an unknown column, an unknown table, an ambiguous column, a
@@ -84,7 +93,7 @@ class NameAgreementIntegrationTest {
         String definition = Files.readString(resource("schema.sql"));
 
         schema = new DdlSchemaParser().parse(new Schema(Schema.PUBLIC_NAMESPACE), definition);
-        postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
+        postgres = new PostgreSQLContainer<>(TestPostgres.IMAGE);
 
         postgres.start();
 
@@ -200,15 +209,23 @@ class NameAgreementIntegrationTest {
         return rejection != null && NAME_ERRORS.contains(rejection.getSQLState());
     }
 
-    /** Reads one list, whose statements each end with a semicolon at a line's end. */
+    /**
+     * Reads the statements of one list that are listed for the tested version.
+     * Each ends with a semicolon at a line's end.
+     */
     private static List<ListedStatement> statements(String list) throws Exception {
         List<ListedStatement> statements = new ArrayList<>();
         StringBuilder sql = new StringBuilder();
         String silentCase = null;
+        boolean listed = true;
 
         for (String line : Files.readAllLines(resource(list))) {
             if (line.startsWith(CASE_PREFIX)) {
                 silentCase = line.substring(CASE_PREFIX.length());
+            } else if (line.startsWith(SINCE_PREFIX)) {
+                listed = TestPostgres.VERSION >= Integer.parseInt(line.substring(SINCE_PREFIX.length()));
+            } else if (line.startsWith(UNTIL_PREFIX)) {
+                listed = TestPostgres.VERSION <= Integer.parseInt(line.substring(UNTIL_PREFIX.length()));
             }
 
             if (line.isBlank() || line.startsWith("--")) {
@@ -218,8 +235,12 @@ class NameAgreementIntegrationTest {
             sql.append(line).append('\n');
 
             if (line.endsWith(";")) {
-                statements.add(new ListedStatement(silentCase, sql.toString().strip()));
+                if (listed) {
+                    statements.add(new ListedStatement(silentCase, sql.toString().strip()));
+                }
+
                 sql.setLength(0);
+                listed = true;
             }
         }
 

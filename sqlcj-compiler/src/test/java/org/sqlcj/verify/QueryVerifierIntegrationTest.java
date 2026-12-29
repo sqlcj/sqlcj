@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
+import org.sqlcj.TestPostgres;
 import org.sqlcj.compiler.CompilationException;
 import org.sqlcj.compiler.SqlcjCompiler;
 import org.sqlcj.config.Config;
@@ -12,7 +13,6 @@ import org.sqlcj.config.JavaConfig;
 import org.sqlcj.config.SqlConfig;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -90,7 +90,7 @@ class QueryVerifierIntegrationTest {
 
     @BeforeAll
     static void migrate() throws SQLException {
-        postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
+        postgres = new PostgreSQLContainer<>(TestPostgres.IMAGE);
 
         postgres.start();
 
