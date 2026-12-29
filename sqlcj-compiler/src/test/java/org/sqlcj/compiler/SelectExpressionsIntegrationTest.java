@@ -53,8 +53,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Proves that every select-list literal, boolean expression, concatenation,
- * {@code CASE}, scalar subquery, {@code jsonb} element access, and
- * {@code unnest} this subset types compiles without a cast, that an uncast
+ * arithmetic expression, {@code CASE}, scalar subquery, {@code jsonb} element
+ * access, aggregate with {@code OVER}, and {@code unnest} this subset types compiles without a cast, that an uncast
  * placeholder written as {@code = ANY} or {@code <> ALL} of an array column
  * binds that column's element type, and that each carries the type and the
  * nullness
@@ -565,6 +565,47 @@ class SelectExpressionsIntegrationTest {
             );
 
             assertEquals(
+                List.of(
+                    "2 1 0 1 1.5 2 4 0 2 0",
+                    "3 4 1 0 3.0 null null 2 0 0",
+                    "4 9 1 1 4.5 6 12 0 4 0"
+                ),
+                rows(
+                    repository,
+                    "calculateItems",
+                    "next",
+                    "product",
+                    "half",
+                    "remainder",
+                    "weighted",
+                    "rated",
+                    "doubled",
+                    "rest",
+                    "chosen",
+                    "days"
+                ),
+                "arithmetic on a nullable operand reads null for the row of NULLs"
+            );
+
+            assertEquals(
+                List.of("3 2 1 Alpha 1 2 -5", "3 2 3 Alpha null 2 -4", "3 2 6 Alpha 3 2 -3"),
+                rows(
+                    repository,
+                    "totalItems",
+                    "count",
+                    "rated",
+                    "running",
+                    "firstLabel",
+                    "ownRating",
+                    "others",
+                    "difference"
+                ),
+                "an aggregate with OVER reads one value for every row"
+            );
+
+            assertEquals("3", values(invoke(repository, "summariseScores"), "above"));
+
+            assertEquals(
                 List.of(1L, 2L, 3L),
                 invoke(repository, "listTagged", "kind"),
                 "a placeholder typed by = ANY binds the array's element type"
@@ -795,6 +836,43 @@ class SelectExpressionsIntegrationTest {
         results.put(
             "ListNamedDerived",
             List.of(textColumn("lower", false), booleanColumn("exists", false))
+        );
+
+        results.put(
+            "CalculateItems",
+            List.of(
+                new ExpectedColumn("next", "Integer", false, "next", "int4"),
+                new ExpectedColumn("product", "Long", false, "product", "int8"),
+                new ExpectedColumn("half", "Integer", false, "half", "int4"),
+                new ExpectedColumn("remainder", "Integer", false, "remainder", "int4"),
+                new ExpectedColumn("weighted", "BigDecimal", false, "weighted", "numeric"),
+                new ExpectedColumn("rated", "Integer", true, "rated", "int4"),
+                new ExpectedColumn("doubled", "Integer", true, "doubled", "int4"),
+                new ExpectedColumn("rest", "Integer", false, "rest", "int4"),
+                new ExpectedColumn("chosen", "Integer", false, "chosen", "int4"),
+                new ExpectedColumn("days", "Integer", false, "days", "int4"),
+                new ExpectedColumn("due", "LocalDate", false, "due", "date"),
+                new ExpectedColumn("elapsed", "SqlInterval", false, "elapsed", "interval")
+            )
+        );
+
+        results.put(
+            "TotalItems",
+            List.of(
+                new ExpectedColumn("count", "Long", false, "count", "int8"),
+                new ExpectedColumn("rated", "Long", false, "rated", "int8"),
+                new ExpectedColumn("running", "Long", true, "running", "int8"),
+                new ExpectedColumn("average", "BigDecimal", true, "average", "numeric"),
+                new ExpectedColumn("firstLabel", "String", true, "first_label", "text"),
+                new ExpectedColumn("ownRating", "Integer", true, "own_rating", "int4"),
+                new ExpectedColumn("others", "Long", false, "others", "int8"),
+                new ExpectedColumn("difference", "Long", true, "difference", "int8")
+            )
+        );
+
+        results.put(
+            "SummariseScores",
+            List.of(new ExpectedColumn("above", "Long", true, "above", "int8"))
         );
 
         results.put(

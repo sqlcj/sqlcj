@@ -3983,10 +3983,6 @@ class QueryAnalyzerTest {
                 + "|Cannot infer the type of count(*) FILTER (WHERE id > 1) OVER () in SELECT;"
                 + " state it with a cast and an alias,"
                 + " such as (count(*) FILTER (WHERE id > 1) OVER ())::<type> AS n",
-            "SELECT COUNT(*) OVER () AS n FROM users"
-                + "|Cannot infer the type of COUNT(*) OVER () in SELECT;"
-                + " state it with a cast and an alias,"
-                + " such as (COUNT(*) OVER ())::<type> AS n",
             "SELECT MAX(tags) AS n FROM users"
                 + "|Column 'tags' has unsupported type JSONB[]"
         }
@@ -4046,17 +4042,17 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Cannot infer the type of visits + score in SELECT;"
+            "Cannot infer the type of visits ^ score in SELECT;"
                 + " state it with a cast and an alias,"
-                + " such as (visits + score)::<type> AS <alias>",
-            aggregateRejection("SELECT visits + score FROM users")
+                + " such as (visits ^ score)::<type> AS <alias>",
+            aggregateRejection("SELECT visits ^ score FROM users")
         );
 
         assertEquals(
-            "Cannot infer the type of visits + score in SELECT;"
+            "Cannot infer the type of visits ^ score in SELECT;"
                 + " state it with a cast and an alias,"
-                + " such as (visits + score)::<type> AS \"My Sum\"",
-            aggregateRejection("SELECT visits + score AS \"My Sum\" FROM users")
+                + " such as (visits ^ score)::<type> AS \"My Power\"",
+            aggregateRejection("SELECT visits ^ score AS \"My Power\" FROM users")
         );
     }
 
@@ -6071,9 +6067,9 @@ class QueryAnalyzerTest {
         delimiter = ';',
         quoteCharacter = '"',
         value = {
-            "SELECT score * -1 AS v FROM items;score * -1",
-            "SELECT score + -1.5 AS v FROM items;score + -1.5",
-            "SELECT score * -1 * 2 AS v FROM items;score * -1 * 2"
+            "SELECT score ^ -1 AS v FROM items;score ^ -1",
+            "SELECT score ^ -1.5 AS v FROM items;score ^ -1.5",
+            "SELECT score ^ -1 ^ 2 AS v FROM items;score ^ -1 ^ 2"
         }
     )
     void shouldQuoteASignedConstantWholeInAComputedProjection(String sql, String written) {
@@ -6130,6 +6126,107 @@ class QueryAnalyzerTest {
                 .formatted(written),
             expressionRejection(sql)
         );
+    }
+
+    /**
+     * An alias is the name written after the whole item, also where the item
+     * ends with words the tree states no location for, such as the parentheses
+     * of a call without arguments.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "at_zoned < now()",
+            "score < count(*)",
+            "score < count(*) OVER ()",
+            "score < rank() OVER w",
+            "score > 1 AND at_zoned < now()",
+            "at_zoned - now()",
+            "score - count(*)",
+            "at_zoned < current_timestamp(3)",
+            "label = label COLLATE \"C\"",
+            "at_zoned - at_zoned + interval '1 2' day to hour"
+        }
+    )
+    void shouldNameAColumnAfterTheAliasBehindWordsWithoutALocation(String item) {
+        for (String sql : List.of("SELECT %s AS past FROM items", "SELECT %s AS \"past\", id FROM items")) {
+            assertEquals("past", expressionColumns(sql.formatted(item)).get(0).name(), sql);
+        }
+    }
+
+    /** An alias keeps the spelling the query writes, also one that PostgreSQL cuts to 63 bytes. */
+    @Test
+    void shouldReadAnUnusualAliasAsWritten() {
+        String name = "a".repeat(70);
+        String cut = "a".repeat(63);
+
+        for (String item : List.of("score", "at_zoned < current_timestamp(3)")) {
+            for (String alias : List.of("AS as", "AS \"as\"")) {
+                assertEquals(
+                    "as",
+                    expressionColumns("SELECT %s %s FROM items".formatted(item, alias)).get(0).name()
+                );
+            }
+
+            for (String as : List.of("AS ", "")) {
+                String sql = "SELECT %s %s%s FROM items ORDER BY %s".formatted(item, as, name, cut);
+
+                assertEquals(name, expressionColumns(sql).get(0).name(), sql);
+            }
+        }
+
+        assertEquals("Größe", expressionColumns("SELECT score Größe, id FROM items").get(0).name());
+    }
+
+    /** Arithmetic is typed from its operands and reads no NULL where neither of them does. */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "score + 1|INTEGER|false",
+            "score - id|BIGINT|false",
+            "score * 1.5|DECIMAL|false",
+            "score + rating|INTEGER|true",
+            "(score + 1) * (id - 2)|BIGINT|false",
+            "at_day - at_day|INTEGER|true",
+            "at_zoned - now()|INTERVAL|true",
+            "score - coalesce(rating, 0)|INTEGER|false",
+            "sum(score) - count(*)|BIGINT|true",
+            "count(*) OVER () - 1|BIGINT|false",
+            "sum(score) OVER (ORDER BY id)|BIGINT|true",
+            "max(at_day) OVER ()|DATE|true"
+        }
+    )
+    void shouldTypeArithmeticAndAggregatesWithAWindow(String item, ColumnType type, boolean nullable) {
+        QueryColumn column = expressionColumns("SELECT " + item + " AS v FROM items").get(0);
+
+        assertEquals(type, column.type());
+        assertEquals(nullable, column.nullable());
+    }
+
+    /** An operand without a type of its own leaves arithmetic to a cast. */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "at_zoned + '1 day'",
+            "score + :more",
+            "score + label",
+            "ranks + ranks",
+            "score OPERATOR(pg_catalog.+) 1",
+            "sum(score) FILTER (WHERE active) OVER ()"
+        }
+    )
+    void shouldRejectArithmeticOfAnUnknownOperandType(String item) {
+        assertTrue(
+            expressionRejection("SELECT " + item + " AS v FROM items").startsWith("Cannot infer the type of ")
+        );
+    }
+
+    /** A cast around such an item keeps the type and the nullness it had. */
+    @Test
+    void shouldKeepTheNullnessOfACastAroundAWindowCount() {
+        assertTrue(expressionColumns("SELECT (count(*) OVER ())::bigint AS v FROM items").get(0).nullable());
+        assertTrue(expressionColumns("SELECT (score + 1)::bigint AS v FROM items").get(0).nullable());
     }
 
     /**
@@ -6309,8 +6406,8 @@ class QueryAnalyzerTest {
                 + ";CASE WHEN active THEN tags ELSE label END",
             "SELECT CASE WHEN active THEN avatar ELSE label END AS v FROM items"
                 + ";CASE WHEN active THEN avatar ELSE label END",
-            "SELECT CASE WHEN active THEN score + 1 ELSE score END AS v FROM items"
-                + ";CASE WHEN active THEN score + 1 ELSE score END",
+            "SELECT CASE WHEN active THEN score ^ 2 ELSE score END AS v FROM items"
+                + ";CASE WHEN active THEN score ^ 2 ELSE score END",
             "SELECT CASE WHEN active THEN label ELSE :p END AS v FROM items"
                 + ";CASE WHEN active THEN label ELSE :p END",
             "SELECT CASE WHEN active THEN :p ELSE label END AS v FROM items"
@@ -6405,9 +6502,9 @@ class QueryAnalyzerTest {
     @Test
     void shouldRejectAnUntypedItemInsideAScalarSubqueryByItsOwnDiagnostic() {
         assertEquals(
-            "Cannot infer the type of i.score + 1 in SELECT; state it with a cast and an alias,"
-                + " such as (i.score + 1)::<type> AS <alias>",
-            expressionRejection("SELECT (SELECT i.score + 1 FROM items i) AS v FROM items")
+            "Cannot infer the type of i.score ^ 2 in SELECT; state it with a cast and an alias,"
+                + " such as (i.score ^ 2)::<type> AS <alias>",
+            expressionRejection("SELECT (SELECT i.score ^ 2 FROM items i) AS v FROM items")
         );
     }
 

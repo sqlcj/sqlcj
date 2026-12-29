@@ -1,5 +1,6 @@
 -- One query per group of select-list literals, boolean expressions,
--- concatenations, CASE expressions, scalar subqueries, JSON element accesses,
+-- concatenations, arithmetic, CASE expressions, scalar subqueries, JSON element
+-- accesses, aggregates with OVER,
 -- and unnest calls typed without a cast, beside the placeholders an array
 -- comparison types, so PostgreSQL 16 states the type and the nullness sqlcj
 -- analyzed, with the forms whose nullness depends on their operands written
@@ -184,6 +185,38 @@ FROM (
     FROM items
 ) d
 ORDER BY d.lower;
+
+-- name: CalculateItems :many
+SELECT score + 1                              AS next,
+       score * id                             AS product,
+       score / 2                              AS half,
+       score % 2                              AS remainder,
+       score * 1.5                            AS weighted,
+       score + rating                         AS rated,
+       (score + rating) * 2                   AS doubled,
+       score - coalesce(rating, 0)            AS rest,
+       CASE WHEN active THEN score + 1 ELSE 0 END AS chosen,
+       current_date - current_date            AS days,
+       current_date + score                   AS due,
+       now() - now()                          AS elapsed
+FROM items
+ORDER BY id;
+
+-- name: TotalItems :many
+SELECT count(*) OVER (),
+       count(rating) OVER ()                  AS rated,
+       sum(score) OVER (ORDER BY id)          AS running,
+       avg(score) OVER (PARTITION BY active)  AS average,
+       min(label) OVER ()                     AS first_label,
+       max(rating) OVER (PARTITION BY id)     AS own_rating,
+       count(*) OVER () - 1                   AS others,
+       score - sum(score) OVER ()             AS difference
+FROM items
+ORDER BY id;
+
+-- name: SummariseScores :one
+SELECT sum(score) - count(*) AS above
+FROM items;
 
 -- name: ListTagged :many
 SELECT id

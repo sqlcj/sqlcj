@@ -4331,10 +4331,10 @@ class SqlcjCompilerIntegrationTest {
             Arguments.of(":exec", "SET statement_timeout = 0", statement),
             Arguments.of(
                 ":many",
-                "SELECT COUNT(*) OVER () AS n FROM users",
-                "Cannot infer the type of COUNT(*) OVER () in SELECT;"
+                "SELECT array_agg(id) OVER () AS n FROM users",
+                "Cannot infer the type of array_agg(id) OVER () in SELECT;"
                     + " state it with a cast and an alias,"
-                    + " such as (COUNT(*) OVER ())::<type> AS n"
+                    + " such as (array_agg(id) OVER ())::<type> AS n"
             ),
             Arguments.of(
                 ":many",

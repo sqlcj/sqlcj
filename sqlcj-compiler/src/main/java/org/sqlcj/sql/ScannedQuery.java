@@ -18,6 +18,7 @@ import org.sqlcj.pgparser.nodes.ScanToken;
 import org.sqlcj.pgparser.nodes.SortBy;
 import org.sqlcj.pgparser.nodes.TypeCast;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -48,6 +49,9 @@ import java.util.Set;
  * location for them either.
  */
 public final class ScannedQuery implements ScannedStatement {
+
+    /** The number of bytes PostgreSQL stores of a name. */
+    private static final int LONGEST_NAME = 63;
 
     /** The words that close an {@code IS [NOT] NULL} test. */
     private static final Set<String> NULL_TEST_WORDS = Set.of("IS", "NOT", "NULL", "ISNULL", "NOTNULL");
@@ -403,12 +407,13 @@ public final class ScannedQuery implements ScannedStatement {
     }
 
     /**
-     * The last token of the {@code CASE} expressions and the casts one node
-     * writes inside itself, whose own trailing words PostgreSQL's tree states no
-     * location for, so that a span ending at such a form reaches the words that
-     * close it — the {@code END} of an {@code a || CASE ... END} and the second
-     * word of an {@code a || b::character varying}, where the node itself is the
-     * {@code ||} rather than the form written at its end.
+     * The last token of the {@code CASE} expressions, the casts, and the calls
+     * one node writes inside itself, whose own trailing words PostgreSQL's tree
+     * states no location for, so that a span ending at such a form reaches the
+     * words that close it — the {@code END} of an {@code a || CASE ... END}, the
+     * second word of an {@code a || b::character varying}, and the parentheses
+     * of an {@code a < now()}, where the node itself is the operator rather than
+     * the form written at its end.
      *
      * <p>Each form states where it begins, so its end is read from the form
      * itself rather than from the words written after the node: a {@code CASE}
@@ -424,6 +429,8 @@ public final class ScannedQuery implements ScannedStatement {
                 index = Math.max(index, nestedCaseEnd(conditional));
             } else if (part instanceof TypeCast cast) {
                 index = Math.max(index, nestedCastEnd(cast));
+            } else if (part instanceof FuncCall call) {
+                index = Math.max(index, nestedCallEnd(call));
             }
         }
 
@@ -441,6 +448,19 @@ public final class ScannedQuery implements ScannedStatement {
         return token < 0
             ? -1
             : caseEnd(token, -1);
+    }
+
+    /**
+     * The last token of one call written inside a node, its argument list and
+     * the clauses after it included, and {@code -1} where the source writes no
+     * token there.
+     */
+    private int nestedCallEnd(FuncCall call) {
+        int token = tokenIndexAt(call.location());
+
+        return token < 0
+            ? -1
+            : callSuffix(callArguments(token, token));
     }
 
     /**
@@ -640,7 +660,7 @@ public final class ScannedQuery implements ScannedStatement {
 
             return item.name() == null || item.name().isEmpty()
                 ? value
-                : alias(value);
+                : alias(value, item.name());
         }
 
         return last;
@@ -800,19 +820,57 @@ public final class ScannedQuery implements ScannedStatement {
 
     /**
      * The last token of one select item's own alias, which the tree states as
-     * the name it stores rather than as a location, so it is the name written
-     * after the item and the {@code AS} written before that name.
+     * the name it stores rather than as a location. Words of the item that the
+     * tree states no location for, such as the precision of
+     * {@code current_timestamp(3)}, may stand before it.
+     *
+     * <p>{@code AS} is reserved, so outside every bracket the name after it is
+     * the alias. An alias without it is the first name that PostgreSQL stores as
+     * the tree states it.
      */
-    private int alias(int last) {
-        int index = last;
+    private int alias(int last, String stored) {
+        int depth = 0;
 
-        if (isWord(index + 1, "AS")) {
-            index++;
+        for (int index = last + 1; index < tokens.size(); index++) {
+            String token = tokens.get(index);
+
+            depth += bracketDepth(token);
+
+            if (depth < 0 || depth == 0 && (",".equals(token) || ";".equals(token))) {
+                break;
+            }
+
+            if (depth > 0 || !SqlTokens.isName(token)) {
+                continue;
+            }
+
+            if ("AS".equalsIgnoreCase(token)) {
+                return index + 1 < tokens.size() && SqlTokens.isName(tokens.get(index + 1))
+                    ? index + 1
+                    : last;
+            }
+
+            if (isStoredAs(token, stored)) {
+                return index;
+            }
         }
 
-        return index + 1 < tokens.size() && SqlTokens.isName(tokens.get(index + 1))
-            ? index + 1
+        return last + 1 < tokens.size() && SqlTokens.isName(tokens.get(last + 1))
+            ? last + 1
             : last;
+    }
+
+    /**
+     * Reports whether PostgreSQL stores one written name as {@code stored},
+     * which is only the beginning of a name longer than 63 bytes. A character of
+     * several bytes is not cut, so the stored name may be up to three shorter.
+     */
+    private static boolean isStoredAs(String name, String stored) {
+        String whole = StoredName.of(name);
+
+        return whole.equals(stored)
+            || whole.startsWith(stored)
+                && stored.getBytes(StandardCharsets.UTF_8).length >= LONGEST_NAME - 3;
     }
 
     /**

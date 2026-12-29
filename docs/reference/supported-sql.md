@@ -87,8 +87,8 @@ cast of a column that is never null.
 
 ### Aggregates
 
-These need no cast. An alias is needed only if two results would have the same
-name.
+These need no cast, also with `OVER`, as in `count(*) OVER ()`. An alias is
+needed only if two results would have the same name.
 
 | Expression | Type | Nullable |
 | --- | --- | --- |
@@ -100,11 +100,12 @@ name.
 
 - Except for `count`, the argument must be a column. `sum(total * 2)` needs a
   cast.
-- Only `count` works with `FILTER`. The others need a cast then.
+- Only `count` works with `FILTER`. The others need a cast then, and so does
+  every aggregate with both `FILTER` and `OVER`.
 - `min` and `max` do not work for `boolean`, `uuid`, `bytea`, `json`, `jsonb`,
   `macaddr`, and `macaddr8`.
-- `array_agg` does not work for arrays, `bytea`, `json`, and `jsonb`.
-- An aggregate with `OVER`, such as `count(*) OVER ()`, needs a cast.
+- `array_agg` does not work for arrays, `bytea`, `json`, and `jsonb`, and with
+  `OVER`.
 
 ### Functions
 
@@ -141,7 +142,9 @@ name.
 - Without an alias, the result has the column name that PostgreSQL gives it, so
   `trim(name)` gives `btrim`.
 - A name with a schema, such as `pg_catalog.lower(name)`, needs a cast.
-- `current_timestamp` and arithmetic such as `total + 1` need a cast.
+- `current_timestamp` needs a cast.
+- An argument such as `total + 1` needs a cast, as in
+  `round((total * 1.19)::numeric, 2)`.
 - A function that returns `void`, such as `pg_notify`, needs a cast to `text`
   and an alias, in a `:one` query.
 
@@ -157,13 +160,19 @@ These need an alias but no cast.
 | `@>`, `<@`, `&&`, and the `JSONB` operators `?`, <code>?&#124;</code>, `?&` | `boolean` | if an operand is, and always with an `ARRAY[...]` operand |
 | `= ANY`, `<> ALL`, `IN (SELECT ...)` | `boolean` | yes |
 | <code>a &#124;&#124; b</code> for text | `text` | if an operand is |
+| `+`, `-`, `*`, `/`, `%` for numbers | The wider type of the two; `double precision` if only one is `real` | if an operand is |
+| `date - date` | `integer` | if an operand is |
+| `date + 1`, `date - 1` | `date` | if an operand is |
+| `+` and `-` for other dates, times, and intervals, and an interval `*` or `/` a number | The type that PostgreSQL gives it, such as `interval` for `now() - created_at` | if an operand is |
 | `CASE` | The common type of its results | if a result is, or without `ELSE` |
 | `(SELECT ...)` with one column | The type of that column | yes |
 | `->>`, `#>>` | `text` | yes |
 | `->`, `#>` on `jsonb` | `jsonb` | yes |
 | `unnest(array_column)` | The type of the array's elements | yes |
 
-`NULL`, `SIMILAR TO`, `IS TRUE`, and `->` on `json` need a cast.
+`NULL`, `SIMILAR TO`, `IS TRUE`, and `->` on `json` need a cast. So does
+arithmetic with a [parameter](queries.md#parameter-types), with a text such as
+`'1 day'`, or with an expression whose type sqlcj does not know.
 
 ## Predicates
 

@@ -54,7 +54,7 @@ for (CountOrdersByUserResult result : userRepository.countOrdersByUser()) {
 The alias `orders` names the component. sqlcj knows the types of columns, of
 `count`, and of [many other functions](../reference/supported-sql.md#functions).
 For another expression, write the type as a cast, as in
-`(total * 2)::numeric AS doubled`.
+`string_agg(email, ', ')::text AS emails`.
 
 ## Next steps
 
