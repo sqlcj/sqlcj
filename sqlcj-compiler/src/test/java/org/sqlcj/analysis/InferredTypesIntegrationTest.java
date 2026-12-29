@@ -231,7 +231,8 @@ class InferredTypesIntegrationTest {
                 "to_char(amount * 2, '999.99')",
                 "lower(daterange('2026-01-01', '2026-02-01'))",
                 "upper('[1,3)'::int8range)",
-                "coalesce(upper(days), current_date)"
+                "coalesce(upper(days), current_date)",
+                "sum(CASE WHEN active THEN amount ELSE 0 - amount END)"
             )
         );
 

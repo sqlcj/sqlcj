@@ -241,6 +241,15 @@ final class Placeholders {
         return typedOccurrences.remove(placeholder.location());
     }
 
+    /** Reports whether any clause typed one placeholder so far. */
+    boolean isTyped(ParamRef placeholder) {
+        int location = placeholder.location();
+
+        return typedOccurrences.containsKey(location)
+            || deferredOccurrences.containsKey(location)
+            || arrayElementOccurrences.containsKey(location);
+    }
+
     /**
      * The occurrence a {@code HAVING} comparison typed for one placeholder, and
      * {@code null} when none did. A deferred occurrence is read where no clause

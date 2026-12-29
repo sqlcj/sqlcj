@@ -365,12 +365,12 @@ public final class QueryAnalyzer {
                 )
             );
         } catch (RuntimeException e) {
-            if (analysis.missingTypes().isEmpty()) {
+            if (e instanceof MissingTypesException || analysis.missingTypes().isEmpty()) {
                 throw e;
             }
 
             // What fails after an item without a type may fail because of it.
-            throw analysis.missingTypes().rejection();
+            throw placeholderResolver.unfinishedRejection(analysis);
         }
     }
 

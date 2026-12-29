@@ -3,6 +3,7 @@ package org.sqlcj.analysis;
 import org.sqlcj.pgparser.nodes.A_Const;
 import org.sqlcj.pgparser.nodes.A_Expr;
 import org.sqlcj.pgparser.nodes.A_Expr_Kind;
+import org.sqlcj.pgparser.nodes.A_Indirection;
 import org.sqlcj.pgparser.nodes.A_Star;
 import org.sqlcj.pgparser.nodes.BoolExpr;
 import org.sqlcj.pgparser.nodes.BooleanValue;
@@ -37,7 +38,6 @@ import org.sqlcj.sql.ScannedQuery;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -274,6 +274,22 @@ final class ProjectionResolver {
     /** The aggregates that take an expression, whose type may depend on a parameter. */
     private static final Set<String> TYPED_AGGREGATES = Set.of("sum", "avg", "min", "max", "string_agg");
 
+    /** The functions whose type depends on the types of their arguments. */
+    private static final Set<String> ARGUMENT_TYPED_FUNCTIONS = Set.of(
+        "sum",
+        "avg",
+        "min",
+        "max",
+        "string_agg",
+        "abs",
+        "round",
+        "date_trunc",
+        "lag",
+        "lead",
+        "first_value",
+        "last_value"
+    );
+
     /** The functions that read a bound of a range, beside changing the case of a text. */
     private static final Set<String> RANGE_BOUND_FUNCTIONS = Set.of("lower", "upper");
 
@@ -431,7 +447,7 @@ final class ProjectionResolver {
 
             if (column == null) {
                 if (!analysis.missingTypes().collectsItemsOf(plainSelect)) {
-                    throw analysis.missingTypes().rejection();
+                    throw analyzer.placeholderResolver.unfinishedRejection(analysis);
                 }
 
                 continue;
@@ -978,7 +994,7 @@ final class ProjectionResolver {
                         castOperand(expression, scanned),
                         hintAlias(alias)
                     ),
-                    typingParameters(expression, scanned)
+                    typingPlaceholders(expression, scanned)
                 );
         }
 
@@ -986,16 +1002,40 @@ final class ProjectionResolver {
     }
 
     /**
-     * The parameters whose types may be all one untyped item needs, which are
-     * those inside it, and none for a call of a function whose result sqlcj
-     * never knows.
+     * The placeholders whose types may be all one untyped item needs, which are
+     * those inside it, and none for an item that needs a cast of its own
+     * whatever they are.
      */
-    private Set<Integer> typingParameters(Node expression, ScannedQuery scanned) {
+    private List<ParamRef> typingPlaceholders(Node expression, ScannedQuery scanned) {
+        List<ParamRef> placeholders = new ArrayList<>();
+
+        if (!needsOwnCast(expression, scanned)) {
+            NodeWalk.walk(expression, node -> {
+                if (node instanceof ParamRef placeholder) {
+                    placeholders.add(placeholder);
+                }
+            });
+        }
+
+        return placeholders;
+    }
+
+    /**
+     * Reports whether the type of one expression comes from a part whose type
+     * sqlcj never knows, however its placeholders are typed: a call of another
+     * function, an aggregate with {@code FILTER}, or another operator.
+     */
+    private boolean needsOwnCast(Node expression, ScannedQuery scanned) {
         if (expression instanceof FuncCall function) {
-            CatalogueCall call = catalogueCall(function, scanned);
             String name = unqualifiedName(function, scanned);
 
-            boolean known = name != null && TYPED_AGGREGATES.contains(name)
+            if ("count".equals(name)) {
+                return false;
+            }
+
+            CatalogueCall call = catalogueCall(function, scanned);
+
+            boolean typed = name != null && TYPED_AGGREGATES.contains(name) && function.aggFilter() == null
                 || call != null
                     && analyzer.functionCatalogue.holds(
                         call.name(),
@@ -1003,20 +1043,27 @@ final class ProjectionResolver {
                         FunctionCatalogue.Reading.INFERRED
                     );
 
-            if (!known) {
-                return Set.of();
-            }
+            return !typed
+                || ARGUMENT_TYPED_FUNCTIONS.contains(name)
+                    && function.args().stream().anyMatch(argument -> needsOwnCast(argument, scanned));
         }
 
-        Set<Integer> parameters = new HashSet<>();
+        if (expression instanceof A_Expr operation && operation.kind() == A_Expr_Kind.AEXPR_NULLIF) {
+            return needsOwnCast(operation.lexpr(), scanned);
+        }
 
-        NodeWalk.walk(expression, node -> {
-            if (node instanceof ParamRef parameter) {
-                parameters.add(parameter.number());
+        if (expression instanceof A_Expr operation && operation.kind() == A_Expr_Kind.AEXPR_OP) {
+            if (isArithmetic(operation) || isConcatenation(operation)) {
+                return needsOwnCast(operation.lexpr(), scanned) || needsOwnCast(operation.rexpr(), scanned);
             }
-        });
 
-        return parameters;
+            return !isJsonElementAccess(operation)
+                && !analyzer.placeholderResolver.readsJsonText(operation)
+                && !isBooleanExpression(operation)
+                && !(operation.lexpr() == null && operation.rexpr() instanceof A_Const);
+        }
+
+        return resultNodes(expression).stream().anyMatch(result -> needsOwnCast(result, scanned));
     }
 
     /**
@@ -2251,22 +2298,16 @@ final class ProjectionResolver {
         Analysis analysis,
         Scope scope
     ) {
-        boolean nonNull = true;
+        // Both are read first, because reading one types the placeholders inside it.
+        FunctionCatalogue.Argument left = operandFact(operation.lexpr(), analysis, scope);
+        FunctionCatalogue.Argument right = operandFact(operation.rexpr(), analysis, scope);
 
-        for (Node operand : List.of(operation.lexpr(), operation.rexpr())) {
-            FunctionCatalogue.Argument fact = operandFact(operand, analysis, scope);
-
-            if (!isTextOperand(fact)) {
-                return null;
-            }
-
-            nonNull &= fact.nonNull();
-        }
-
-        return new FunctionCatalogue.Result(
-            new FunctionCatalogue.ResultType(ColumnType.TEXT),
-            nonNull
-        );
+        return isTextOperand(left) && isTextOperand(right)
+            ? new FunctionCatalogue.Result(
+                new FunctionCatalogue.ResultType(ColumnType.TEXT),
+                left.nonNull() && right.nonNull()
+            )
+            : null;
     }
 
     /**
@@ -2447,12 +2488,28 @@ final class ProjectionResolver {
             results.add(((CaseWhen) when).result());
         }
 
+        // Every part is read first, because reading one types the placeholders inside
+        // it.
+        if (conditional.arg() == null) {
+            for (Node when : conditional.args()) {
+                analyzer.placeholderResolver.resolveParameters(
+                    ((CaseWhen) when).expr(),
+                    scope,
+                    analysis
+                );
+            }
+        }
+
+        List<FunctionCatalogue.Argument> facts = new ArrayList<>();
+
+        for (Node result : results) {
+            facts.add(operandFact(result, analysis, scope));
+        }
+
         org.sqlcj.schema.Column resolved = null;
         boolean nonNull = defaultResult != null;
 
-        for (Node result : results) {
-            FunctionCatalogue.Argument fact = operandFact(result, analysis, scope);
-
+        for (FunctionCatalogue.Argument fact : facts) {
             if (
                 fact.kind() == FunctionCatalogue.Kind.UNTYPED
                     || fact.kind() == FunctionCatalogue.Kind.PLACEHOLDER
@@ -2474,16 +2531,6 @@ final class ProjectionResolver {
 
             if (resolved == null) {
                 return null;
-            }
-        }
-
-        if (conditional.arg() == null) {
-            for (Node when : conditional.args()) {
-                analyzer.placeholderResolver.resolveParameters(
-                    ((CaseWhen) when).expr(),
-                    scope,
-                    analysis
-                );
             }
         }
 
@@ -2633,7 +2680,34 @@ final class ProjectionResolver {
         Scope scope
     ) {
         return analysis.inferredFacts()
-            .of(expression, scope, () -> readInferredFact(expression, analysis, scope));
+            .of(expression, scope, () -> {
+                try {
+                    return readInferredFact(expression, analysis, scope);
+                } catch (IllegalArgumentException e) {
+                    if (readsUnlistedReference(expression, scope)) {
+                        return null;
+                    }
+
+                    throw e;
+                }
+            });
+    }
+
+    /**
+     * Whether one expression reads, outside a subquery, a reference no source
+     * lists as a column. The names are checked before, so this is a system
+     * column or a whole row, which has no type here.
+     */
+    private boolean readsUnlistedReference(Node expression, Scope scope) {
+        if (expression instanceof SubLink) {
+            return false;
+        }
+
+        ColumnRef column = analyzer.sources.directColumn(expression);
+
+        return column != null
+            ? analyzer.sources.lookupColumn(column, scope).isEmpty()
+            : NodeWalk.children(expression).stream().anyMatch(child -> readsUnlistedReference(child, scope));
     }
 
     private FunctionCatalogue.Argument readInferredFact(
@@ -2775,17 +2849,17 @@ final class ProjectionResolver {
             return null;
         }
 
+        if (isRangeBound(call, analysis, scope)) {
+            return reading == FunctionCatalogue.Reading.INFERRED
+                ? rangeBoundResult(call.arguments().get(0), analysis, scope)
+                : null;
+        }
+
         boolean rows = analyzer.functionCatalogue.readsRows(call.name(), call.form());
         List<FunctionCatalogue.Argument> arguments = new ArrayList<>();
 
         for (Node argument : call.arguments()) {
             arguments.add(argumentFact(argument, analysis, scope, resolving, reading, rows));
-        }
-
-        if (isRangeBound(call, analysis, scope)) {
-            return reading == FunctionCatalogue.Reading.INFERRED
-                ? rangeBoundResult(call.arguments().get(0), analysis, scope)
-                : null;
         }
 
         return analyzer.functionCatalogue.result(
@@ -2835,9 +2909,11 @@ final class ProjectionResolver {
 
     /**
      * Whether one expression may be a range: a column or a cast of a type sqlcj
-     * does not map and PostgreSQL does not read as a text, a call that builds a
-     * range, or an operator or a {@code COALESCE} over one of these. Any other
-     * expression of no known type is still read as a text.
+     * does not map and PostgreSQL does not read as a text, an element of an
+     * array of one, a call that builds a range, or an operator, a
+     * {@code COALESCE}, a {@code NULLIF}, a {@code GREATEST}, a {@code CASE}, or
+     * a subquery over one of these. Any other expression of no known type is
+     * still read as a text.
      */
     private boolean mayBeRange(Node expression, Analysis analysis, Scope scope) {
         ColumnRef column = analyzer.sources.directColumn(expression);
@@ -2867,8 +2943,89 @@ final class ProjectionResolver {
                     || mayBeRange(operation.rexpr(), analysis, scope));
         }
 
-        return expression instanceof CoalesceExpr coalesce
-            && coalesce.args().stream().anyMatch(value -> mayBeRange(value, analysis, scope));
+        if (expression instanceof A_Expr nullif && nullif.kind() == A_Expr_Kind.AEXPR_NULLIF) {
+            return mayBeRange(nullif.lexpr(), analysis, scope);
+        }
+
+        if (expression instanceof A_Indirection element) {
+            ColumnRef array = analyzer.sources.directColumn(element.arg());
+
+            return array != null
+                && analyzer.sources.lookupColumn(array, scope)
+                    .map(resolved -> resolved.column().unsupportedType())
+                    .filter(type -> type.endsWith("]"))
+                    .filter(type -> mayBeRangeType(type.substring(0, type.indexOf('['))))
+                    .isPresent();
+        }
+
+        if (expression instanceof SubLink subquery) {
+            return subquery.subLinkType() == SubLinkType.EXPR_SUBLINK
+                && selectsRange((SelectStmt) subquery.subselect(), analysis, scope);
+        }
+
+        return resultNodes(expression).stream().anyMatch(value -> mayBeRange(value, analysis, scope));
+    }
+
+    /** The parts of one expression of which it returns one, and none for any other expression. */
+    private List<Node> resultNodes(Node expression) {
+        if (expression instanceof CoalesceExpr coalesce) {
+            return coalesce.args();
+        }
+
+        if (expression instanceof MinMaxExpr choice) {
+            return choice.args();
+        }
+
+        if (!(expression instanceof CaseExpr conditional)) {
+            return List.of();
+        }
+
+        List<Node> results = new ArrayList<>();
+
+        for (Node when : conditional.args()) {
+            results.add(((CaseWhen) when).result());
+        }
+
+        if (conditional.defresult() != null) {
+            results.add(conditional.defresult());
+        }
+
+        return results;
+    }
+
+    /**
+     * Whether a scalar subquery may select a range. Its sources are read in an
+     * analysis of their own, because the query's own one types a placeholder
+     * once, and a source this subset cannot read states no range.
+     */
+    private boolean selectsRange(SelectStmt subquery, Analysis analysis, Scope scope) {
+        if (subquery.targetList().size() != 1) {
+            return false;
+        }
+
+        Analysis reading = new Analysis(
+            analysis.parsedSql(),
+            analysis.schema(),
+            analyzer.placeholderResolver.toPlaceholders(analysis.parsedSql(), analysis.schema())
+        );
+
+        try {
+            Scope inner = new Scope(
+                scope.scanned(),
+                analyzer.sources.resolvePlainSelectSources(
+                    subquery,
+                    reading,
+                    scope.commonTableExpressions(),
+                    scope
+                ),
+                scope.commonTableExpressions(),
+                scope
+            );
+
+            return mayBeRange(((ResTarget) subquery.targetList().get(0)).val(), reading, inner);
+        } catch (UnsupportedOperationException | IllegalArgumentException e) {
+            return false;
+        }
     }
 
     /**

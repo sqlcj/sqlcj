@@ -142,7 +142,8 @@ name.
 - The arguments must be of types that PostgreSQL 16 accepts for the function.
 - `lower` and `upper` of a range or multirange of PostgreSQL, such as
   `daterange`, return a bound, which is always nullable. For a range type of your
-  own, add a cast to the type of the bounds.
+  own, or an expression such as `lower(nullif(stay, 'empty'))`, add a cast to the
+  type of the bounds.
 - Without an alias, the result has the column name that PostgreSQL gives it, so
   `trim(name)` gives `btrim`.
 - A name with a schema, such as `pg_catalog.lower(name)`, needs a cast.

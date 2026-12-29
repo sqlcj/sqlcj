@@ -4622,7 +4622,15 @@ class QueryAnalyzerTest {
         strings = {
             "lower(ratios)",
             "lower(stay * daterange('2026-01-01', '2026-02-01'))",
-            "lower(coalesce(stay, stay))"
+            "lower(coalesce(stay, stay))",
+            "lower(nullif(stay, 'empty'))",
+            "max(lower(nullif(stay, 'empty')))",
+            "upper(CASE WHEN title = 'a' THEN stay END)",
+            "max(lower(CASE WHEN title = 'a' THEN NULL ELSE stay END))",
+            "lower(greatest(stay, stay))",
+            "max(lower(stays[1]))",
+            "max(lower((SELECT x.stay FROM stays x LIMIT 1)))",
+            "string_agg(lower((SELECT x.stay FROM stays x LIMIT 1)), ',')"
         }
     )
     void shouldRequireACastOfARangeBound(String bound) {
@@ -4653,7 +4661,13 @@ class QueryAnalyzerTest {
             "upper(kind)",
             "lower(concat_ws(' ', title, title))",
             "lower(current_user)",
-            "lower(left(title, 2))"
+            "lower(left(title, 2))",
+            "lower(nullif(owner, 'x'))",
+            "lower(CASE WHEN title = 'a' THEN kind END)",
+            "lower((SELECT x.owner FROM stays x LIMIT 1))",
+            "lower((SELECT x.title FROM stays x JOIN stays y ON y.title = x.title))",
+            "lower((SELECT d.t FROM (SELECT initcap(x.title) AS t FROM stays x) d))",
+            "lower((SELECT 'a'))"
         }
     )
     void shouldTypeACaseChangeOfAnUnknownText(String call) {
@@ -4670,6 +4684,7 @@ class QueryAnalyzerTest {
                     "stays",
                     List.of(
                         new Column("stay", null, false, "DATERANGE"),
+                        new Column("stays", null, false, "DATERANGE[]"),
                         new Column("ratios", null, true, "FLOATRANGE"),
                         new Column("owner", null, false, "NAME"),
                         new Column("kind", null, true, "\"char\""),
@@ -13477,7 +13492,21 @@ class QueryAnalyzerTest {
             "SELECT d.a || 'x' AS b FROM (SELECT initcap(label) AS a FROM items) d;initcap(label)",
             "SELECT initcap(label) AS a, (SELECT score ^ 2 FROM items) AS b FROM items;initcap(label), score ^ 2",
             "SELECT :p AS a, :p AS b FROM items;:p",
-            "SELECT initcap(label) AS a, count(*), count(id) FROM items;initcap(label)"
+            "SELECT initcap(label) AS a, count(*), count(id) FROM items;initcap(label)",
+            "SELECT CASE WHEN score > :p THEN -score ELSE score END AS v FROM items"
+                + ";CASE WHEN score > :p THEN -score ELSE score END",
+            "SELECT coalesce(sum(CASE WHEN at_day >= :from AND at_day < :to THEN -score ELSE 0 END), 0) AS v FROM items"
+                + ";coalesce(sum(CASE WHEN at_day >= :from AND at_day < :to THEN -score ELSE 0 END), 0)",
+            "SELECT initcap(label) || CASE WHEN score > :p THEN 'a' ELSE 'b' END AS v FROM items"
+                + ";initcap(label) || CASE WHEN score > :p THEN 'a' ELSE 'b' END",
+            "SELECT sum(score) FILTER (WHERE at_day >= :from) AS v FROM items"
+                + ";sum(score) FILTER (WHERE at_day >= :from), :from",
+            "SELECT coalesce(sum(score) FILTER (WHERE at_day >= :from), 0) AS v FROM items"
+                + ";coalesce(sum(score) FILTER (WHERE at_day >= :from), 0), :from",
+            "SELECT -score * :p AS v FROM items;-score * :p, :p",
+            "SELECT initcap(label) || :p AS v FROM items;initcap(label) || :p, :p",
+            "SELECT coalesce(ctid = '(0,1)', false) AS v FROM items;coalesce(ctid = '(0,1)', false)",
+            "SELECT coalesce(i IS NULL, false) AS v FROM items i;coalesce(i IS NULL, false)"
         }
     )
     void shouldReportEveryMissingCastOfAQuery(String sql, String expected) {
@@ -13501,11 +13530,37 @@ class QueryAnalyzerTest {
             "SELECT CASE WHEN active THEN label ELSE :p END AS v FROM items;:p",
             "SELECT :p -> 'k' AS v FROM items;:p",
             "SELECT initcap(:p) AS v FROM items;initcap(:p), :p",
+            "SELECT score * :p AS v, docs FROM items;:p",
+            "SELECT upper(left(label, 1)) || :p AS v FROM items;:p",
+            "SELECT extract(year FROM age(at_zoned)) + :p AS v FROM items;:p",
+            "SELECT coalesce(length(initcap(label)), :p) AS v FROM items;:p",
+            "SELECT score * :p AS v, score * 2 FROM items;:p",
+            "SELECT round(score * :p, 2) AS v, count(*), count(id) FROM items;:p",
+            "SELECT d.v FROM (SELECT round(score * :p, 2) AS v FROM items) d;:p",
+            "SELECT (SELECT score * :p FROM items) AS v FROM items;:p",
+            "SELECT score * :p AS v, docs FROM items WHERE id = :p;score * :p",
+            "SELECT score * :p AS v, docs FROM items WHERE id = :q;:p",
             "SELECT name || :p AS v FROM items WHERE id = :p;name || :p"
         }
     )
     void shouldAskOnlyForTheCastOfAPlaceholderThatTypesItsItem(String sql, String expected) {
         assertEquals(expected, missingCasts(sql));
+    }
+
+    /** A mistake inside an argument is reported, not hidden behind a missing cast. */
+    @Test
+    void shouldKeepTheRejectionOfASourceInsideAnArgument() {
+        String subquery = "(SELECT sum(x.q) FROM other.g x)";
+
+        for (String item : List.of(subquery, "coalesce(" + subquery + ", 0)")) {
+            String message = assertThrows(
+                IllegalArgumentException.class,
+                () -> expressionModel("SELECT " + item + " AS v FROM items")
+            )
+                .getMessage();
+
+            assertTrue(message.contains("belongs to schema other"), message);
+        }
     }
 
     /** The expressions one read of the expression schema asks a cast for. */
