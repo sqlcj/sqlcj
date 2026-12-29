@@ -422,6 +422,9 @@ public final class SqlcjCompiler {
      * entries analyzed before it are reported first. A type override that names
      * nothing ends the run by itself, as every other failure of the
      * configuration does.
+     *
+     * <p>Entries of the same schema files and namespace share one schema, so
+     * the files are parsed once. A failure ends the run, so none is shared.
      */
     private List<QueryGroupModel> analyzeSources(
         List<Source> sources,
@@ -431,13 +434,17 @@ public final class SqlcjCompiler {
     ) {
         List<Diagnostic> diagnostics = new ArrayList<>();
         List<QueryGroupModel> groups = new ArrayList<>(sources.size());
+        Map<SchemaInput, Schema> schemas = new HashMap<>();
 
         for (int index = 0; index < sources.size(); index++) {
             Source source = sources.get(index);
             Schema schema;
 
             try {
-                schema = parseSchema(source);
+                schema = schemas.computeIfAbsent(
+                    new SchemaInput(source.namespace(), source.schemaFiles()),
+                    input -> parseSchema(source)
+                );
             } catch (CompilationException e) {
                 if (diagnostics.isEmpty()) {
                     throw e;
@@ -521,6 +528,10 @@ public final class SqlcjCompiler {
                 e
             );
         }
+    }
+
+    /** Everything the schema of one entry depends on. */
+    private record SchemaInput(String namespace, List<SchemaFile> files) {
     }
 
     /**

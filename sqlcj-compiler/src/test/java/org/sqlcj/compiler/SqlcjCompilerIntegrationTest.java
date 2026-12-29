@@ -29,6 +29,7 @@ import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.sqlcj.runtime.QueryExecutor;
 import org.sqlcj.runtime.RowMapper;
 import org.sqlcj.runtime.exception.QueryCardinalityException;
+import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.DdlSchemaParser;
 import org.sqlcj.schema.parser.SchemaParser;
@@ -7514,6 +7515,53 @@ class SqlcjCompilerIntegrationTest {
         assertEquals(ordersSchema, details.get(1).file());
         assertEquals(2, details.get(1).line());
         assertTrue(details.get(1).message().startsWith("Invalid schema source: "));
+    }
+
+    /** Entries of the same schema files share one schema, and another file is parsed for its own entry. */
+    @Test
+    void shouldParseTheSameSchemaFilesOnce() throws IOException {
+        Path queriesFile = tempDir.resolve("queries.sql");
+        Path otherSchema = tempDir.resolve("other-schema.sql");
+
+        Files.writeString(queriesFile, "-- name: ListUsers :many\nSELECT id FROM users;\n");
+        Files.writeString(otherSchema, "CREATE TABLE users (id UUID NOT NULL);\n");
+
+        String users = usersSchema().toString();
+        String queries = queriesFile.toString();
+        List<String> parsed = new ArrayList<>();
+        SqlcjCompiler compiler = new SqlcjCompiler(
+            (schema, sql) -> {
+                parsed.add(sql);
+
+                return new DdlSchemaParser().parse(schema, sql);
+            },
+            sqlParser -> {
+                QueryAnalyzer analyzer = new QueryAnalyzer(sqlParser);
+
+                return (query, schema) -> analyzer.analyze(query, sqlParser.parse(query.sql()), schema);
+            },
+            JavaCodeGenerator::new
+        );
+
+        List<AnalyzedSource> analyzed = compiler.analyze(
+            new Config(
+                List.of(
+                    new SqlConfig("First", users, queries),
+                    new SqlConfig("Other", otherSchema.toString(), queries),
+                    new SqlConfig("Last", users, queries)
+                ),
+                new JavaConfig(tempDir.resolve("generated").toString(), "generated")
+            ),
+            configFile()
+        );
+
+        assertEquals(List.of(Files.readString(Path.of(users)), Files.readString(otherSchema)), parsed);
+        assertEquals(
+            List.of(ColumnType.BIGINT, ColumnType.UUID, ColumnType.BIGINT),
+            analyzed.stream()
+                .map(source -> source.group().queries().get(0).columns().get(0).type())
+                .toList()
+        );
     }
 
     /** A schema rejection without a line prints no location and still carries its file. */
