@@ -307,6 +307,46 @@ final class PlaceholderResolver {
     }
 
     /**
+     * The rejection of a query whose analysis ends before its parameters are
+     * resolved, with a message for each parameter that types a collected item
+     * and that nothing can type. A parameter the query writes outside these
+     * items may take its type there, so it is left out.
+     */
+    MissingTypesException unfinishedRejection(Analysis analysis) {
+        ParsedSql parsedSql = analysis.parsedSql();
+        Map<Integer, PlaceholderOccurrence> untyped = new LinkedHashMap<>();
+        Set<Integer> typing = analysis.missingTypes()
+            .typingPlaceholders()
+            .stream()
+            .map(ParamRef::location)
+            .collect(Collectors.toSet());
+
+        for (PlaceholderOccurrence occurrence : parsedSql.placeholders()) {
+            if (typing.contains(occurrence.location())) {
+                untyped.putIfAbsent(occurrence.placeholder().number(), occurrence);
+            }
+        }
+
+        for (PlaceholderOccurrence occurrence : parsedSql.placeholders()) {
+            if (
+                !typing.contains(occurrence.location())
+                    || occurrence.cast() != null
+                    || analysis.placeholders().isTyped(occurrence.placeholder())
+                    || argumentPlaceholderType(occurrence, parsedSql.scanned()) != null
+            ) {
+                untyped.remove(occurrence.placeholder().number());
+            }
+        }
+
+        untyped.forEach(
+            (index, occurrence) -> analysis.missingTypes()
+                .addParameter(index, untypedPlaceholder(occurrence, parsedSql.parameters().names()))
+        );
+
+        return analysis.missingTypes().rejection();
+    }
+
+    /**
      * Types each remaining occurrence that is a direct argument of a catalogue
      * call at a position that states a placeholder type, which PostgreSQL 16
      * infers there, so such an occurrence executes as a bare {@code ?}.

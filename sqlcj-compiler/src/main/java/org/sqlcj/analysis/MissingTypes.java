@@ -1,9 +1,9 @@
 package org.sqlcj.analysis;
 
+import org.sqlcj.pgparser.nodes.ParamRef;
 import org.sqlcj.pgparser.nodes.SelectStmt;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -38,17 +38,24 @@ final class MissingTypes {
 
     /**
      * Adds the message about one item of the {@code SELECT} list, which is left
-     * out where one of the {@code typing} parameters has no type either: the
-     * cast of that parameter may be all the item needs.
+     * out where one of the {@code typing} placeholders has no type either: the
+     * cast of that placeholder may be all the item needs.
      */
-    void addItem(String message, Set<Integer> typing) {
+    void addItem(String message, List<ParamRef> typing) {
         missing.add(new Missing(message, typing));
+    }
+
+    /** The placeholders whose types may be all the collected items need. */
+    List<ParamRef> typingPlaceholders() {
+        return missing.stream()
+            .flatMap(expression -> expression.typing().stream())
+            .toList();
     }
 
     /** Adds the message about one parameter, which is reported once however often it is used. */
     void addParameter(int index, String message) {
         if (parameters.add(index)) {
-            missing.add(new Missing(message, Set.of()));
+            missing.add(new Missing(message, List.of()));
         }
     }
 
@@ -59,12 +66,16 @@ final class MissingTypes {
     MissingTypesException rejection() {
         return new MissingTypesException(
             missing.stream()
-                .filter(expression -> Collections.disjoint(expression.typing(), parameters))
+                .filter(
+                    expression -> expression.typing()
+                        .stream()
+                        .noneMatch(placeholder -> parameters.contains(placeholder.number()))
+                )
                 .map(Missing::message)
                 .toList()
         );
     }
 
-    private record Missing(String message, Set<Integer> typing) {
+    private record Missing(String message, List<ParamRef> typing) {
     }
 }
