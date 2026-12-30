@@ -132,6 +132,9 @@ public final class JavaCodeGenerator implements CodeGenerator {
      */
     private final Map<String, SharedEnum> enums = new LinkedHashMap<>();
 
+    /** The enum types the schema of the group being generated declares. */
+    private List<EnumType> groupEnums = List.of();
+
     /** The enum types of the package, keyed by the lower-case enum type name. */
     private final Map<String, SharedEnum> enumsByPortabilityKey = new LinkedHashMap<>();
 
@@ -176,6 +179,8 @@ public final class JavaCodeGenerator implements CodeGenerator {
     @Override
     public GeneratedFile generate(QueryGroupModel group) {
         JavaNames names = JavaNames.of(group);
+
+        groupEnums = group.enums();
 
         recordRows(group, names);
         recordGeneratedTypes(group, names);
@@ -345,12 +350,7 @@ public final class JavaCodeGenerator implements CodeGenerator {
     }
 
     private void recordEnum(QueryGroupModel group, String enumName) {
-        EnumType declared = group.enums().stream()
-            .filter(candidate -> candidate.name().equalsIgnoreCase(enumName))
-            .findFirst()
-            .orElseThrow(
-                () -> new IllegalStateException("Enum type not found in schema: " + enumName)
-            );
+        EnumType declared = EnumType.named(group.enums(), enumName);
 
         recordEnum(
             new SharedEnum(
@@ -618,6 +618,19 @@ public final class JavaCodeGenerator implements CodeGenerator {
     /** The fully qualified name of the Java enum one enum type generates. */
     String enumTypeQualifiedName(String enumType) {
         return subpackageName(ENUM_SUBPACKAGE) + "." + JavaNames.enumTypeName(enumType);
+    }
+
+    /**
+     * The name the PostgreSQL driver finds one enum type by when it builds an
+     * array of it. The driver lower-cases a name that no quotes surround, so a
+     * type stored under any other name is named between quotes.
+     */
+    String driverTypeName(String enumType) {
+        String storedName = EnumType.named(groupEnums, enumType).sqlName();
+
+        return enumType.toLowerCase(Locale.ROOT).equals(storedName)
+            ? enumType
+            : '"' + storedName + '"';
     }
 
     /** The fully qualified name of one generated row record. */

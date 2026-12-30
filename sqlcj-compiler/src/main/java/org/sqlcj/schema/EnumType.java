@@ -27,4 +27,14 @@ public record EnumType(
     public EnumType(String name, List<String> labels) {
         this(name, labels, name);
     }
+
+    /** The enum type a schema declares under one name, whatever its case. */
+    public static EnumType named(List<EnumType> enums, String name) {
+        return enums.stream()
+            .filter(candidate -> candidate.name().equalsIgnoreCase(name))
+            .findFirst()
+            .orElseThrow(
+                () -> new IllegalStateException("Enum type not found in schema: " + name)
+            );
+    }
 }

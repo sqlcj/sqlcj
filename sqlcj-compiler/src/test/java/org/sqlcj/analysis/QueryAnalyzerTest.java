@@ -12723,6 +12723,40 @@ class QueryAnalyzerTest {
         );
     }
 
+    /**
+     * An enum type PostgreSQL does not read under its declared name states the
+     * delimited name it stores, and every other one its declared name.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "\"Kind\"      | \"Kind\"",
+            "\"User Role\" | \"User Role\"",
+            "\"order\"     | \"order\"",
+            "\"time\"      | \"time\"",
+            "\"a[]\"       | \"a[]\"",
+            "\"mood\"      | mood",
+            "Mood          | Mood"
+        }
+    )
+    void shouldWriteAnEnumTypeNamePostgresReads(String declared, String written) {
+        Schema schema = new DdlSchemaParser().parse("""
+            CREATE TYPE %1$s AS ENUM ('first', 'second');
+            CREATE TABLE labels (id BIGINT NOT NULL, value %1$s NOT NULL);
+            """.formatted(declared));
+
+        String sql = "SELECT id FROM labels WHERE (:value IS NULL OR value = :value)"
+            + " AND (:values IS NULL OR value = ANY(:values))";
+
+        assertEquals(
+            "SELECT id FROM labels WHERE (?::%1$s IS NULL OR value = ?)".formatted(written)
+                + " AND (?::%1$s[] IS NULL OR value = ANY(?))".formatted(written),
+            analyzer.analyze(new Query("ListLabels", QueryType.MANY, sql), PARSER.parse(sql), schema).executableSql()
+        );
+    }
+
     /** An array parameter states its element type followed by {@code []}. */
     @Test
     void shouldTypeAnUncastListOccurrenceFromItsComparedColumn() {
