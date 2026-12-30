@@ -23,7 +23,7 @@ Checks your SQL and writes the Java code. With Maven and Gradle, it is part of t
 build, so you compile as usual:
 
 ```bash
-java -jar sqlcj-compiler-0.1.0.jar generate
+java -jar sqlcj-compiler-0.2.0.jar generate
 ```
 
 ```bash
@@ -41,7 +41,7 @@ If there is an error, it writes no code.
 Reports the same errors as `generate`, but writes nothing:
 
 ```bash
-java -jar sqlcj-compiler-0.1.0.jar check
+java -jar sqlcj-compiler-0.2.0.jar check
 ```
 
 ```bash
@@ -58,7 +58,7 @@ If you commit the generated code, run `diff` in your CI. It fails if `generate`
 would change a file:
 
 ```bash
-java -jar sqlcj-compiler-0.1.0.jar diff
+java -jar sqlcj-compiler-0.2.0.jar diff
 ```
 
 ```bash
@@ -86,7 +86,7 @@ Compares each query with a database that already has your migrations. It does no
 run the queries and changes nothing:
 
 ```bash
-java -jar sqlcj-compiler-0.1.0.jar verify
+java -jar sqlcj-compiler-0.2.0.jar verify
 ```
 
 ```bash
@@ -124,7 +124,7 @@ compares the number, the order, and the types of the parameters and the results.
 
 ## Command line
 
-To get the file `sqlcj-compiler-0.1.0.jar`, see
+To get the file `sqlcj-compiler-0.2.0.jar`, see
 [Plain Java](../installation.md#plain-java).
 
 | Option | Commands | Meaning |
@@ -225,7 +225,7 @@ version of each. In Maven, add it under `<dependencyManagement>` and
 <dependency>
     <groupId>org.sqlcj</groupId>
     <artifactId>sqlcj-bom</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
     <type>pom</type>
     <scope>import</scope>
 </dependency>
@@ -235,7 +235,7 @@ In Gradle, use it as a platform:
 
 ```kotlin
 dependencies {
-    implementation(platform("org.sqlcj:sqlcj-bom:0.1.0"))
+    implementation(platform("org.sqlcj:sqlcj-bom:0.2.0"))
     implementation("org.sqlcj:sqlcj-runtime")
 }
 ```

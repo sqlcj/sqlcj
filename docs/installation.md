@@ -26,7 +26,7 @@ See [Requirements](index.md#requirements) for the versions you need.
     <dependency>
         <groupId>org.sqlcj</groupId>
         <artifactId>sqlcj-runtime</artifactId>
-        <version>0.1.0</version>
+        <version>0.2.0</version>
     </dependency>
     <dependency>
         <groupId>org.postgresql</groupId>
@@ -44,7 +44,7 @@ See [Requirements](index.md#requirements) for the versions you need.
     <plugin>
         <groupId>org.sqlcj</groupId>
         <artifactId>sqlcj-maven-plugin</artifactId>
-        <version>0.1.0</version>
+        <version>0.2.0</version>
         <executions>
             <execution>
                 <goals>
@@ -66,12 +66,12 @@ See [Requirements](index.md#requirements) for the versions you need.
 ## Gradle
 
 1. In `build.gradle.kts`, add the plugin to the `plugins` block. Gradle loads it
-    from the Gradle Plugin Portal:
+    from the [Gradle Plugin Portal](https://plugins.gradle.org/plugin/org.sqlcj):
 
     <!-- example: sqlcj-gradle-plugin/src/it/gradle-check/build.gradle.kts -->
 
     ```kotlin
-    id("org.sqlcj") version "0.1.0"
+    id("org.sqlcj") version "0.2.0"
     ```
 
 2. Add Maven Central, where the libraries come from:
@@ -88,7 +88,7 @@ See [Requirements](index.md#requirements) for the versions you need.
 
     ```kotlin
     dependencies {
-        implementation("org.sqlcj:sqlcj-runtime:0.1.0")
+        implementation("org.sqlcj:sqlcj-runtime:0.2.0")
         implementation("org.postgresql:postgresql:42.7.15")
     }
     ```
@@ -120,7 +120,7 @@ The starter needs Spring Boot 4. For an older version, see
     <dependency>
         <groupId>org.sqlcj</groupId>
         <artifactId>sqlcj-bom</artifactId>
-        <version>0.1.0</version>
+        <version>0.2.0</version>
         <type>pom</type>
         <scope>import</scope>
     </dependency>
@@ -168,11 +168,11 @@ You need no build tool to generate the code.
 1. Write your [`sqlcj.yaml` and SQL files](quickstart.md#configure-sqlcj).
 
 2. Download
-    [sqlcj-compiler-0.1.0.jar](https://repo1.maven.org/maven2/org/sqlcj/sqlcj-compiler/0.1.0/sqlcj-compiler-0.1.0.jar)
+    [sqlcj-compiler-0.2.0.jar](https://repo1.maven.org/maven2/org/sqlcj/sqlcj-compiler/0.2.0/sqlcj-compiler-0.2.0.jar)
     into the directory that holds `sqlcj.yaml`, and run this there:
 
     ```bash
-    java -jar sqlcj-compiler-0.1.0.jar generate
+    java -jar sqlcj-compiler-0.2.0.jar generate
     ```
 
     [Command line](reference/commands.md#command-line) lists the other commands.

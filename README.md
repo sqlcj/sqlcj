@@ -2,6 +2,7 @@
 
 [![Tests](https://github.com/sqlcj/sqlcj/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/sqlcj/sqlcj/actions/workflows/tests.yml)
 [![Maven Central](https://img.shields.io/maven-central/v/org.sqlcj/sqlcj-runtime?label=Maven%20Central)](https://central.sonatype.com/artifact/org.sqlcj/sqlcj-runtime)
+[![Gradle Plugin Portal](https://img.shields.io/gradle-plugin-portal/v/org.sqlcj?label=Gradle%20Plugin%20Portal)](https://plugins.gradle.org/plugin/org.sqlcj)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Java 17+](https://img.shields.io/badge/Java-17%2B-blue)](docs/index.md#requirements)
 
@@ -55,7 +56,7 @@ Add the sqlcj runtime and the PostgreSQL driver to your dependencies:
 <dependency>
     <groupId>org.sqlcj</groupId>
     <artifactId>sqlcj-runtime</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
 </dependency>
 <dependency>
     <groupId>org.postgresql</groupId>
@@ -71,7 +72,7 @@ Add the plugin under `<build>` and `<plugins>`:
 <plugin>
     <groupId>org.sqlcj</groupId>
     <artifactId>sqlcj-maven-plugin</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
     <executions>
         <execution>
             <goals>
@@ -86,13 +87,14 @@ Add the plugin under `<build>` and `<plugins>`:
 
 ### Gradle
 
-Add the plugin to `build.gradle.kts`:
+Add the plugin from the [Gradle Plugin Portal](https://plugins.gradle.org/plugin/org.sqlcj)
+to `build.gradle.kts`:
 
 <!-- example: sqlcj-gradle-plugin/src/it/gradle-check/build.gradle.kts -->
 ```kotlin
 plugins {
     application
-    id("org.sqlcj") version "0.1.0"
+    id("org.sqlcj") version "0.2.0"
 }
 ```
 
@@ -101,7 +103,7 @@ Add the sqlcj runtime and the PostgreSQL driver:
 <!-- example: sqlcj-gradle-plugin/src/it/gradle-check/build.gradle.kts -->
 ```kotlin
 dependencies {
-    implementation("org.sqlcj:sqlcj-runtime:0.1.0")
+    implementation("org.sqlcj:sqlcj-runtime:0.2.0")
     implementation("org.postgresql:postgresql:42.7.15")
 }
 ```
@@ -120,7 +122,7 @@ The starter needs Spring Boot 4. Import the versions of sqlcj under
 <dependency>
     <groupId>org.sqlcj</groupId>
     <artifactId>sqlcj-bom</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
     <type>pom</type>
     <scope>import</scope>
 </dependency>
@@ -143,11 +145,11 @@ repository.
 ### Plain Java
 
 You need no build tool to generate the code. Download
-[sqlcj-compiler-0.1.0.jar](https://repo1.maven.org/maven2/org/sqlcj/sqlcj-compiler/0.1.0/sqlcj-compiler-0.1.0.jar)
+[sqlcj-compiler-0.2.0.jar](https://repo1.maven.org/maven2/org/sqlcj/sqlcj-compiler/0.2.0/sqlcj-compiler-0.2.0.jar)
 into the directory that holds your `sqlcj.yaml`, and run this there:
 
 ```bash
-java -jar sqlcj-compiler-0.1.0.jar generate
+java -jar sqlcj-compiler-0.2.0.jar generate
 ```
 
 [Command line](docs/reference/commands.md#command-line) lists the other commands.

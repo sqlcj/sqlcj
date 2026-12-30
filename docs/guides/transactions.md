@@ -75,8 +75,8 @@ throw a checked exception, and the method then throws the same type.
 
 ## Set the isolation level or read-only mode
 
-These options need sqlcj 0.2.0. Each method returns a new `JdbcTransactions`
-with the option and does not change the first one:
+Each method returns a new `JdbcTransactions` with the option and does not change
+the first one:
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/OrderServiceTest.java -->
 ```java
@@ -127,8 +127,7 @@ for (int attempt = 1;; attempt++) {
 
 A deadlock is a conflict too, at every isolation level. By default, PostgreSQL
 does not report that another transaction changed the order between the read and
-the write. To get a conflict for that, use the isolation level `SERIALIZABLE`
-(needs sqlcj 0.2.0):
+the write. To get a conflict for that, use the isolation level `SERIALIZABLE`:
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/src/test/java/com/example/app/OrderServiceTest.java -->
 ```java
