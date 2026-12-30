@@ -50,9 +50,10 @@ final class AlterTableParser {
         DropStmt drop,
         WrittenText written,
         List<Table> tables,
+        TemporaryTables temporary,
         SchemaNamespace namespace
     ) {
-        for (String tableName : droppedTableNames(drop, written, tables, namespace)) {
+        for (String tableName : droppedTableNames(drop, written, tables, temporary, namespace)) {
             int index = parser.support.indexOfTable(tables, tableName);
 
             if (index >= 0) {
@@ -69,7 +70,8 @@ final class AlterTableParser {
      *
      * <p>A name qualified with a schema sqlcj does not model names a table it
      * leaves unmodeled and is skipped without failing, because the statement
-     * may name a modeled table beside it.
+     * may name a modeled table beside it. A name of a temporary table is skipped
+     * as well, also where a modeled table has the same one.
      *
      * <p>Each name is quoted as the statement writes it, read from the tokens
      * the statement writes it in: the names stand after the opening words and
@@ -80,6 +82,7 @@ final class AlterTableParser {
         DropStmt drop,
         WrittenText written,
         List<Table> tables,
+        TemporaryTables temporary,
         SchemaNamespace namespace
     ) {
         List<String> names = new ArrayList<>();
@@ -92,9 +95,12 @@ final class AlterTableParser {
                 ? groups.get(group)
                 : new int[] { -1, -1 };
 
+            boolean dropsTemporary = drop.removeType() == ObjectType.OBJECT_TABLE
+                && temporary.drop(parser.support.nameParts(dropped));
+
             group++;
 
-            if (tableName == null) {
+            if (tableName == null || dropsTemporary) {
                 continue;
             }
 

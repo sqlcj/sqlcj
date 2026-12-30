@@ -7266,6 +7266,73 @@ class QueryAnalyzerTest {
         assertEquals(1, expressionModel(sql).columns().size());
     }
 
+    /**
+     * A literal beside an occurrence sqlcj writes a type at is read as that type,
+     * so one that is no value of it, which PostgreSQL would reject on every call,
+     * rejects the query.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            ":s = '' OR status = :s::item_status|''|item_status",
+            "'' = :s OR status = :s|''|item_status",
+            ":s <> 'all' AND status = :s|'all'|item_status",
+            ":s IN ('happy', 'all') OR status = :s|'all'|item_status",
+            ":s NOT IN ('it''s') OR status = :s|'it''s'|item_status",
+            ":s IS DISTINCT FROM '' AND status = :s|''|item_status",
+            ":s BETWEEN '' AND 'sad' OR status = :s|''|item_status",
+            "'' NOT BETWEEN :s AND 'sad' OR status = :s|''|item_status",
+            "nullif(:s, '') IS NULL OR status = :s|''|item_status",
+            "coalesce(:s, '') = 'happy' OR status = :s|''|item_status",
+            "CASE :s WHEN '' THEN true ELSE status = :s::item_status END|''|item_status",
+            "id IN (SELECT id FROM items WHERE :s = '') OR status = :s|''|item_status",
+            ":s = '' OR states = :s|''|item_status[]",
+            ":s = '' OR id = :s|''|int8"
+        }
+    )
+    void shouldRejectALiteralThatIsNoValueOfAParametersType(
+        String condition,
+        String literal,
+        String type
+    ) {
+        assertEquals(
+            "Placeholder :s is compared with " + literal + ", which is no value of its type " + type
+                + "; pass null and test :s IS NULL instead, or write :s::text at every use,"
+                + " such as :s::text::" + type,
+            expressionRejection("SELECT id FROM items WHERE " + condition)
+        );
+    }
+
+    /**
+     * A literal that is a value of the parameter's type, or that no written type
+     * reaches, leaves the query as it is, and so do both remedies the rejection
+     * names.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            ":s = 'happy' OR status = :s|ENUM",
+            ":s = '0' OR id = :s|BIGINT",
+            "'happy' BETWEEN 'a' AND :s OR status = :s|ENUM",
+            "'happy' NOT BETWEEN SYMMETRIC :s AND 'x' OR status = :s|ENUM",
+            ":s = '{}' OR states = :s|ENUM",
+            ":s = '' OR label = :s|TEXT",
+            ":s IS NULL OR status = :s|ENUM",
+            ":s::text = '' OR status = :s::text::item_status|TEXT",
+            "status = :s OR label = ''|ENUM"
+        }
+    )
+    void shouldKeepALiteralThatMayBeAValueOfAParametersType(String condition, ColumnType type) {
+        assertEquals(
+            type,
+            expressionModel("SELECT id FROM items WHERE " + condition).parameters().get(0).type()
+        );
+    }
+
     /** The rejection one query of the expression schema reports. */
     private String expressionRejection(String sql) {
         return assertThrows(

@@ -2,10 +2,14 @@ package org.sqlcj.analysis;
 
 import org.sqlcj.parser.Query;
 import org.sqlcj.parser.QueryType;
+import org.sqlcj.pgparser.nodes.A_Const;
 import org.sqlcj.pgparser.nodes.A_Expr;
 import org.sqlcj.pgparser.nodes.A_Expr_Kind;
 import org.sqlcj.pgparser.nodes.A_Star;
 import org.sqlcj.pgparser.nodes.BoolExpr;
+import org.sqlcj.pgparser.nodes.CaseExpr;
+import org.sqlcj.pgparser.nodes.CaseWhen;
+import org.sqlcj.pgparser.nodes.CoalesceExpr;
 import org.sqlcj.pgparser.nodes.ColumnRef;
 import org.sqlcj.pgparser.nodes.FuncCall;
 import org.sqlcj.pgparser.nodes.Node;
@@ -73,6 +77,30 @@ final class PlaceholderResolver {
      */
     private static final String CONFLICTING_TYPES_REMEDY = """
         ; write the same cast at every use, such as %s::<type>, or use two placeholders""";
+
+    /**
+     * The rejection of a placeholder compared with a literal that is no value of
+     * the type another use states, which PostgreSQL would fail to read on every
+     * call.
+     */
+    private static final String INVALID_LITERAL_REJECTION = """
+        Placeholder %1$s is compared with %2$s, which is no value of its type %3$s; \
+        pass null and test %1$s IS NULL instead, or write %1$s::text at every use, \
+        such as %1$s::text::%3$s""";
+
+    /**
+     * The types of which an empty string is a value. PostgreSQL reads one as no
+     * value of any other type sqlcj maps.
+     */
+    static final Set<ColumnType> TYPES_WITH_EMPTY_VALUE = Set.of(
+        ColumnType.TEXT,
+        ColumnType.VARCHAR,
+        ColumnType.CITEXT,
+        ColumnType.BYTEA
+    );
+
+    /** The operators that compare two values of one type. */
+    private static final Set<String> COMPARISON_OPERATORS = Set.of("=", "<>", "<", "<=", ">", ">=");
 
     /**
      * The rejection of a parameter group placeholder in a {@code :batchexec}
@@ -297,6 +325,8 @@ final class PlaceholderResolver {
             throw analysis.missingTypes().rejection();
         }
 
+        requireReadableLiterals(analysis, occurrences, writtenTypes);
+
         for (int position = 0; position < reported.size(); position++) {
             if (reported.get(position).nullTested()) {
                 occurrences.set(position, occurrences.get(position).asNullable());
@@ -304,6 +334,138 @@ final class PlaceholderResolver {
         }
 
         return new ResolvedOccurrences(occurrences, writtenTypes);
+    }
+
+    /**
+     * Requires that every string literal compared with an occurrence sqlcj
+     * writes a type at is a value of that type. PostgreSQL alone would read such
+     * an occurrence as text, so {@code :s = ''} is valid SQL beside
+     * {@code status = :s::status}, but the written type makes PostgreSQL read
+     * the literal as a {@code status} too, which fails on every call.
+     *
+     * <p>Only what is certain is rejected: a literal that is no label of an enum
+     * type, and an empty one of a type that has no empty value. An occurrence
+     * the query casts itself is left to the database, as its literal is.
+     */
+    private void requireReadableLiterals(
+        Analysis analysis,
+        List<QueryParameter> occurrences,
+        List<Integer> writtenTypes
+    ) {
+        if (writtenTypes.isEmpty()) {
+            return;
+        }
+
+        ParsedSql parsedSql = analysis.parsedSql();
+        Map<Integer, QueryParameter> written = new LinkedHashMap<>();
+
+        for (int position : writtenTypes) {
+            written.put(parsedSql.placeholders().get(position).location(), occurrences.get(position));
+        }
+
+        NodeWalk.walk(parsedSql.statement(), node -> {
+            for (List<Node> compared : comparedOperands(node)) {
+                for (Node operand : compared) {
+                    QueryParameter parameter = operand instanceof ParamRef placeholder
+                        ? written.get(placeholder.location())
+                        : null;
+
+                    if (parameter != null) {
+                        compared.forEach(
+                            other -> requireReadableLiteral(other, parameter, analysis)
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    private void requireReadableLiteral(Node operand, QueryParameter parameter, Analysis analysis) {
+        if (
+            operand instanceof A_Const constant
+                && constant.val() instanceof StringValue literal
+                && !isValue(literal.sval(), parameter, analysis.schema())
+        ) {
+            throw new UnsupportedOperationException(
+                INVALID_LITERAL_REJECTION.formatted(
+                    describePlaceholder(parameter.index(), analysis.parsedSql().parameters().names()),
+                    "'" + literal.sval().replace("'", "''") + "'",
+                    analyzer.sqlTypeName(parameter)
+                )
+            );
+        }
+    }
+
+    /**
+     * Reports whether one string literal may be a value of a parameter's type,
+     * which sqlcj decides for an enum type's labels and for an empty literal
+     * alone.
+     */
+    private boolean isValue(String literal, QueryParameter parameter, Schema schema) {
+        if (parameter.array()) {
+            return !literal.isEmpty();
+        }
+
+        if (parameter.type() == ColumnType.ENUM) {
+            return schema.enums().stream()
+                .filter(type -> type.name().equalsIgnoreCase(parameter.enumType()))
+                .allMatch(type -> type.labels().contains(literal));
+        }
+
+        return !literal.isEmpty() || TYPES_WITH_EMPTY_VALUE.contains(parameter.type());
+    }
+
+    /**
+     * The operands of one expression that PostgreSQL reads as values of one
+     * type: those of a comparison, an {@code IN} list, a {@code NULLIF}, and a
+     * {@code COALESCE}, and the values a {@code CASE} compares. A
+     * {@code BETWEEN} compares its value with each bound on its own, so it has
+     * two such groups. Every other expression has none.
+     */
+    private List<List<Node>> comparedOperands(Node node) {
+        List<Node> operands = new ArrayList<>();
+
+        if (node instanceof A_Expr expression && isBetween(expression)) {
+            return ((NodeList) expression.rexpr()).items()
+                .stream()
+                .map(bound -> List.of(expression.lexpr(), bound))
+                .toList();
+        }
+
+        if (node instanceof A_Expr expression && comparesValues(expression)) {
+            addOperands(expression.lexpr(), operands);
+            addOperands(expression.rexpr(), operands);
+        } else if (node instanceof CoalesceExpr coalesce) {
+            operands.addAll(coalesce.args());
+        } else if (node instanceof CaseExpr conditional && conditional.arg() != null) {
+            operands.add(conditional.arg());
+            conditional.args().forEach(when -> operands.add(((CaseWhen) when).expr()));
+        }
+
+        return List.of(operands);
+    }
+
+    private void addOperands(Node side, List<Node> operands) {
+        if (side instanceof NodeList list) {
+            operands.addAll(list.items());
+        } else if (side != null) {
+            operands.add(side);
+        }
+    }
+
+    private boolean comparesValues(A_Expr expression) {
+        return switch (expression.kind()) {
+            case AEXPR_OP -> COMPARISON_OPERATORS.contains(operatorName(expression));
+            case AEXPR_DISTINCT, AEXPR_NOT_DISTINCT, AEXPR_IN, AEXPR_NULLIF -> true;
+            default -> false;
+        };
+    }
+
+    private boolean isBetween(A_Expr expression) {
+        return switch (expression.kind()) {
+            case AEXPR_BETWEEN, AEXPR_NOT_BETWEEN, AEXPR_BETWEEN_SYM, AEXPR_NOT_BETWEEN_SYM -> true;
+            default -> false;
+        };
     }
 
     /**

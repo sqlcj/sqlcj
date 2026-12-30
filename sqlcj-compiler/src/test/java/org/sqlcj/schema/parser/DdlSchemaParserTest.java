@@ -5088,6 +5088,130 @@ class DdlSchemaParserTest {
     }
 
     /**
+     * A temporary table filled from a query is no part of the schema, so the
+     * statements that create, change, and drop it are ignored.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "CREATE TEMP TABLE moved AS SELECT id FROM users;",
+            "CREATE TEMPORARY TABLE IF NOT EXISTS moved ON COMMIT DROP AS SELECT id FROM users;",
+            "CREATE TEMP TABLE moved AS SELECT id FROM users; DROP TABLE moved;",
+            "CREATE TEMP TABLE moved AS SELECT id FROM users; DROP TABLE pg_temp.moved;",
+            "SELECT id INTO TEMP moved FROM users; DROP TABLE moved;",
+            "SELECT id INTO TEMP moved FROM users UNION SELECT id FROM orders; DROP TABLE moved;",
+            "CREATE TEMP TABLE moved AS SELECT id FROM users; ALTER TABLE moved ADD COLUMN note TEXT; "
+                + "ALTER TABLE moved RENAME COLUMN note TO notes; ALTER TABLE moved RENAME TO kept; "
+                + "DROP TABLE kept;",
+            "CREATE TEMP TABLE moved AS SELECT id FROM users; ALTER TABLE pg_temp.moved RENAME TO kept; "
+                + "DROP TABLE kept;",
+            "CREATE TEMP TABLE moved AS SELECT id FROM users; ALTER TABLE pg_temp.moved RENAME TO orders; "
+                + "DROP TABLE orders;",
+            "CREATE TABLE pg_temp.moved AS SELECT id FROM users; DROP TABLE moved;"
+        }
+    )
+    void shouldIgnoreATemporaryTableFilledFromAQuery(String statements) {
+        assertEquals(applied("").tables(), applied(statements).tables());
+    }
+
+    /**
+     * While a temporary table exists, its unqualified name reads it and not the
+     * schema's table of that name, as PostgreSQL resolves it.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "ALTER TABLE orders ADD COLUMN note TEXT;",
+            "ALTER TABLE orders RENAME COLUMN id TO order_id;",
+            "ALTER TABLE orders RENAME TO sales;",
+            "DROP TABLE orders;"
+        }
+    )
+    void shouldLeaveTheTableATemporaryOneHides(String statement) {
+        String hidden = "CREATE TEMP TABLE orders AS SELECT id FROM users;";
+
+        assertEquals(applied("").tables(), applied(hidden + statement).tables());
+    }
+
+    /**
+     * A table of the schema is changed again once the temporary one of its name
+     * is gone, where its schema is written, and in the next source.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "CREATE TEMP TABLE orders AS SELECT id FROM users; DROP TABLE orders; DROP TABLE orders;",
+            "CREATE TEMP TABLE orders AS SELECT id FROM users; DROP TABLE pg_temp.orders; DROP TABLE orders;",
+            "CREATE TEMP TABLE orders AS SELECT id FROM users; DROP TABLE public.orders;",
+            "BEGIN; CREATE TEMP TABLE orders ON COMMIT DROP AS SELECT id FROM users; COMMIT; DROP TABLE orders;",
+            "BEGIN; CREATE TEMP TABLE orders ON COMMIT DROP AS SELECT id FROM users; ROLLBACK; DROP TABLE orders;",
+            "CREATE TEMP TABLE moved AS SELECT id FROM users; DROP TABLE moved, orders;",
+            "CREATE TEMP TABLE orders AS SELECT id FROM users; ALTER TABLE pg_temp.orders RENAME TO kept; "
+                + "DROP TABLE orders;",
+            "CREATE TEMP TABLE orders AS SELECT id FROM users; DISCARD TEMP; DROP TABLE orders;",
+            "CREATE TEMP TABLE orders AS SELECT id FROM users; DISCARD ALL; DROP TABLE orders;"
+        }
+    )
+    void shouldDropTheTableNoTemporaryOneHides(String statements) {
+        assertEquals(
+            List.of("users"),
+            applied(statements).tables().stream().map(Table::name).toList()
+        );
+    }
+
+    @Test
+    void shouldRejectACopyOfATemporaryTablesColumns() {
+        String hidden = "CREATE TEMP TABLE orders AS SELECT id AS x FROM users; ";
+
+        assertEquals(
+            "Unsupported CREATE TABLE clause: LIKE orders, which is a temporary table filled from a query",
+            failureMessage(hidden + "CREATE TABLE copy (LIKE orders);")
+        );
+        assertEquals(
+            "Unsupported CREATE TABLE clause: LIKE orders, which is a temporary table filled from a query",
+            failureMessage(hidden + "CREATE FOREIGN TABLE copy (LIKE orders) SERVER other;")
+        );
+        assertEquals(3, applied(hidden + "CREATE TABLE copy (LIKE public.orders);").tables().size());
+        assertEquals(2, applied(hidden + "CREATE TABLE IF NOT EXISTS users (LIKE orders);").tables().size());
+        assertEquals(2, applied(hidden + "CREATE TABLE audit.copy (LIKE orders);").tables().size());
+    }
+
+    /**
+     * A view that reads a temporary table is temporary itself, and one that reads
+     * a {@code WITH} item or the schema's table of that name is not.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "SELECT * FROM orders|0",
+            "SELECT * FROM pg_temp.orders|0",
+            "SELECT id FROM users WHERE id IN (SELECT x FROM orders)|0",
+            "WITH orders AS (SELECT * FROM orders) SELECT * FROM orders|0",
+            "WITH a AS (SELECT 1), b AS (SELECT * FROM orders) SELECT * FROM a, b|0",
+            "WITH orders AS (SELECT id FROM users) SELECT * FROM orders|1",
+            "WITH orders AS (SELECT id FROM users), b AS (SELECT * FROM orders) SELECT * FROM b|1",
+            "SELECT * FROM public.orders|1",
+            "SELECT orders.id FROM users AS orders|1",
+            "SELECT orders.id FROM users AS orders FOR SHARE OF orders|1"
+        }
+    )
+    void shouldRecordOnlyAViewThatReadsNoTemporaryTable(String query, int recorded) {
+        Schema schema = applied(
+            "CREATE TEMP TABLE orders AS SELECT id AS x FROM users; CREATE VIEW v AS " + query + ";"
+        );
+
+        assertEquals(recorded, schema.views().size());
+    }
+
+    @Test
+    void shouldForgetATemporaryTableAtTheEndOfItsSource() {
+        Schema schema = applied("CREATE TEMP TABLE orders AS SELECT id FROM users;");
+
+        assertEquals(1, parser.parse(schema, "DROP TABLE orders;").tables().size());
+    }
+
+    /**
      * A {@code CREATE TABLE} whose columns sqlcj cannot determine is rejected
      * naming the clause and the line its own statement begins on, and one
      * PostgreSQL cannot read at all with PostgreSQL's own reason.

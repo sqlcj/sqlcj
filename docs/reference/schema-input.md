@@ -115,7 +115,8 @@ domains, and views in it, and ignores the rest.
 
 sqlcj rejects a statement if it cannot tell which columns result:
 
-- `CREATE TABLE ... AS SELECT`, `CREATE TABLE ... OF`, and `INHERITS`
+- `CREATE TABLE ... AS SELECT`, `CREATE TABLE ... OF`, and `INHERITS`. A
+  temporary table, as in `CREATE TEMP TABLE ... AS SELECT`, is ignored instead.
 - `ALTER FOREIGN TABLE`
 - `ALTER TABLE ... SET SCHEMA` for a table with partitions
 - `ALTER TYPE ... SET SCHEMA` for an enum type

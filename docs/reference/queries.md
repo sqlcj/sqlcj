@@ -125,6 +125,9 @@ WHERE name ILIKE '%' || :term::text || '%';
   type too, and sqlcj writes the cast there for you.
 - Two places that give one parameter different types are an error. Write the same
   cast at both places, or use two parameters.
+- A text that you compare with a parameter must be a value of its type. In
+  `:status = '' OR status = :status`, the `''` is an error if `status` is an enum
+  or a number. Pass `null` and write `:status IS NULL` instead.
 - A parameter without a type is an error. The message shows the cast to add, and
   one run reports the missing casts of a query together.
 - `NOT LIKE` and `NOT ILIKE` need the cast, as in `name NOT LIKE :term::text`.
