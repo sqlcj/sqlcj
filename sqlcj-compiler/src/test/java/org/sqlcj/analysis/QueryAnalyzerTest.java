@@ -5709,7 +5709,7 @@ class QueryAnalyzerTest {
         );
 
         assertEquals(
-            "Column not found in sources e: e",
+            "'e' names a source and not a column; write one of its columns, such as e.id",
             assertThrows(
                 IllegalArgumentException.class,
                 () -> catalogueColumns("SELECT md5(e) AS n FROM events e")
@@ -7166,6 +7166,104 @@ class QueryAnalyzerTest {
         }
 
         return String.join(", ", parameters);
+    }
+
+    /**
+     * A source's own name and a system column are names PostgreSQL resolves, so a
+     * query that needs their type is told what to write rather than that the
+     * column is missing.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "SELECT n FROM unnest(ARRAY[1, 2]::integer[]) AS n(v)"
+                + "|'n' names a source and not a column; write its column n.v",
+            "SELECT id FROM items i WHERE EXISTS (SELECT i)"
+                + "|'i' names a source and not a column; write one of its columns, such as i.id",
+            "SELECT ctid FROM items"
+                + "|'ctid' is a system column of PostgreSQL, whose type sqlcj does not know;"
+                + " write it with a cast, such as ctid::text, and give it an alias in a SELECT list",
+            "SELECT i.XMIN FROM items i"
+                + "|'i.XMIN' is a system column of PostgreSQL, whose type sqlcj does not know;"
+                + " write it with a cast, such as i.XMIN::text, and give it an alias in a SELECT list",
+            "SELECT id FROM items WHERE ctid IN (SELECT ctid FROM items LIMIT 5)"
+                + "|'ctid' is a system column of PostgreSQL, whose type sqlcj does not know;"
+                + " write it with a cast, such as ctid::text, and give it an alias in a SELECT list"
+        }
+    )
+    void shouldSayWhatToWriteForARowOrASystemColumn(String sql, String message) {
+        assertEquals(
+            message,
+            assertThrows(IllegalArgumentException.class, () -> expressionModel(sql)).getMessage()
+        );
+    }
+
+    /**
+     * What a rejection says to write names what PostgreSQL would read, in
+     * delimiters where it must, and a column sqlcj can read.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "SELECT d FROM docs d|write one of its columns, such as d.\"Doc Title\"|SELECT d.\"Doc Title\" FROM docs d",
+            "SELECT \"D\" FROM docs \"D\"|write one of its columns, such as \"D\".\"Doc Title\""
+                + "|SELECT \"D\".\"Doc Title\" FROM docs \"D\"",
+            "SELECT e FROM docs, jsonb_array_elements(data) AS e(\"Item\")|write its column e.\"Item\""
+                + "|SELECT e.\"Item\" FROM docs, jsonb_array_elements(data) AS e(\"Item\")",
+            "SELECT p FROM places p|write one of its columns, such as p.id|SELECT p.id FROM places p",
+            "SELECT id FROM docs \"D\" WHERE \"D\".ctid = :c"
+                + "|write it with a cast, such as \"D\".ctid::text, and give it an alias in a SELECT list"
+                + "|SELECT id FROM docs \"D\" WHERE \"D\".ctid::text = :c::text",
+            "SELECT d.id FROM docs d JOIN docs e ON d.ctid::text = e.ctid::text"
+                + "|join a subquery that selects it with a cast and an alias instead"
+                + "|SELECT d.id FROM (SELECT id, ctid::text AS c FROM docs) d"
+                + " JOIN (SELECT ctid::text AS c FROM docs) e ON d.c = e.c",
+            "SELECT e.ctid FROM docs, jsonb_array_elements(data) AS e|Column not found in table e: ctid"
+                + "|SELECT e.value FROM docs, jsonb_array_elements(data) AS e"
+        }
+    )
+    void shouldAdviseWhatCompiles(String rejected, String advice, String advised) {
+        Schema schema = new DdlSchemaParser().parse(new Schema("public"), """
+            CREATE TABLE docs ("Doc Title" TEXT NOT NULL, id BIGINT NOT NULL, data JSONB NOT NULL);
+            CREATE TABLE places (location POINT NOT NULL, id BIGINT NOT NULL);
+            """);
+
+        String message = assertThrows(
+            RuntimeException.class,
+            () -> analyzer.analyze(
+                new Query("Read", QueryType.MANY, rejected),
+                PARSER.parse(rejected),
+                schema
+            )
+        )
+            .getMessage();
+
+        assertTrue(message.endsWith(advice), message);
+        assertEquals(
+            1,
+            analyzer.analyze(new Query("Read", QueryType.MANY, advised), PARSER.parse(advised), schema)
+                .columns()
+                .size()
+        );
+    }
+
+    /** Every form the rejections above ask for compiles. */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT n.v FROM unnest(ARRAY[1, 2]::integer[]) AS n(v)",
+            "SELECT i.id FROM items i",
+            "SELECT ctid::text AS row_id FROM items",
+            "SELECT i.xmin::text AS version FROM items i",
+            "SELECT id FROM items WHERE ctid::text IN (SELECT ctid::text FROM items LIMIT 5)"
+        }
+    )
+    void shouldReadARowOrASystemColumnAsTheRejectionSays(String sql) {
+        assertEquals(1, expressionModel(sql).columns().size());
     }
 
     /**

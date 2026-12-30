@@ -246,6 +246,11 @@ final class SourceResolver {
      */
     static final String JSONB_ELEMENT_COLUMN = "value";
 
+    /** The rejection of a system column in a join condition, where no cast helps. */
+    private static final String SYSTEM_JOIN_COLUMN_REJECTION = """
+        '%s' is a system column of PostgreSQL, which sqlcj does not read in a join condition; \
+        join a subquery that selects it with a cast and an alias instead""";
+
     /** The rejection of a source of a write's {@code FROM} or {@code USING}. */
     private static final String WRITE_SOURCE_REJECTION = "Only table sources are supported.";
 
@@ -1984,6 +1989,12 @@ final class SourceResolver {
         }
 
         if (condition instanceof ColumnRef reference && directColumn(reference) != null) {
+            if (readsSystemColumn(reference, scope)) {
+                throw new UnsupportedOperationException(
+                    SYSTEM_JOIN_COLUMN_REJECTION.formatted(shown(reference, scope))
+                );
+            }
+
             resolveColumn(reference, scope);
 
             return;
@@ -2041,6 +2052,10 @@ final class SourceResolver {
         if (qualifier != null) {
             Source source = findSource(scope, qualifier);
 
+            if (readsSystemColumn(column, scope)) {
+                throw systemColumn(column, scope);
+            }
+
             return new ResolvedColumn(source, findColumn(source.table(), columnName));
         }
 
@@ -2060,9 +2075,84 @@ final class SourceResolver {
             }
         }
 
+        if (readsSystemColumn(column, scope)) {
+            throw systemColumn(column, scope);
+        }
+
+        Source row = lookupSource(scope, columnName).orElse(null);
+
+        if (row != null && row.table() != null) {
+            throw wholeRow(column, row, scope);
+        }
+
         List<Source> visible = scope.visibleSources();
 
         throw columnNotFound(columnName, sourceNames(visible), columnNames(visible));
+    }
+
+    /**
+     * Whether a reference reads one of PostgreSQL's system columns, which every
+     * table has. A derived source has none, so its own columns alone answer a
+     * qualified reference.
+     */
+    private boolean readsSystemColumn(ColumnRef column, Scope scope) {
+        String qualifier = qualifier(column, scope);
+
+        return NameChecker.SYSTEM_COLUMNS.contains(StoredName.of(columnName(column, scope)))
+            && lookupColumn(column, scope).isEmpty()
+            && (qualifier == null
+                || lookupSource(scope, qualifier).filter(source -> !source.derived()).isPresent());
+    }
+
+    /** The failure of a reference that needs the type of a system column. */
+    private IllegalArgumentException systemColumn(ColumnRef column, Scope scope) {
+        return new IllegalArgumentException(
+            """
+                '%1$s' is a system column of PostgreSQL, whose type sqlcj does not know; \
+                write it with a cast, such as %1$s::text, and give it an alias in a SELECT list"""
+                .formatted(shown(column, scope))
+        );
+    }
+
+    /**
+     * The failure of a reference that names a source and so reads its whole row,
+     * which a source of one column is mostly named for that column's value.
+     */
+    private IllegalArgumentException wholeRow(ColumnRef reference, Source source, Scope scope) {
+        List<org.sqlcj.schema.Column> columns = source.table().columns();
+        String row = shown(reference, scope);
+        String remedy = columns.stream()
+            .filter(column -> column.type() != null)
+            .findFirst()
+            .map(column -> row + "." + shown(column.name(), column.sqlName()))
+            .map(
+                column -> columns.size() == 1
+                    ? "write its column " + column
+                    : "write one of its columns, such as " + column
+            )
+            .orElse("name a column of it with a cast");
+
+        return new IllegalArgumentException(
+            "'%s' names a source and not a column; %s".formatted(row, remedy)
+        );
+    }
+
+    /** One reference as the query can write it again, delimited where it must be. */
+    private String shown(ColumnRef reference, Scope scope) {
+        List<String> stored = reference.fields().stream()
+            .filter(StringValue.class::isInstance)
+            .map(field -> ((StringValue) field).sval())
+            .toList();
+        String column = shown(columnName(reference, scope), stored.get(stored.size() - 1));
+        String qualifier = qualifier(reference, scope);
+
+        return qualifier == null
+            ? column
+            : shown(qualifier, stored.get(stored.size() - 2)) + "." + column;
+    }
+
+    private String shown(String written, String stored) {
+        return NameChecker.shown(new NameScope.Name(written, stored), analyzer.sqlParser);
     }
 
     /** The failure of an unqualified reference that several sources answer. */

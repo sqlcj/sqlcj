@@ -52,6 +52,7 @@ import org.sqlcj.sql.NodeWalk;
 import org.sqlcj.sql.ParsedSql;
 import org.sqlcj.sql.ScannedQuery;
 import org.sqlcj.sql.SqlParseException;
+import org.sqlcj.sql.SqlParser;
 import org.sqlcj.sql.SqlTokens;
 import org.sqlcj.sql.StoredName;
 
@@ -77,7 +78,7 @@ import java.util.stream.Stream;
 final class NameChecker {
 
     /** The columns PostgreSQL gives every table. */
-    private static final Set<String> SYSTEM_COLUMNS = Set.of(
+    static final Set<String> SYSTEM_COLUMNS = Set.of(
         "ctid",
         "xmin",
         "cmin",
@@ -1704,15 +1705,20 @@ final class NameChecker {
      * and in SQL identifier delimiters where it names something else without.
      */
     private String shown(Name name) {
-        return readsAs(name)
+        return shown(name, analyzer.sqlParser);
+    }
+
+    /** One name as {@link #shown(Name)} writes it. */
+    static String shown(Name name, SqlParser parser) {
+        return readsAs(name, parser)
             ? name.written()
             : "\"" + name.stored().replace("\"", "\"\"") + "\"";
     }
 
     /** Whether PostgreSQL's grammar reads the written name as the stored one. */
-    private boolean readsAs(Name name) {
+    private static boolean readsAs(Name name, SqlParser parser) {
         try {
-            return analyzer.sqlParser.parse("SELECT " + name.written()).statement() instanceof SelectStmt select
+            return parser.parse("SELECT " + name.written()).statement() instanceof SelectStmt select
                 && select.targetList().size() == 1
                 && select.targetList().get(0) instanceof ResTarget item
                 && item.val() instanceof ColumnRef reference
