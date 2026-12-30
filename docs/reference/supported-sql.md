@@ -81,6 +81,10 @@ SELECT id, initcap(email)::text AS title
 FROM users;
 ```
 
+sqlcj does not know the type of PostgreSQL's system columns, such as `ctid`.
+Select one with a cast and an alias, as in `ctid::text AS row_id`. A join
+condition cannot use one.
+
 A cast result can be null, with two exceptions: a cast of `count(...)`, and a
 cast of a column that is never null. A cast of `jsonb` to a number or a `boolean`
 can always be null, because PostgreSQL 18 casts a JSON `null` to `NULL`.
