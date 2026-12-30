@@ -132,7 +132,7 @@ final class SchemaParserSupport {
     }
 
     /** The parts of one name of a parse tree, in order. */
-    private List<String> nameParts(Object name) {
+    List<String> nameParts(Object name) {
         List<?> items;
 
         if (name instanceof NodeList list) {

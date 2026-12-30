@@ -78,11 +78,22 @@ public class DdlSchemaParser implements SchemaParser {
         UnmodeledNames unmodeled = new UnmodeledNames(schema, support);
 
         SchemaNamespace namespace = new SchemaNamespace(schema.namespace());
+        TemporaryTables temporary = new TemporaryTables();
 
         try (PgParser parser = new PgParser()) {
             for (SourceStatement statement : SchemaSourceSplitter.split(parser, sql)) {
                 try {
-                    apply(parser, statement, tables, enums, domains, views, unmodeled, namespace);
+                    apply(
+                        parser,
+                        statement,
+                        tables,
+                        enums,
+                        domains,
+                        views,
+                        unmodeled,
+                        temporary,
+                        namespace
+                    );
                 } catch (SchemaParseException failure) {
                     throw failure.line() > 0
                         ? failure
@@ -126,6 +137,7 @@ public class DdlSchemaParser implements SchemaParser {
         List<DomainType> domains,
         List<View> views,
         UnmodeledNames unmodeled,
+        TemporaryTables temporary,
         SchemaNamespace namespace
     ) {
         if (namesAVariableTable(statement.tokens())) {
@@ -151,7 +163,21 @@ public class DdlSchemaParser implements SchemaParser {
         for (RawStmt raw : parsed) {
             if (raw.stmt() != null) {
                 unmodeled.record(raw.stmt(), tables, views, namespace);
-                apply(raw.stmt(), statement, written, tables, enums, domains, views, unmodeled, namespace);
+
+                if (!temporary.apply(raw.stmt())) {
+                    apply(
+                        raw.stmt(),
+                        statement,
+                        written,
+                        tables,
+                        enums,
+                        domains,
+                        views,
+                        unmodeled,
+                        temporary,
+                        namespace
+                    );
+                }
             }
         }
     }
@@ -210,14 +236,24 @@ public class DdlSchemaParser implements SchemaParser {
         List<DomainType> domains,
         List<View> views,
         UnmodeledNames unmodeled,
+        TemporaryTables temporary,
         SchemaNamespace namespace
     ) {
         if (node instanceof CreateStmt create) {
-            createTableParser.applyCreateTable(create, statement, written, enums, domains, tables, namespace);
+            createTableParser.applyCreateTable(
+                create,
+                statement,
+                written,
+                enums,
+                domains,
+                tables,
+                temporary,
+                namespace
+            );
         } else if (node instanceof AlterTableStmt alter) {
             applyAlterTable(alter, statement, written, enums, domains, tables, views, unmodeled, namespace);
         } else if (node instanceof DropStmt drop) {
-            applyDrop(drop, written, tables, domains, views, namespace);
+            applyDrop(drop, written, tables, domains, views, temporary, namespace);
         } else if (node instanceof RenameStmt rename) {
             applyRename(rename, statement, written, enums, domains, tables, views, namespace);
         } else if (node instanceof AlterObjectSchemaStmt move) {
@@ -240,6 +276,7 @@ public class DdlSchemaParser implements SchemaParser {
                 enums,
                 domains,
                 tables,
+                temporary,
                 namespace
             );
         }
@@ -300,11 +337,12 @@ public class DdlSchemaParser implements SchemaParser {
         List<Table> tables,
         List<DomainType> domains,
         List<View> views,
+        TemporaryTables temporary,
         SchemaNamespace namespace
     ) {
         switch (drop.removeType()) {
             case OBJECT_TABLE, OBJECT_FOREIGN_TABLE ->
-                alterTableParser.applyDropTable(drop, written, tables, namespace);
+                alterTableParser.applyDropTable(drop, written, tables, temporary, namespace);
             case OBJECT_DOMAIN -> enumAndDomainParser.applyDropDomain(drop, domains, namespace);
             case OBJECT_VIEW, OBJECT_MATVIEW -> viewParser.applyDropView(drop, views, namespace);
             default -> {
@@ -403,7 +441,8 @@ public class DdlSchemaParser implements SchemaParser {
      * Applies the one {@code CREATE ... AS SELECT} sqlcj records, a materialized
      * view, and rejects a {@code CREATE TABLE AS SELECT}, whose columns stand
      * nowhere in the schema source. Every other form, {@code SELECT INTO}
-     * included, is ignored.
+     * included, is ignored, and so is one that creates a temporary table; see
+     * {@link TemporaryTables}.
      */
     private void applyCreateTableAs(
         CreateTableAsStmt createAs,
