@@ -1457,7 +1457,7 @@ public final class QueryAnalyzer {
      * blank-padded character type's own {@code bpchar} included, an enum type's
      * declared name, and {@code []} after the element name of an array.
      */
-    private String sqlTypeName(QueryParameter parameter) {
+    String sqlTypeName(QueryParameter parameter) {
         return parameter.array()
             ? parameter.scalarTypeName() + "[]"
             : parameter.scalarTypeName();
