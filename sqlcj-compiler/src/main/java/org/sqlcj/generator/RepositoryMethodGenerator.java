@@ -706,7 +706,7 @@ final class RepositoryMethodGenerator {
             return "%s.of(%s, %s, %s::value)"
                 .formatted(
                     scope.type(JavaCodeGenerator.SQL_ARRAY),
-                    generator.support.generateStringLiteral(parameter.enumType()),
+                    generator.support.generateStringLiteral(generator.driverTypeName(parameter.enumType())),
                     elements,
                     scope.type(generator.enumTypeQualifiedName(parameter.enumType()))
                 );

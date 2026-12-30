@@ -56,6 +56,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -435,6 +436,30 @@ class PostgresIntegrationTest {
             weight   DECIMAL(10, 2),
             state    shipment_state,
             metadata JSONB
+        );
+        """;
+
+    /**
+     * A snapshot of enum types whose names only quotes reach — one with an
+     * upper-case letter, one with a space, one that is a reserved word, and one
+     * a rename gave such a name — beside one that needs none.
+     */
+    private static final String QUOTED_ENUM_SCHEMA = """
+        CREATE TYPE "Kind" AS ENUM ('first', 'second');
+        CREATE TYPE "User Role" AS ENUM ('first', 'second');
+        CREATE TYPE "order" AS ENUM ('first', 'second');
+        CREATE TYPE grade AS ENUM ('first', 'second');
+        ALTER TYPE grade RENAME TO "Level";
+        CREATE TYPE Mood AS ENUM ('first', 'second');
+
+        CREATE TABLE labels
+        (
+            id    BIGINT PRIMARY KEY,
+            kind  "Kind" NOT NULL,
+            role  "User Role" NOT NULL,
+            place "order" NOT NULL,
+            level "Level" NOT NULL,
+            mood  Mood NOT NULL
         );
         """;
 
@@ -2581,6 +2606,78 @@ class PostgresIntegrationTest {
                 assertEquals(2L, component(rows.get(2), "total"));
             }
         }
+    }
+
+    /**
+     * An enum type goes by a name PostgreSQL finds it under, both in a cast the
+     * executable SQL writes and in the array the driver builds.
+     */
+    @Test
+    void shouldFindEnumTypesUnderQuotedNames() throws Exception {
+        execute(QUOTED_ENUM_SCHEMA);
+        execute("""
+            INSERT INTO labels (id, kind, role, place, level, mood) VALUES
+                (1, 'first', 'first', 'first', 'first', 'first'),
+                (2, 'second', 'second', 'second', 'second', 'second')
+            """);
+
+        Map<String, String> typesByColumn = Map.of(
+            "kind",
+            "Kind",
+            "role",
+            "UserRole",
+            "place",
+            "Order",
+            "level",
+            "Level",
+            "mood",
+            "Mood"
+        );
+
+        StringBuilder queries = new StringBuilder();
+
+        for (String column : typesByColumn.keySet()) {
+            queries.append(
+                """
+                    -- name: FindBy_%1$s :many
+                    SELECT id FROM labels WHERE :value IS NULL OR %1$s = :value ORDER BY id;
+
+                    -- name: FindAny_%1$s :many
+                    SELECT id FROM labels WHERE %1$s = ANY(:values) ORDER BY id;
+
+                    -- name: FindOptionalAny_%1$s :many
+                    SELECT id FROM labels WHERE :values IS NULL OR %1$s = ANY(:values) ORDER BY id;
+
+                    """.formatted(column)
+            );
+        }
+
+        Path classesDirectory = generateAndCompile(QUOTED_ENUM_SCHEMA, queries.toString());
+
+        try (URLClassLoader classLoader = classLoader(classesDirectory)) {
+            Object repository = newRepository(classLoader);
+
+            for (Map.Entry<String, String> entry : typesByColumn.entrySet()) {
+                Class<?> enumType = enumClass(classLoader, entry.getValue());
+                Object second = constant(enumType, "SECOND");
+                String suffix = capitalized(entry.getKey());
+
+                Method findBy = repository.getClass().getMethod("findBy" + suffix, enumType);
+                Method findAny = repository.getClass().getMethod("findAny" + suffix, List.class);
+                Method findOptionalAny = repository.getClass()
+                    .getMethod("findOptionalAny" + suffix, List.class);
+
+                assertEquals(List.of(2L), findBy.invoke(repository, second), suffix);
+                assertEquals(List.of(1L, 2L), findBy.invoke(repository, (Object) null), suffix);
+                assertEquals(List.of(2L), findAny.invoke(repository, List.of(second)), suffix);
+                assertEquals(List.of(2L), findOptionalAny.invoke(repository, List.of(second)), suffix);
+                assertEquals(List.of(1L, 2L), findOptionalAny.invoke(repository, (Object) null), suffix);
+            }
+        }
+    }
+
+    private static String capitalized(String name) {
+        return Character.toUpperCase(name.charAt(0)) + name.substring(1);
     }
 
     /**

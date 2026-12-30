@@ -6279,6 +6279,44 @@ class JavaCodeGeneratorTest {
     }
 
     /**
+     * The driver lower-cases a type name no quotes surround, so an array of an
+     * enum type stored under another name states it between quotes.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '`',
+        value = {
+            "Kind      | Kind      | \\\"Kind\\\"",
+            "User Role | User Role | \\\"User Role\\\"",
+            "order     | order     | order",
+            "Mood      | mood      | Mood"
+        }
+    )
+    void shouldNameAnArrayElementTypeAsTheDriverFindsIt(String name, String storedName, String written) {
+        QueryModel query = new QueryModel(
+            "CountLabels",
+            QueryType.EXEC,
+            null,
+            "DELETE FROM labels WHERE value = ANY(?)",
+            List.of(1),
+            List.of(),
+            List.of(new QueryParameter(1, "values", ColumnType.ENUM, name, true)),
+            null
+        );
+
+        String source = codeGenerator.generate(
+            new QueryGroupModel(
+                GROUP,
+                List.of(query),
+                List.of(new EnumType(name, List.of("first"), storedName))
+            )
+        ).content();
+
+        assertTrue(source.contains("SqlArray.of(\"" + written + "\", values, "), source);
+    }
+
+    /**
      * An enum type named {@code value} and one named {@code values} name their
      * own value {@code value} like any other generated enum, so the field, the
      * constructor parameter, {@code value()}, and {@code fromValue} of each of

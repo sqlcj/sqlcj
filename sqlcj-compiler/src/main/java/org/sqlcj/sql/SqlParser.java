@@ -4,6 +4,10 @@ import org.sqlcj.pgparser.PgParser;
 import org.sqlcj.pgparser.PgParserException;
 import org.sqlcj.pgparser.nodes.Node;
 import org.sqlcj.pgparser.nodes.RawStmt;
+import org.sqlcj.pgparser.nodes.ResTarget;
+import org.sqlcj.pgparser.nodes.SelectStmt;
+import org.sqlcj.pgparser.nodes.StringValue;
+import org.sqlcj.pgparser.nodes.TypeCast;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -115,6 +119,31 @@ public final class SqlParser implements AutoCloseable {
             .build(placeholders, wildcards);
 
         return new ParsedSql(statement, parameters, placeholders, wildcards, scanned);
+    }
+
+    /**
+     * Reports whether PostgreSQL reads a cast to one written type name as a cast
+     * to the type it stores under the given name, which its grammar decides: it
+     * folds the letters of an undelimited name, and reads some words as a type
+     * of its own or as no type at all.
+     */
+    public boolean readsAsType(String written, String storedName) {
+        List<RawStmt> statements;
+
+        try {
+            statements = pgParser.parse("SELECT NULL::" + written).stmts();
+        } catch (PgParserException failure) {
+            return false;
+        }
+
+        return statements.size() == 1
+            && statements.get(0).stmt() instanceof SelectStmt select
+            && select.targetList().size() == 1
+            && select.targetList().get(0) instanceof ResTarget target
+            && target.val() instanceof TypeCast cast
+            && cast.typeName().names().size() == 1
+            && cast.typeName().names().get(0) instanceof StringValue name
+            && name.sval().equals(storedName);
     }
 
     /** Stops the thread PostgreSQL's own parser runs on. */

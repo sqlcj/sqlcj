@@ -16,6 +16,7 @@ import org.sqlcj.pgparser.nodes.UpdateStmt;
 import org.sqlcj.pgparser.nodes.WithClause;
 import org.sqlcj.schema.Column;
 import org.sqlcj.schema.ColumnType;
+import org.sqlcj.schema.EnumType;
 import org.sqlcj.schema.OverrideTarget;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.View;
@@ -1329,7 +1330,7 @@ public final class QueryAnalyzer {
             query.name(),
             query.type(),
             tableName,
-            toExecutableSql(parsedSql, resolved, analysis.wildcards()),
+            toExecutableSql(parsedSql, resolved, analysis.wildcards(), analysis.schema().enums()),
             bindingParameterIndexes,
             columns,
             parameters,
@@ -1374,11 +1375,12 @@ public final class QueryAnalyzer {
     private String toExecutableSql(
         ParsedSql parsedSql,
         ResolvedOccurrences resolved,
-        Wildcards wildcards
+        Wildcards wildcards,
+        List<EnumType> enums
     ) {
         String sql = parsedSql.parameters().executableSql();
 
-        List<WrittenSpan> spans = writtenSpans(parsedSql, resolved, wildcards);
+        List<WrittenSpan> spans = writtenSpans(parsedSql, resolved, wildcards, enums);
 
         if (spans.isEmpty()) {
             return sql;
@@ -1418,7 +1420,8 @@ public final class QueryAnalyzer {
     private List<WrittenSpan> writtenSpans(
         ParsedSql parsedSql,
         ResolvedOccurrences resolved,
-        Wildcards wildcards
+        Wildcards wildcards,
+        List<EnumType> enums
     ) {
         List<Integer> offsets = parsedSql.parameters().offsets();
         List<WrittenSpan> spans = new ArrayList<>();
@@ -1430,7 +1433,7 @@ public final class QueryAnalyzer {
                 new WrittenSpan(
                     marker,
                     marker,
-                    "::" + sqlTypeName(resolved.occurrences().get(position))
+                    "::" + castTypeName(resolved.occurrences().get(position), enums)
                 )
             );
         }
@@ -1448,6 +1451,32 @@ public final class QueryAnalyzer {
         spans.sort(Comparator.comparingInt(WrittenSpan::begin));
 
         return spans;
+    }
+
+    /**
+     * The type one written cast names. An enum type goes by its declared name
+     * where PostgreSQL reads that name as the type, and by the delimited name it
+     * stores where it does not, as for a name declared delimited with an
+     * upper-case letter or a space, or one that is a reserved word.
+     */
+    private String castTypeName(QueryParameter parameter, List<EnumType> enums) {
+        String name = sqlTypeName(parameter);
+
+        if (parameter.type() != ColumnType.ENUM) {
+            return name;
+        }
+
+        String storedName = EnumType.named(enums, parameter.enumType()).sqlName();
+
+        if (sqlParser.readsAsType(parameter.enumType(), storedName)) {
+            return name;
+        }
+
+        String delimited = '"' + storedName.replace("\"", "\"\"") + '"';
+
+        return parameter.array()
+            ? delimited + "[]"
+            : delimited;
     }
 
     /**
