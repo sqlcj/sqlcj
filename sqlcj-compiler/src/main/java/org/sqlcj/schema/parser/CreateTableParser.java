@@ -47,6 +47,7 @@ final class CreateTableParser {
         List<EnumType> enums,
         List<DomainType> domains,
         List<Table> tables,
+        TemporaryTables temporary,
         SchemaNamespace namespace
     ) {
         RangeVar relation = createTable.relation();
@@ -66,6 +67,7 @@ final class CreateTableParser {
         }
 
         rejectUnsupportedCreateTableClause(createTable, written, statement);
+        temporary.requireKnownColumns(createTable);
 
         tables.add(parseTable(createTable, written, tableName, enums, domains, tables, namespace));
     }
