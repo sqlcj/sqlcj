@@ -1,5 +1,5 @@
 ---
-description: Inject the repositories that sqlcj generates into a Jakarta EE application on WildFly, and use them with @Transactional.
+description: Inject the repositories that sqlcj generates into a Jakarta EE application on WildFly or Open Liberty, and use them with @Transactional.
 ---
 
 # Jakarta EE
@@ -7,11 +7,25 @@ description: Inject the repositories that sqlcj generates into a Jakarta EE appl
 After this page, you can inject the generated repositories into your Jakarta EE
 application and use them with `@Transactional`.
 
-First [install sqlcj](../installation.md) for your build. The server brings the
+First [install sqlcj](../installation.md) for your build. In place of
+`sqlcj-runtime`, add `sqlcj-cdi`, which includes it. The server brings the
 PostgreSQL driver, so your application does not need it.
 
-This page was tested with WildFly 42.0.1 and Java 21. Other servers were not
-tested.
+> [!NOTE]
+> `sqlcj-cdi` comes with sqlcj 0.3.0, which is not published yet. Version 0.2.0,
+> shown below, does not have it.
+
+<!-- example: sqlcj-maven-plugin/src/it/jakarta-ee/pom.xml -->
+```xml
+<dependency>
+    <groupId>org.sqlcj</groupId>
+    <artifactId>sqlcj-cdi</artifactId>
+    <version>0.2.0</version>
+</dependency>
+```
+
+This page was tested with WildFly 42.0.1 on Java 21 and with Open Liberty
+26.0.0.9 on Java 17. `sqlcj-cdi` needs CDI 4.0, which is part of Jakarta EE 10.
 
 ## Configure the database
 
@@ -25,42 +39,44 @@ data-source add --name=ShopDS --jndi-name=java:jboss/datasources/ShopDS --driver
 
 An XA data source works too.
 
-## Declare the repositories
+In Open Liberty, put the driver beside `server.xml` as `postgresql.jar`, and add
+this to `server.xml`. `serverName` is the host of your database:
 
-sqlcj has no starter for Jakarta EE, so declare each repository once.
+<!-- example: sqlcj-maven-plugin/src/it/jakarta-ee/servers/open-liberty.xml -->
+```xml
+<library id="postgresql">
+    <file name="${server.config.dir}/postgresql.jar"/>
+</library>
+<dataSource id="DefaultDataSource">
+    <jdbcDriver libraryRef="postgresql"/>
+    <properties.postgresql serverName="postgres" portNumber="5432" databaseName="shop" user="shop" password="secret"/>
+</dataSource>
+```
 
-Create the executor from the `DataSource` of the server, and each repository
-from the executor:
+## Declare the data source
 
+Declare the data source of the server as a bean, once:
+
+<!-- example: sqlcj-maven-plugin/src/it/jakarta-ee/src/main/java/com/example/app/Database.java -->
 ```java
 @ApplicationScoped
-public class SqlcjConfiguration {
-    @Resource(lookup = "java:jboss/datasources/ShopDS")
+public class Database {
+    @Produces
+    @Resource(lookup = "java:comp/DefaultDataSource")
     private DataSource dataSource;
-
-    @Produces
-    QueryExecutor queryExecutor() {
-        return new JdbcQueryExecutor(dataSource);
-    }
-
-    @Produces
-    UserRepository userRepository(QueryExecutor queryExecutor) {
-        return new UserRepository(queryExecutor);
-    }
-
-    @Produces
-    OrderRepository orderRepository(QueryExecutor queryExecutor) {
-        return new OrderRepository(queryExecutor);
-    }
 }
 ```
 
-> [!WARNING]
-> Do not make the repositories `@ApplicationScoped`. Generated repositories are
-> final classes, and the server cannot create a proxy for them.
+`java:comp/DefaultDataSource` is the default data source of the server. In Open
+Liberty, it is the one above. In WildFly, write the name from your command in its
+place, `java:jboss/datasources/ShopDS`.
 
 ## Inject a repository
 
+Every generated repository that a bean injects is a bean too. There is nothing
+else to declare:
+
+<!-- example: sqlcj-maven-plugin/src/it/jakarta-ee/src/main/java/com/example/app/UserService.java -->
 ```java
 @ApplicationScoped
 public class UserService {
@@ -71,10 +87,16 @@ public class UserService {
     private OrderRepository orderRepository;
 ```
 
+> [!WARNING]
+> Inject a repository into a CDI bean, a REST resource, or a session bean. In Open
+> Liberty, an application in which only a servlet injects a repository does not
+> start. Inject your service there instead.
+
 ## Use a transaction
 
 Generated methods take part in the transactions of the server:
 
+<!-- example: sqlcj-maven-plugin/src/it/jakarta-ee/src/main/java/com/example/app/UserService.java -->
 ```java
 @Transactional
 public UsersRow createUserWithOrder(
@@ -103,6 +125,7 @@ Use `@Transactional` from `jakarta.transaction`. A session bean, such as a
 A value that must be unique but already exists gives a
 `UniqueViolationException`:
 
+<!-- example: sqlcj-maven-plugin/src/it/jakarta-ee/src/main/java/com/example/app/UserService.java -->
 ```java
 public Optional<UsersRow> register(String name, String email) {
     try {
@@ -126,9 +149,13 @@ This method is not `@Transactional` on purpose.
 
 Name the same data source in `persistence.xml`:
 
+<!-- example: sqlcj-maven-plugin/src/it/jakarta-ee/src/main/resources/META-INF/persistence.xml -->
 ```xml
-<jta-data-source>java:jboss/datasources/ShopDS</jta-data-source>
+<jta-data-source>java:comp/DefaultDataSource</jta-data-source>
 ```
+
+In WildFly, write the name from your command here too,
+`java:jboss/datasources/ShopDS`.
 
 Entities and generated repositories then share a transaction. They are stored
 together or not at all.
@@ -139,6 +166,8 @@ together or not at all.
 
 ## Next steps
 
+- [CDI extension](../reference/runtime.md#cdi-extension) in the reference: your
+  own executor, and several databases.
 - [Writing many rows](writing-many-rows.md): a batch takes part in the
   transaction too.
 - [Testing](testing.md): test your queries against PostgreSQL.

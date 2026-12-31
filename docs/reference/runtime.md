@@ -263,8 +263,9 @@ The package `org.sqlcj.runtime.type` also has:
 
 ## CDI extension
 
-`sqlcj-cdi` is for [Quarkus](../guides/quarkus.md). It comes with sqlcj 0.3.0,
-which is not published yet. It defines these beans:
+`sqlcj-cdi` is for [Quarkus](../guides/quarkus.md) and
+[Jakarta EE](../guides/jakarta-ee.md). It comes with sqlcj 0.3.0, which is not
+published yet. It defines these beans:
 
 | Bean | What it is |
 | --- | --- |
@@ -274,6 +275,7 @@ which is not published yet. It defines these beans:
 - An injection point of the type `Instance<UserRepository>` counts too, and so
   does a parameter of an observer method.
 - A repository that only `CDI.current().select(...)` asks for is not a bean.
+  In Open Liberty, neither is one that only a servlet injects.
 - It has no properties of its own.
 - A failed call throws the [exceptions](#exceptions) of the runtime.
 
@@ -293,7 +295,8 @@ Define an executor yourself if you want the
 ### Several databases with CDI
 
 The beans of the extension are for one database. For each other one, write a
-qualifier, and declare each repository with it in a producer method:
+qualifier, and declare each repository with it in a producer method. This
+example is for Quarkus:
 
 ```java
 @Produces
