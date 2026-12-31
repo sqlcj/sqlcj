@@ -3,7 +3,7 @@
 
 def fail = { String message -> throw new AssertionError(message) }
 
-['target': 8].each { directory, expected ->
+['target': 9].each { directory, expected ->
     File reportsDirectory = new File(basedir, "${directory}/surefire-reports")
     List<File> reports = (reportsDirectory.listFiles() ?: [] as File[]).findAll {
         it.name.startsWith('TEST-') && it.name.endsWith('.xml')

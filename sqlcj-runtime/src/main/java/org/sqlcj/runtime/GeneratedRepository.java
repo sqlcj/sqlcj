@@ -12,8 +12,8 @@ import java.lang.annotation.Target;
  * constructed with its {@link QueryExecutor} and used exactly as it is without
  * it.
  *
- * <p>The sqlcj Spring Boot starter registers the classes that carry it as
- * beans, so a hand-written class must not carry it.
+ * <p>The sqlcj Spring Boot starter and the sqlcj CDI extension register the
+ * classes that carry it as beans, so a hand-written class must not carry it.
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)

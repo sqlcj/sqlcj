@@ -67,7 +67,7 @@
     <dependencies>
         <dependency>
             <groupId>org.sqlcj</groupId>
-            <artifactId>sqlcj-runtime</artifactId>
+            <artifactId>sqlcj-cdi</artifactId>
             <version>@project.version@</version>
         </dependency>
         <dependency>

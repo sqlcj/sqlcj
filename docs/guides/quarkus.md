@@ -7,10 +7,30 @@ description: Inject the repositories that sqlcj generates into a Quarkus applica
 After this page, you can inject the generated repositories into your Quarkus
 application and use them with `@Transactional`.
 
-First [install sqlcj](../installation.md) for your build. In place of the
-PostgreSQL driver, add the extension `io.quarkus:quarkus-jdbc-postgresql`.
+First [install sqlcj](../installation.md) for your build, with other
+dependencies:
 
-This page was tested with Quarkus 4.0.2 and Java 21 and 25.
+- in place of `sqlcj-runtime`, add `sqlcj-cdi`, which includes it
+- in place of the PostgreSQL driver, add the extension `quarkus-jdbc-postgresql`
+
+> [!NOTE]
+> `sqlcj-cdi` comes with sqlcj 0.3.0, which is not published yet. Version 0.2.0,
+> shown below, does not have it.
+
+<!-- example: sqlcj-maven-plugin/src/it/quarkus/pom.xml -->
+```xml
+<dependency>
+    <groupId>org.sqlcj</groupId>
+    <artifactId>sqlcj-cdi</artifactId>
+    <version>0.2.0</version>
+</dependency>
+<dependency>
+    <groupId>io.quarkus</groupId>
+    <artifactId>quarkus-jdbc-postgresql</artifactId>
+</dependency>
+```
+
+This page was tested with Quarkus 4.0.2 and Java 21 and 25, on the JVM.
 
 ## Configure the database
 
@@ -24,38 +44,10 @@ quarkus.datasource.password=secret
 quarkus.datasource.jdbc.url=jdbc:postgresql://localhost:5432/shop
 ```
 
-## Declare the repositories
-
-sqlcj has no starter for Quarkus, so declare each repository once.
-
-Create the executor from the `DataSource` of Quarkus, and each repository from
-the executor:
-
-<!-- example: sqlcj-maven-plugin/src/it/quarkus/src/main/java/com/example/app/SqlcjConfiguration.java -->
-```java
-@Singleton
-public class SqlcjConfiguration {
-    @Produces
-    @Singleton
-    QueryExecutor queryExecutor(DataSource dataSource) {
-        return new JdbcQueryExecutor(dataSource);
-    }
-
-    @Produces
-    @Singleton
-    UserRepository userRepository(QueryExecutor queryExecutor) {
-        return new UserRepository(queryExecutor);
-    }
-
-    @Produces
-    @Singleton
-    OrderRepository orderRepository(QueryExecutor queryExecutor) {
-        return new OrderRepository(queryExecutor);
-    }
-}
-```
-
 ## Inject a repository
+
+Every generated repository that a bean injects is a bean too. There is nothing to
+declare:
 
 <!-- example: sqlcj-maven-plugin/src/it/quarkus/src/main/java/com/example/app/UserService.java -->
 ```java
@@ -134,8 +126,26 @@ transaction. They are stored together or not at all.
 > JPA can delay writing an entity. Call `EntityManager.flush()` before a generated
 > query that must see the change.
 
+## Build a native executable
+
+List every repository that a bean injects in one class:
+
+<!-- example: sqlcj-maven-plugin/src/it/quarkus/src/main/java/com/example/app/NativeConfiguration.java -->
+```java
+@RegisterForReflection(targets = {UserRepository.class, OrderRepository.class})
+public class NativeConfiguration {
+}
+```
+
+The build does not report a missing repository. The executable fails when it
+first uses that repository.
+
+This was tried once, with Quarkus 4.0.2. It is not part of sqlcj's tests.
+
 ## Next steps
 
+- [CDI extension](../reference/runtime.md#cdi-extension) in the reference: your
+  own executor, and several databases.
 - [Writing many rows](writing-many-rows.md): a batch takes part in the
   transaction too.
 - [Testing](testing.md): test your queries against PostgreSQL.

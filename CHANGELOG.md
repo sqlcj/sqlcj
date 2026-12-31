@@ -6,6 +6,12 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- `org.sqlcj:sqlcj-cdi` for Quarkus. It registers each generated repository that
+  a bean injects, and one executor for them, so an application declares neither.
+  See [CDI extension](docs/reference/runtime.md#cdi-extension).
+
 ### Fixed
 
 - A `:batchexec` query works in a transaction of Open Liberty, where it always
@@ -138,7 +144,8 @@ The public surfaces are:
 - the behavior of the [command line, the Maven plugin, and the Gradle
   plugin](docs/reference/commands.md);
 - the behavior of the
-  [Spring Boot starter](docs/reference/runtime.md#spring-boot-starter);
+  [Spring Boot starter](docs/reference/runtime.md#spring-boot-starter) and the
+  [CDI extension](docs/reference/runtime.md#cdi-extension);
 - the [artifact coordinates](docs/reference/commands.md#artifacts);
 - the [supported versions](docs/index.md#requirements) of Java, Maven, Gradle,
   Spring Boot, and PostgreSQL.
