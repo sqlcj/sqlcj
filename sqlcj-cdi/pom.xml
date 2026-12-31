@@ -35,7 +35,8 @@
         </dependency>
         <!--
             Weld runs the extension in this module's tests. The project
-            sqlcj-maven-plugin/src/it/quarkus runs it in Quarkus.
+            sqlcj-maven-plugin/src/it/quarkus runs it in Quarkus, and
+            sqlcj-maven-plugin/src/it/jakarta-ee in WildFly and Open Liberty.
         -->
         <dependency>
             <groupId>org.jboss.weld.se</groupId>

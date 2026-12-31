@@ -1,0 +1,6 @@
+embed-server --server-config=standalone.xml
+module add --name=org.postgresql --resources=/tmp/postgresql.jar --dependencies=java.sql,java.naming,java.transaction.xa,java.management
+/subsystem=datasources/jdbc-driver=postgresql:add(driver-name=postgresql,driver-module-name=org.postgresql)
+data-source add --name=ShopDS --jndi-name=java:jboss/datasources/ShopDS --driver-name=postgresql --connection-url=jdbc:postgresql://postgres:5432/shop --user-name=shop --password=secret
+/subsystem=ee/service=default-bindings:write-attribute(name=datasource,value=java:jboss/datasources/ShopDS)
+stop-embedded-server
