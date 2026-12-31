@@ -38,6 +38,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -843,6 +845,7 @@ class JdbcQueryExecutorTest {
         assertEquals(
             List.of(
                 "getConnection",
+                "setAutoCommit(true)",
                 "setAutoCommit(false)",
                 "rollback",
                 "setAutoCommit(true)",
@@ -886,6 +889,7 @@ class JdbcQueryExecutorTest {
         assertEquals(
             List.of(
                 "getConnection",
+                "setAutoCommit(true)",
                 "setAutoCommit(false)",
                 "rollback",
                 "setAutoCommit(true)",
@@ -1665,6 +1669,7 @@ class JdbcQueryExecutorTest {
         assertEquals(
             List.of(
                 "getConnection",
+                "setAutoCommit(true)",
                 "setAutoCommit(false)",
                 "commit",
                 "rollback",
@@ -1716,9 +1721,218 @@ class JdbcQueryExecutorTest {
         assertSame(cause, failure.getSuppressed()[0].getCause());
 
         assertEquals(
-            List.of("getConnection", "setAutoCommit(false)", "rollback", "abort", "close"),
+            List.of(
+                "getConnection",
+                "setAutoCommit(true)",
+                "setAutoCommit(false)",
+                "rollback",
+                "abort",
+                "close"
+            ),
             tracker.calls
         );
+    }
+
+    /**
+     * A batch in a transaction a server owns takes part in it, although the
+     * connection reports auto-commit mode: the server's rollback discards it.
+     */
+    @Test
+    void shouldLeaveABatchInAServersTransactionToTheServer() throws SQLException {
+        JdbcResourceTracker tracker = new JdbcResourceTracker();
+
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setAutoCommit(false);
+
+            JdbcQueryExecutor serverExecutor = new JdbcQueryExecutor(
+                tracker.track(
+                    DataSource.class,
+                    handingOut(() -> serverConnection(connection))
+                )
+            );
+
+            assertArrayEquals(
+                new int[] { 1, 1 },
+                serverExecutor.executeBatch(
+                    REPOSITORY,
+                    "InsertUsers",
+                    "INSERT INTO users (id, name) VALUES (?, ?)",
+                    List.of(List.of(4L, "Dora"), List.of(5L, "Eve"))
+                )
+            );
+
+            assertEquals(
+                List.of("getConnection", "setAutoCommit(true)", "close"),
+                tracker.calls
+            );
+
+            tracker.assertAllStatementsAndResultSetsClosed();
+
+            assertEquals(List.of(4L, 5L), addedUserIds(connection));
+
+            connection.rollback();
+
+            assertEquals(List.of(), addedUserIds(connection));
+        }
+    }
+
+    /**
+     * A batch after an earlier write in a transaction a server owns takes part
+     * in it like that write does: the server's rollback discards both.
+     */
+    @Test
+    void shouldLeaveABatchAfterAWriteInAServersTransactionToTheServer() throws SQLException {
+        JdbcResourceTracker tracker = new JdbcResourceTracker();
+
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setAutoCommit(false);
+
+            JdbcQueryExecutor serverExecutor = new JdbcQueryExecutor(
+                tracker.track(
+                    DataSource.class,
+                    handingOut(() -> serverConnection(connection))
+                )
+            );
+
+            assertEquals(
+                1,
+                serverExecutor.execute(
+                    REPOSITORY,
+                    "InsertUser",
+                    "INSERT INTO users (id, name) VALUES (?, ?)",
+                    List.of(4L, "Dora")
+                )
+            );
+
+            tracker.calls.clear();
+
+            assertArrayEquals(
+                new int[] { 1, 1 },
+                serverExecutor.executeBatch(
+                    REPOSITORY,
+                    "InsertUsers",
+                    "INSERT INTO users (id, name) VALUES (?, ?)",
+                    List.of(List.of(5L, "Eve"), List.of(6L, "Frank"))
+                )
+            );
+
+            assertEquals(
+                List.of("getConnection", "setAutoCommit(true)", "close"),
+                tracker.calls
+            );
+
+            tracker.assertAllStatementsAndResultSetsClosed();
+
+            assertEquals(List.of(4L, 5L, 6L), addedUserIds(connection));
+
+            connection.rollback();
+
+            assertEquals(List.of(), addedUserIds(connection));
+        }
+    }
+
+    /**
+     * A failing batch in a transaction a server owns raises its own failure
+     * alone, and the rollback is left to the server.
+     */
+    @Test
+    void shouldLeaveTheRollbackOfAFailedBatchInAServersTransactionToTheServer()
+        throws SQLException {
+        JdbcResourceTracker tracker = new JdbcResourceTracker();
+
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setAutoCommit(false);
+
+            JdbcQueryExecutor serverExecutor = new JdbcQueryExecutor(
+                tracker.track(
+                    DataSource.class,
+                    handingOut(() -> serverConnection(connection))
+                )
+            );
+
+            UniqueViolationException failure = assertThrows(
+                UniqueViolationException.class,
+                () -> serverExecutor.executeBatch(
+                    REPOSITORY,
+                    "InsertUsers",
+                    "INSERT INTO users (id, name) VALUES (?, ?)",
+                    List.of(List.of(4L, "Dora"), List.of(1L, "Duplicate"))
+                )
+            );
+
+            assertEquals(0, failure.getSuppressed().length);
+
+            assertEquals(
+                List.of("getConnection", "setAutoCommit(true)", "close"),
+                tracker.calls
+            );
+
+            tracker.assertAllStatementsAndResultSetsClosed();
+        }
+    }
+
+    /**
+     * A failure to disable auto-commit for a batch stays a plain
+     * {@link QueryExecutionException} whatever its SQLSTATE, because the batch
+     * did not run, and the connection is closed.
+     */
+    @Test
+    void shouldNotRunABatchWhoseAutoCommitCannotBeDisabled() throws SQLException {
+        SQLException cause = new SQLException("deadlock detected", "40P01");
+
+        JdbcResourceTracker tracker = new JdbcResourceTracker();
+
+        try (Connection connection = dataSource.getConnection()) {
+            Connection refusing = (Connection) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[] { Connection.class },
+                (proxy, method, arguments) -> {
+                    if (
+                        "setAutoCommit".equals(method.getName())
+                            && Boolean.FALSE.equals(arguments[0])
+                    ) {
+                        throw cause;
+                    }
+
+                    return delegate(connection, method, arguments);
+                }
+            );
+
+            JdbcQueryExecutor batchExecutor = new JdbcQueryExecutor(
+                tracker.track(DataSource.class, handingOut(() -> refusing))
+            );
+
+            QueryExecutionException failure = assertThrows(
+                QueryExecutionException.class,
+                () -> batchExecutor.executeBatch(
+                    REPOSITORY,
+                    "InsertUsers",
+                    "INSERT INTO users (id, name) VALUES (?, ?)",
+                    List.of(List.of(4L, "Dora"), List.of(5L, "Eve"))
+                )
+            );
+
+            assertEquals(QueryExecutionException.class, failure.getClass());
+            assertSame(cause, failure.getCause());
+            assertEquals(0, failure.getSuppressed().length);
+
+            assertEquals(
+                List.of(
+                    "getConnection",
+                    "setAutoCommit(true)",
+                    "setAutoCommit(false)",
+                    "close"
+                ),
+                tracker.calls
+            );
+
+            tracker.assertAllConnectionsClosed();
+            tracker.assertAllStatementsAndResultSetsClosed();
+        }
+
+        try (Connection connection = dataSource.getConnection()) {
+            assertEquals(List.of(), addedUserIds(connection));
+        }
     }
 
     /**
@@ -2233,6 +2447,73 @@ class JdbcQueryExecutorTest {
                 connection.close();
             }
         }
+    }
+
+    /** The ids the given connection reads beyond the users of the set-up. */
+    private List<Long> addedUserIds(Connection connection) {
+        return new JdbcQueryExecutor(connection).queryMany(
+            REPOSITORY,
+            "ListAddedUserIds",
+            "SELECT id FROM users WHERE id > ? ORDER BY id",
+            List.of(3L),
+            resultSet -> resultSet.getLong(1)
+        );
+    }
+
+    /** A DataSource that hands out the connections of the given supplier. */
+    private static DataSource handingOut(Supplier<Connection> connections) {
+        return (DataSource) Proxy.newProxyInstance(
+            JdbcQueryExecutorTest.class.getClassLoader(),
+            new Class<?>[] { DataSource.class },
+            (proxy, method, arguments) -> {
+                if ("getConnection".equals(method.getName())) {
+                    return connections.get();
+                }
+
+                throw new UnsupportedOperationException(method.getName());
+            }
+        );
+    }
+
+    /**
+     * A handle on the connection of a transaction a server owns, as Open
+     * Liberty hands it out: it always reports auto-commit mode, joins the
+     * transaction at its first {@code prepareStatement}, refuses every
+     * transaction call from then on, and leaves the connection open when it is
+     * closed. Before it has joined, a commit or a rollback reaches the
+     * connection, and a change of auto-commit is accepted.
+     */
+    private static Connection serverConnection(Connection target) {
+        AtomicBoolean joined = new AtomicBoolean();
+
+        return (Connection) Proxy.newProxyInstance(
+            JdbcQueryExecutorTest.class.getClassLoader(),
+            new Class<?>[] { Connection.class },
+            (proxy, method, arguments) -> {
+                switch (method.getName()) {
+                    case "getAutoCommit" -> {
+                        return true;
+                    }
+                    case "close" -> {
+                        return null;
+                    }
+                    case "commit", "rollback", "setAutoCommit" -> {
+                        if (joined.get()) {
+                            throw new SQLException("the server owns the transaction");
+                        }
+
+                        if ("setAutoCommit".equals(method.getName())) {
+                            return null;
+                        }
+                    }
+                    case "prepareStatement" -> joined.set(true);
+                    default -> {
+                    }
+                }
+
+                return delegate(target, method, arguments);
+            }
+        );
     }
 
     /** Calls one method on a proxy's delegate, unwrapping its own failure. */

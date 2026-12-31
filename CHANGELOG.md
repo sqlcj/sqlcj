@@ -4,6 +4,13 @@ Every notable change to sqlcj is recorded here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- A `:batchexec` query works in a transaction of Open Liberty, where it always
+  failed before. The server commits it with the rest of the transaction.
+
 ## 0.2.0 - 2026-12-31
 
 ### Added

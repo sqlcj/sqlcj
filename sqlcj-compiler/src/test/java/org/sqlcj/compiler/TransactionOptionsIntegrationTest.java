@@ -408,7 +408,9 @@ class TransactionOptionsIntegrationTest {
 
     /**
      * A pool of one connection. Closing what it hands out keeps the physical
-     * connection open and restores nothing. One call can be made to fail.
+     * connection open and restores nothing. One call can be made to fail, but
+     * only while auto-commit is disabled, because JDBC makes
+     * {@code setAutoCommit(true)} a call without effect in auto-commit mode.
      */
     private static final class Pool {
 
@@ -441,7 +443,10 @@ class TransactionOptionsIntegrationTest {
                         return null;
                     }
 
-                    if (call(method, arguments).equals(failingCall)) {
+                    if (
+                        call(method, arguments).equals(failingCall)
+                            && !connection.getAutoCommit()
+                    ) {
                         throw new SQLException("cannot " + failingCall);
                     }
 
