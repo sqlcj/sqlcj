@@ -27,6 +27,8 @@ An XA data source works too.
 
 ## Declare the repositories
 
+sqlcj has no starter for Jakarta EE, so declare each repository once.
+
 Create the executor from the `DataSource` of the server, and each repository
 from the executor:
 

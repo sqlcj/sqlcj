@@ -61,6 +61,8 @@ datasources.default.driver-class-name=org.postgresql.Driver
 
 ## Declare the repositories
 
+sqlcj has no starter for Micronaut, so declare each repository once.
+
 Create the executor from the `DataSource` of Micronaut, and each repository from
 the executor:
 

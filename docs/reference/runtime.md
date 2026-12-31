@@ -71,9 +71,9 @@ UsersRow user = transactions.inTransaction(transaction -> {
 
 ### Transaction options
 
-These methods need sqlcj 0.2.0. Each one returns a new `JdbcTransactions` with
-the option. The new one keeps the other options and your executor function, and
-the old one does not change.
+Each of these methods returns a new `JdbcTransactions` with the option. The new
+one keeps the other options and your executor function, and the old one does not
+change.
 
 | Method | Transactions of the result |
 | --- | --- |

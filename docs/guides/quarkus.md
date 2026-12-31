@@ -26,6 +26,8 @@ quarkus.datasource.jdbc.url=jdbc:postgresql://localhost:5432/shop
 
 ## Declare the repositories
 
+sqlcj has no starter for Quarkus, so declare each repository once.
+
 Create the executor from the `DataSource` of Quarkus, and each repository from
 the executor:
 

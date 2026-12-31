@@ -4,33 +4,80 @@ Every notable change to sqlcj is recorded here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
-## How a 0.x release reports a change
+## 0.2.0 - 2026-12-31
 
-Before `1.0`:
+### Added
 
-- a patch release changes no public surface incompatibly;
-- a minor release may;
-- every incompatible change is listed in the section of the release that carries
-  it and marked **breaking**.
+- Find out which constraint failed, such as a duplicate email or a duplicate
+  username: `ConstraintViolationException.constraintName()`, with a
+  `ConstraintNameReader` in `JdbcQueryExecutor`. With the Spring Boot starter,
+  use `ConstraintViolations.constraintName(e)`. ([#280](https://github.com/sqlcj/sqlcj/pull/280))
+- Run a transaction at an isolation level or in read-only mode, with
+  `JdbcTransactions.withIsolation` and `JdbcTransactions.readOnly`. ([#286](https://github.com/sqlcj/sqlcj/pull/286))
+- Calculate without a cast, as in `total - discount AS price` or
+  `now() - created_at AS age`, for numbers, dates, times, and intervals. ([#290](https://github.com/sqlcj/sqlcj/pull/290))
+- Use `count`, `sum`, `avg`, `min`, and `max` with `OVER` without a cast, as in
+  `count(*) OVER ()`. ([#290](https://github.com/sqlcj/sqlcj/pull/290))
+- Use `string_agg`, `current_timestamp`, and an aggregate or a function of an
+  expression without a cast, as in `sum(price * quantity)` or
+  `round(total * 1.19, 2)`. ([#293](https://github.com/sqlcj/sqlcj/pull/293))
+- One run reports the missing casts of a query together, not only the first one.
+  ([#293](https://github.com/sqlcj/sqlcj/pull/293), [#294](https://github.com/sqlcj/sqlcj/pull/294))
+- Guides for Quarkus, Micronaut, and Jakarta EE. ([#281](https://github.com/sqlcj/sqlcj/pull/281))
+- Every PostgreSQL version from 15 to 19 is tested now, 17 and 18 too. ([#288](https://github.com/sqlcj/sqlcj/pull/288))
 
-The public surfaces are:
+### Changed
 
-- the [configuration file](docs/reference/configuration.md);
-- the [query annotations](docs/reference/queries.md#annotations) and the
-  [placeholder forms](docs/reference/queries.md#placeholders);
-- the documented [SQL](docs/reference/supported-sql.md) and
-  [schema statements](docs/reference/schema-input.md);
-- the [generated Java API](docs/reference/generated-code.md), including the
-  [Java type of each PostgreSQL type](docs/reference/postgresql-types.md);
-- the [runtime API](docs/reference/runtime.md), including the transaction helper,
-  the batches, and `QueryExecutor`;
-- the behavior of the [command line, the Maven plugin, and the Gradle
-  plugin](docs/reference/commands.md);
-- the behavior of the
-  [Spring Boot starter](docs/reference/runtime.md#spring-boot-starter);
-- the [artifact coordinates](docs/reference/commands.md#artifacts);
-- the [supported versions](docs/index.md#requirements) of Java, Maven, Gradle,
-  Spring Boot, and PostgreSQL.
+- **breaking:** A query with more than one statement is an error. Before, sqlcj
+  checked only the first statement, but the generated method ran all of them.
+  Write each statement as a query of its own. ([#282](https://github.com/sqlcj/sqlcj/pull/282))
+- **breaking:** A line that is almost a header, such as
+  `--name: FindUserByEmail :optional`, is an error. Before, the query below it
+  became part of the query above it. Begin the line with `-- name:`. ([#282](https://github.com/sqlcj/sqlcj/pull/282))
+- **breaking:** With `ROLLUP`, `CUBE`, and `GROUPING SETS`, a grouped column can
+  be null in the generated code, because PostgreSQL returns `NULL` for it in a
+  total row. Before, the method failed on such a row. ([#283](https://github.com/sqlcj/sqlcj/pull/283))
+- **breaking:** `lower` and `upper` of a range return the type of its bounds, such
+  as `date` for a `daterange`. Before, the method returned a `String` and failed
+  when it read a row. For a range type of your own, or an expression such as
+  `lower(nullif(stay, 'empty'))`, add a cast.
+  ([#284](https://github.com/sqlcj/sqlcj/pull/284), [#293](https://github.com/sqlcj/sqlcj/pull/293),
+  [#294](https://github.com/sqlcj/sqlcj/pull/294))
+- **breaking:** A cast of a `jsonb` column to a number or a `boolean` can be null in
+  the generated code, because PostgreSQL 18 casts a JSON `null` to `NULL`. Before,
+  the method failed on such a row. ([#292](https://github.com/sqlcj/sqlcj/pull/292))
+- **breaking:** A text that you compare with a parameter must be a value of its
+  type. Before, `:status = '' OR status = :status` with an enum compiled, but the
+  method failed on every call. Pass `null` and write `:status IS NULL` instead.
+  ([#295](https://github.com/sqlcj/sqlcj/pull/295))
+- More errors name their line: errors in a schema statement, and an unknown field
+  or a wrong type in `sqlcj.yaml`. ([#285](https://github.com/sqlcj/sqlcj/pull/285))
+- The messages for `@?`, `VALUES` in `FROM`, `NOT LIKE` with a parameter, and a
+  parameter with two types say what to write instead. ([#285](https://github.com/sqlcj/sqlcj/pull/285))
+- The messages for the name of a source used as a column, such as `elem->>'id'`,
+  and for a system column, such as `ctid`, say what to write instead.
+  ([#297](https://github.com/sqlcj/sqlcj/pull/297))
+
+### Fixed
+
+- **breaking:** The alias of a calculated result is always its Java name. Before,
+  `created_at < now() AS past` gave the name `now`, and an item that ends with
+  `current_timestamp(3)` or `COLLATE` had the same problem. ([#290](https://github.com/sqlcj/sqlcj/pull/290))
+- A migration with `CREATE TEMP TABLE ... AS SELECT` no longer stops the whole
+  schema. ([#296](https://github.com/sqlcj/sqlcj/pull/296))
+- A query with an enum type whose name needs quotes, such as `"Kind"`, no longer
+  fails when it is called. Generate the code again to get the fix.
+  ([#298](https://github.com/sqlcj/sqlcj/pull/298))
+- A comment after the `;` of a query no longer makes the generated method fail.
+  Generate the code again to get the fix. ([#289](https://github.com/sqlcj/sqlcj/pull/289))
+- After a failed commit, `JdbcTransactions` and batches turn auto-commit on again.
+  Before, a pool that does not reset it could hand out a connection on which a
+  later write was lost. ([#287](https://github.com/sqlcj/sqlcj/pull/287))
+- SQL that is nested very deeply, a NUL character, an impossible path, and a file
+  that is not UTF-8 give a clear message instead of a crash. ([#285](https://github.com/sqlcj/sqlcj/pull/285))
+- Entries with the same schema files read them only once, so a configuration with
+  many entries is checked faster. ([#291](https://github.com/sqlcj/sqlcj/pull/291))
+- Views that read other views several times are checked much faster. ([#285](https://github.com/sqlcj/sqlcj/pull/285))
 
 ## 0.1.0 - 2026-12-27
 
@@ -60,3 +107,31 @@ The public surfaces are:
 - `org.sqlcj:sqlcj-bom`, the bill of materials that sets one version for
   dependencies on the runtime, the starter, the compiler, and the Maven plugin.
   It does not set the version of a plugin declared in a build.
+
+## How a 0.x release reports a change
+
+Before `1.0`:
+
+- a patch release changes no public surface incompatibly;
+- a minor release may;
+- every incompatible change is listed in the section of the release that carries
+  it and marked **breaking**.
+
+The public surfaces are:
+
+- the [configuration file](docs/reference/configuration.md);
+- the [query annotations](docs/reference/queries.md#annotations) and the
+  [placeholder forms](docs/reference/queries.md#placeholders);
+- the documented [SQL](docs/reference/supported-sql.md) and
+  [schema statements](docs/reference/schema-input.md);
+- the [generated Java API](docs/reference/generated-code.md), including the
+  [Java type of each PostgreSQL type](docs/reference/postgresql-types.md);
+- the [runtime API](docs/reference/runtime.md), including the transaction helper,
+  the batches, and `QueryExecutor`;
+- the behavior of the [command line, the Maven plugin, and the Gradle
+  plugin](docs/reference/commands.md);
+- the behavior of the
+  [Spring Boot starter](docs/reference/runtime.md#spring-boot-starter);
+- the [artifact coordinates](docs/reference/commands.md#artifacts);
+- the [supported versions](docs/index.md#requirements) of Java, Maven, Gradle,
+  Spring Boot, and PostgreSQL.
