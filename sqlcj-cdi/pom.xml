@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.sqlcj</groupId>
+        <artifactId>sqlcj</artifactId>
+        <version>0.3.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>sqlcj-cdi</artifactId>
+
+    <name>sqlcj cdi</name>
+    <description>CDI extension that registers generated repositories in Quarkus and Jakarta EE</description>
+
+    <properties>
+        <spotless.java.config>${project.basedir}/../config/eclipse-java-formatter.xml</spotless.java.config>
+        <cdi.version>4.1.0</cdi.version>
+        <weld.version>6.0.4.Final</weld.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.sqlcj</groupId>
+            <artifactId>sqlcj-runtime</artifactId>
+        </dependency>
+        <!-- Quarkus or the server brings CDI, in the version it implements. -->
+        <dependency>
+            <groupId>jakarta.enterprise</groupId>
+            <artifactId>jakarta.enterprise.cdi-api</artifactId>
+            <version>${cdi.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <!--
+            Weld runs the extension in this module's tests. The project
+            sqlcj-maven-plugin/src/it/quarkus runs it in Quarkus.
+        -->
+        <dependency>
+            <groupId>org.jboss.weld.se</groupId>
+            <artifactId>weld-se-core</artifactId>
+            <version>${weld.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

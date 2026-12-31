@@ -1,12 +1,13 @@
 ---
-description: Look up the Java classes that sqlcj code runs on, with executors, transactions, exceptions, and the Spring Boot starter.
+description: Look up the Java classes that sqlcj code runs on, with executors, transactions, exceptions, the Spring Boot starter, and the CDI extension.
 ---
 
 # Runtime
 
 Use this page to look up the classes that the generated code runs on: executors,
 transactions, and exceptions. They are in `sqlcj-runtime`, in the package
-`org.sqlcj.runtime`. The last section is about the
+`org.sqlcj.runtime`. The last two sections are about the
+[CDI extension](#cdi-extension) and the
 [Spring Boot starter](#spring-boot-starter).
 
 ## Executors
@@ -259,6 +260,53 @@ The package `org.sqlcj.runtime.type` also has:
   [type override](postgresql-types.md#type-overrides)
 - `ConvertedValue`, `NotNullColumn`, and `SqlRow`, which only the generated code
   calls. Do not use them yourself.
+
+## CDI extension
+
+`sqlcj-cdi` is for [Quarkus](../guides/quarkus.md). It comes with sqlcj 0.3.0,
+which is not published yet. It defines these beans:
+
+| Bean | What it is |
+| --- | --- |
+| One `QueryExecutor` | A `JdbcQueryExecutor` on the `DataSource` bean without a qualifier. It takes part in the transactions of the container. |
+| One bean for each generated repository that a bean injects | A `@Singleton` on that executor |
+
+- An injection point of the type `Instance<UserRepository>` counts too, and so
+  does a parameter of an observer method.
+- A repository that only `CDI.current().select(...)` asks for is not a bean.
+- It has no properties of its own.
+- A failed call throws the [exceptions](#exceptions) of the runtime.
+
+### Your own beans
+
+| Your application | Result |
+| --- | --- |
+| Defines a `QueryExecutor` bean | The repositories use yours |
+| Defines a bean of a repository class | Your bean is used for that class |
+| Has no `DataSource` bean without a qualifier, or several, and no `QueryExecutor` bean | It does not start, and the message says what to do |
+| Has a default data source without a URL, or a deactivated one, and no `QueryExecutor` bean | It does not start, and the message of Quarkus says what to do |
+| Defines several `QueryExecutor` beans without a qualifier | It does not start, and the message says what to do |
+
+Define an executor yourself if you want the
+[names of constraints](#constraint-names) or another `DataSource`.
+
+### Several databases with CDI
+
+The beans of the extension are for one database. For each other one, write a
+qualifier, and declare each repository with it in a producer method:
+
+```java
+@Produces
+@Singleton
+@Archive
+UserRepository archive(@DataSource("archive") AgroalDataSource dataSource) {
+    return new UserRepository(new JdbcQueryExecutor(dataSource));
+}
+```
+
+> [!WARNING]
+> `@Named` is not enough. In CDI, a bean that has only a name is also injected
+> where no qualifier is written.
 
 ## Spring Boot starter
 

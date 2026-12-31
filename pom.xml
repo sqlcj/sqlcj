@@ -53,6 +53,7 @@
         <module>sqlcj-language-server</module>
         <module>sqlcj-maven-plugin</module>
         <module>sqlcj-spring-boot-starter</module>
+        <module>sqlcj-cdi</module>
         <module>sqlcj-bom</module>
     </modules>
 

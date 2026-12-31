@@ -50,13 +50,14 @@ class BillOfMaterialsTest {
     }
 
     @Test
-    void shouldManageExactlyTheFourSqlcjArtifactsAtTheProjectVersion() throws Exception {
+    void shouldManageExactlyTheFiveSqlcjArtifactsAtTheProjectVersion() throws Exception {
         Document bom = pom(BOM);
 
         assertEquals(
             List.of(
                 "org.sqlcj:sqlcj-runtime:${project.version}",
                 "org.sqlcj:sqlcj-spring-boot-starter:${project.version}",
+                "org.sqlcj:sqlcj-cdi:${project.version}",
                 "org.sqlcj:sqlcj-compiler:${project.version}",
                 "org.sqlcj:sqlcj-maven-plugin:${project.version}"
             ),
