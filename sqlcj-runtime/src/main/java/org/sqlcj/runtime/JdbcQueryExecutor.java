@@ -99,6 +99,15 @@ import java.util.Optional;
  * <li>A connection the {@link DataSource} hands out with auto-commit already
  * disabled is in a transaction of its own, so the batch takes part in it and is
  * never committed, rolled back, or reconfigured.</li>
+ * <li>A connection of an application server's transaction can report
+ * auto-commit mode although the server owns the transaction, as Open Liberty's
+ * does. It is recognized once the statement is prepared, which is when such a
+ * server joins its transaction: the connection then refuses
+ * {@code setAutoCommit(true)}, a call that changes nothing on any other
+ * connection in auto-commit mode. The batch takes part in the server's
+ * transaction and is never committed, rolled back, or reconfigured here: the
+ * server commits it or rolls it back with the rest of the transaction. The
+ * refusal itself is not reported.</li>
  * <li>On a caller-owned connection the batch is never committed or rolled back,
  * and the connection's auto-commit setting is never changed, as for every other
  * operation.</li>
@@ -310,8 +319,8 @@ public final class JdbcQueryExecutor implements QueryExecutor {
         String failureMessage = failureMessage(repository, query);
 
         if (connection != null) {
-            try {
-                return addAndExecuteBatch(connection, sql, batch);
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                return addAndExecuteBatch(connection, statement, batch);
             } catch (SQLException e) {
                 throw translate(failureMessage, e);
             }
@@ -323,7 +332,9 @@ public final class JdbcQueryExecutor implements QueryExecutor {
     /**
      * Runs the batch on a connection acquired for it, as one transaction when
      * that connection is in auto-commit mode and as part of the connection's
-     * open transaction otherwise, and closes the connection on every path.
+     * open transaction, or of the server's that owns it, otherwise, and closes
+     * the connection on every path. The statement is closed before the commit,
+     * so a failure to close it cannot follow a stored batch.
      */
     private int[] batchOnAcquiredConnection(
         String failureMessage,
@@ -338,14 +349,12 @@ public final class JdbcQueryExecutor implements QueryExecutor {
         int[] counts = null;
 
         try {
-            if (acquired.getAutoCommit()) {
-                acquired.setAutoCommit(false);
-
-                autoCommitDisabled = true;
-            }
-
             try {
-                counts = addAndExecuteBatch(acquired, sql, batch);
+                try (PreparedStatement statement = acquired.prepareStatement(sql)) {
+                    autoCommitDisabled = disableAutoCommit(acquired, failureMessage);
+
+                    counts = addAndExecuteBatch(acquired, statement, batch);
+                }
 
                 if (autoCommitDisabled) {
                     acquired.commit();
@@ -359,8 +368,6 @@ public final class JdbcQueryExecutor implements QueryExecutor {
                     restoreAutoCommit = rollBack(acquired, failureMessage, failure);
                 }
             }
-        } catch (SQLException e) {
-            failure = new QueryExecutionException(failureMessage, e);
         } catch (RuntimeException | Error e) {
             discard(acquired, autoCommitDisabled, failureMessage, e);
 
@@ -385,24 +392,49 @@ public final class JdbcQueryExecutor implements QueryExecutor {
     }
 
     /**
-     * Prepares the statement once, adds one batch entry per argument list, and
-     * returns the counts the driver reported, closing the statement on every
-     * path.
+     * Disables auto-commit for a batch that is a transaction of its own, and
+     * reports whether it did: not on a connection without auto-commit, and not
+     * on one whose transaction a server owns. A server may join its transaction
+     * only when a statement is prepared, so the batch's statement must be
+     * prepared before this call. A failure is a connection step's, so it stays
+     * a plain {@link QueryExecutionException}.
+     */
+    private static boolean disableAutoCommit(Connection target, String failureMessage) {
+        try {
+            if (!target.getAutoCommit()) {
+                return false;
+            }
+
+            try {
+                target.setAutoCommit(true);
+            } catch (SQLException serverOwnsTransaction) {
+                return false;
+            }
+
+            target.setAutoCommit(false);
+
+            return true;
+        } catch (SQLException e) {
+            throw new QueryExecutionException(failureMessage, e);
+        }
+    }
+
+    /**
+     * Adds one batch entry per argument list to the prepared statement and
+     * returns the counts the driver reported.
      */
     private int[] addAndExecuteBatch(
         Connection target,
-        String sql,
+        PreparedStatement statement,
         List<? extends List<? extends @Nullable Object>> batch
     ) throws SQLException {
-        try (PreparedStatement statement = target.prepareStatement(sql)) {
-            for (List<? extends @Nullable Object> parameters : batch) {
-                bindParameters(target, statement, parameters);
+        for (List<? extends @Nullable Object> parameters : batch) {
+            bindParameters(target, statement, parameters);
 
-                statement.addBatch();
-            }
-
-            return statement.executeBatch();
+            statement.addBatch();
         }
+
+        return statement.executeBatch();
     }
 
     /**
