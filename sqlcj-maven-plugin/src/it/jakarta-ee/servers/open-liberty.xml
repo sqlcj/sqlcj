@@ -1,0 +1,18 @@
+<server>
+    <featureManager>
+        <feature>cdi-4.0</feature>
+        <feature>jdbc-4.3</feature>
+        <feature>persistence-3.1</feature>
+        <feature>restfulWS-3.1</feature>
+        <feature>servlet-6.0</feature>
+    </featureManager>
+    <httpEndpoint id="defaultHttpEndpoint" host="*" httpPort="8080"/>
+    <library id="postgresql">
+        <file name="${server.config.dir}/postgresql.jar"/>
+    </library>
+    <dataSource id="DefaultDataSource">
+        <jdbcDriver libraryRef="postgresql"/>
+        <properties.postgresql serverName="postgres" portNumber="5432" databaseName="shop" user="shop" password="secret"/>
+    </dataSource>
+    <webApplication location="shop.war" contextRoot="/shop"/>
+</server>

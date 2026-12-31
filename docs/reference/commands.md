@@ -204,7 +204,7 @@ All artifacts have the group `org.sqlcj`:
 | --- | --- |
 | `sqlcj-runtime` | The library that the generated code calls. Its only dependency is `org.jspecify:jspecify`. |
 | `sqlcj-spring-boot-starter` | The [Spring Boot starter](../guides/spring-boot.md). It includes the runtime. |
-| `sqlcj-cdi` | The [CDI extension](runtime.md#cdi-extension) for [Quarkus](../guides/quarkus.md). It includes the runtime. |
+| `sqlcj-cdi` | The [CDI extension](runtime.md#cdi-extension) for [Quarkus](../guides/quarkus.md) and [Jakarta EE](../guides/jakarta-ee.md). It includes the runtime. |
 | `sqlcj-maven-plugin` | The Maven plugin |
 | `sqlcj-gradle-plugin` | The Gradle plugin, with the plugin ID `org.sqlcj` |
 | `sqlcj-compiler` | The command line. The build plugins use it. It is not part of your application. |

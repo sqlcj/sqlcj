@@ -1,0 +1,11 @@
+version: "1"
+sql:
+  - name: User
+    schema: sql/migrations
+    queries: sql/users.sql
+  - name: Order
+    schema: sql/migrations
+    queries: sql/orders.sql
+java:
+  package: com.example.app.db
+  out: target/generated-sources/sqlcj

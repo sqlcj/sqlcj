@@ -71,6 +71,7 @@ class DocumentedExamplesTest {
             "docs/guides/spring-boot.md",
             "docs/guides/quarkus.md",
             "docs/guides/micronaut.md",
+            "docs/guides/jakarta-ee.md",
             "docs/guides/type-overrides.md",
             "docs/guides/testing.md",
             "docs/guides/checking-in-ci.md",

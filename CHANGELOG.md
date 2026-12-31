@@ -8,9 +8,9 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `org.sqlcj:sqlcj-cdi` for Quarkus. It registers each generated repository that
-  a bean injects, and one executor for them, so an application declares neither.
-  See [CDI extension](docs/reference/runtime.md#cdi-extension).
+- `org.sqlcj:sqlcj-cdi` for Quarkus and Jakarta EE. It registers each generated
+  repository that a bean injects, and one executor for them, so an application
+  declares neither. See [CDI extension](docs/reference/runtime.md#cdi-extension).
 
 ### Fixed
 
