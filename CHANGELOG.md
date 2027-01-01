@@ -24,6 +24,10 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 - A `:batchexec` query works in a transaction of Open Liberty, where it always
   failed before. The server commits it with the rest of the transaction.
+- One parameter for a text column and a `jsonb`, `json`, or network address
+  column, as in `INSERT INTO docs (note, body) VALUES (:value, :value)`, works in
+  any order. Before, the method always failed if the text column came first. The
+  same holds for lists, as in `note = ANY(:values) OR address = ANY(:values)`.
 
 ## 0.2.0 - 2026-12-31
 

@@ -1125,6 +1125,7 @@ class PostgresIntegrationTest {
         execute("DROP TYPE IF EXISTS shipment_state");
         execute("DROP TABLE IF EXISTS probes");
         execute("DROP TABLE IF EXISTS network_values");
+        execute("DROP TABLE IF EXISTS remarks");
         execute("DROP TABLE IF EXISTS duration_values");
         execute("DROP TABLE IF EXISTS drifted");
         execute("DROP TYPE IF EXISTS drift_setting");
@@ -5118,6 +5119,128 @@ class PostgresIntegrationTest {
                 List.of(),
                 findAboveAddress.invoke(repository, "192.168.0.20/24")
             );
+        }
+    }
+
+    /**
+     * Proves that one parameter used as text and as a type PostgreSQL does not
+     * convert text to, such as {@code jsonb} or {@code inet}, works in either
+     * order, in a write and in a read, for a single value and for a list.
+     */
+    @Test
+    void shouldBindOneValueAsTextAndAsAnotherType() throws Exception {
+        String schema = """
+            CREATE TABLE remarks (
+                id        BIGINT PRIMARY KEY,
+                note      TEXT NOT NULL,
+                body      JSONB NOT NULL,
+                address   INET,
+                addresses INET[],
+                texts     TEXT[]
+            );
+            """;
+
+        execute(schema);
+
+        Path classesDirectory = generateAndCompile(
+            schema,
+            """
+                -- name: InsertNoteFirst :exec
+                INSERT INTO remarks (id, note, body) VALUES (:id, :value, :value);
+
+                -- name: InsertBodyFirst :exec
+                INSERT INTO remarks (id, body, note) VALUES (:id, :value, :value);
+
+                -- name: SetAddressesFirst :exec
+                UPDATE remarks SET addresses = :values, texts = :values WHERE id = :id;
+
+                -- name: SetTextsFirst :exec
+                UPDATE remarks SET texts = :values, addresses = :values WHERE id = :id;
+
+                -- name: GetTexts :one
+                SELECT texts FROM remarks WHERE id = :id;
+
+                -- name: FindNoteFirst :many
+                SELECT id FROM remarks WHERE note = :value OR body = :value ORDER BY id;
+
+                -- name: FindBodyFirst :many
+                SELECT id FROM remarks WHERE body = :value OR note = :value ORDER BY id;
+
+                -- name: ListNoteFirst :many
+                SELECT id FROM remarks WHERE note = ANY(:values) OR address = ANY(:values) ORDER BY id;
+
+                -- name: ListAddressFirst :many
+                SELECT id FROM remarks WHERE address = ANY(:values) OR note = ANY(:values) ORDER BY id;
+
+                -- name: ListCastAddressFirst :many
+                SELECT id FROM remarks
+                WHERE address = ANY(:values::inet[]) OR note = ANY(:values) ORDER BY id;
+
+                -- name: ListCastLists :many
+                SELECT id FROM remarks
+                WHERE address = ANY(:values::inet[]) OR note = ANY(:values::text[]) ORDER BY id;
+                """
+        );
+
+        try (URLClassLoader classLoader = classLoader(classesDirectory)) {
+            Object repository = newRepository(classLoader);
+            Class<?> type = repository.getClass();
+            String document = "{\"a\":1}";
+
+            assertEquals(
+                1,
+                type.getMethod("insertNoteFirst", Long.class, String.class).invoke(repository, 1L, document)
+            );
+            assertEquals(
+                1,
+                type.getMethod("insertBodyFirst", Long.class, String.class).invoke(repository, 2L, document)
+            );
+
+            execute(
+                "INSERT INTO remarks (id, note, body, address) VALUES (3, '10.0.0.1', '{\"a\": 1}', NULL), (4, 'x', '2', '10.0.0.1')"
+            );
+
+            for (String method : List.of("findNoteFirst", "findBodyFirst")) {
+                assertEquals(
+                    List.of(1L, 2L, 3L),
+                    type.getMethod(method, String.class).invoke(repository, document),
+                    method
+                );
+            }
+
+            for (String method : List.of("listNoteFirst", "listAddressFirst", "listCastAddressFirst")) {
+                assertEquals(
+                    List.of(3L, 4L),
+                    type.getMethod(method, List.class).invoke(repository, List.of("10.0.0.1")),
+                    method
+                );
+            }
+
+            assertEquals(
+                List.of(4L),
+                type.getMethod("listCastLists", List.class).invoke(repository, List.of("10.0.0.1")),
+                "the first cast types the value, as in PostgreSQL, whose text of an inet is 10.0.0.1/32"
+            );
+
+            Map<String, String> storedTexts = Map.of(
+                "setAddressesFirst",
+                "10.0.0.1/32",
+                "setTextsFirst",
+                "10.0.0.1"
+            );
+
+            for (Map.Entry<String, String> stored : storedTexts.entrySet()) {
+                assertEquals(
+                    1,
+                    type.getMethod(stored.getKey(), List.class, Long.class)
+                        .invoke(repository, List.of("10.0.0.1"), 1L)
+                );
+                assertEquals(
+                    List.of(stored.getValue()),
+                    component(type.getMethod("getTexts", Long.class).invoke(repository, 1L), "texts"),
+                    stored.getKey()
+                );
+            }
         }
     }
 

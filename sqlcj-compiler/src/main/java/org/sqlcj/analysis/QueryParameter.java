@@ -169,6 +169,22 @@ public record QueryParameter(
         };
     }
 
+    /** The same parameter, bound as the database type of another occurrence. */
+    QueryParameter asTypeOf(QueryParameter occurrence) {
+        return new QueryParameter(
+            index,
+            name,
+            occurrence.type,
+            occurrence.enumType,
+            occurrence.array,
+            occurrence.blankPadded,
+            nullable,
+            group,
+            override,
+            rowCount
+        );
+    }
+
     /** The same parameter, nullable. */
     public QueryParameter asNullable() {
         return nullable

@@ -11608,6 +11608,40 @@ class QueryAnalyzerTest {
             .getMessage();
     }
 
+    /**
+     * Two uses of one placeholder may have different database types that one
+     * Java type holds. The executable SQL writes the type of a use that does not
+     * read the value as the first use binds it, and nothing else, so a query
+     * whose uses read it keeps its SQL.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "SELECT id FROM items WHERE note = :v OR document = :v"
+                + "|SELECT id FROM items WHERE note = ? OR document = ?::jsonb|TEXT, JSONB",
+            "SELECT id FROM items WHERE document = :v OR note = :v"
+                + "|SELECT id FROM items WHERE document = ? OR note = ?|JSONB, TEXT",
+            "SELECT id FROM items WHERE name = :v OR payload = :v OR document = :v"
+                + "|SELECT id FROM items WHERE name = ? OR payload = ?::json OR document = ?::jsonb"
+                + "|VARCHAR, JSON, JSONB",
+            "SELECT id FROM items WHERE :v::text = '' OR document = :v::jsonb"
+                + "|SELECT id FROM items WHERE ?::text = '' OR document = ?::jsonb|TEXT, JSONB",
+            "SELECT id FROM items WHERE note = :v OR handle = :v OR name = :v"
+                + "|SELECT id FROM items WHERE note = ? OR handle = ? OR name = ?|TEXT, CITEXT, VARCHAR"
+        }
+    )
+    void shouldWriteTheTypeOfAUseThatDoesNotReadTheBoundText(String sql, String executableSql, String types) {
+        QueryModel model = expressionModel(sql);
+
+        assertEquals(executableSql, model.executableSql());
+        assertEquals(1, model.parameters().size());
+        assertEquals(
+            List.of(types.split(", ")),
+            model.positionParameters().stream().map(parameter -> parameter.type().name()).toList()
+        );
+    }
+
     /** The cast that the rejection of two conflicting types names resolves them. */
     @Test
     void shouldAcceptOneCastAtEveryUseOfAConflictingPlaceholder() {

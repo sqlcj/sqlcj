@@ -15,7 +15,8 @@ import java.util.List;
  *                                 is replaced by {@code ?}, written
  *                                 {@code ?::<type>} where the occurrence takes
  *                                 its type from another occurrence of the same
- *                                 logical parameter, every wildcard select item
+ *                                 logical parameter, or does not read the value
+ *                                 as that one binds it, every wildcard select item
  *                                 this query was analyzed with is replaced by
  *                                 the delimited column list it was analyzed as,
  *                                 so that a column the database gains later
@@ -47,6 +48,13 @@ import java.util.List;
  *                                 {@code $N} parameter is named after its
  *                                 column, so its placeholder cannot be
  *                                 recovered from its name
+ * @param positionParameters       the parameter of each {@code ?} position in
+ *                                 {@link #executableSql()}, in textual order,
+ *                                 with the type that position has in the query,
+ *                                 which differs from the type of the logical
+ *                                 parameter where one Java type holds both, as
+ *                                 {@code String} holds {@code text} and
+ *                                 {@code jsonb}
  */
 public record QueryModel(
     String name,
@@ -61,11 +69,49 @@ public record QueryModel(
     String writtenSql,
     int line,
     boolean parameterRecord,
-    List<String> placeholders
+    List<String> placeholders,
+    List<QueryParameter> positionParameters
 ) {
 
     public QueryModel {
         placeholders = List.copyOf(placeholders);
+        positionParameters = List.copyOf(positionParameters);
+    }
+
+    /** A query that reads each parameter as one type at every position. */
+    public QueryModel(
+        String name,
+        QueryType type,
+        String table,
+        String executableSql,
+        List<Integer> bindingParameterIndexes,
+        List<QueryColumn> columns,
+        List<QueryParameter> parameters,
+        String rowTable,
+        List<String> comment,
+        String writtenSql,
+        int line,
+        boolean parameterRecord,
+        List<String> placeholders
+    ) {
+        this(
+            name,
+            type,
+            table,
+            executableSql,
+            bindingParameterIndexes,
+            columns,
+            parameters,
+            rowTable,
+            comment,
+            writtenSql,
+            line,
+            parameterRecord,
+            placeholders,
+            bindingParameterIndexes.stream()
+                .map(index -> parameters.get(index - 1))
+                .toList()
+        );
     }
 
     /** A query documented by its executable SQL alone, at no known line. */

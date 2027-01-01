@@ -1402,7 +1402,7 @@ public final class QueryAnalyzer {
 
         List<String> names = parsedSql.parameters().names();
 
-        List<QueryParameter> parameters = placeholderResolver.toParameters(occurrences, names);
+        List<QueryParameter> parameters = placeholderResolver.toParameters(occurrences, resolved.textLists(), names);
 
         return new QueryModel(
             query.name(),
@@ -1417,7 +1417,8 @@ public final class QueryAnalyzer {
             query.writtenSql(),
             query.line(),
             query.parameterRecord(),
-            toPlaceholders(parameters, names)
+            toPlaceholders(parameters, names),
+            toPositionParameters(occurrences, parameters)
         );
     }
 
@@ -1434,10 +1435,30 @@ public final class QueryAnalyzer {
     }
 
     /**
+     * The parameter of each binding position, which is the logical parameter
+     * itself unless the occurrence at that position has another database type.
+     */
+    private List<QueryParameter> toPositionParameters(
+        List<QueryParameter> occurrences,
+        List<QueryParameter> parameters
+    ) {
+        return occurrences.stream()
+            .map(occurrence -> {
+                QueryParameter parameter = parameters.get(occurrence.index() - 1);
+
+                return sqlTypeName(occurrence).equals(sqlTypeName(parameter))
+                    ? parameter
+                    : occurrence;
+            })
+            .toList();
+    }
+
+    /**
      * The JDBC-executable SQL of one analyzed query, which is the compiled SQL
      * with each wildcard this analysis expanded replaced by the columns it
      * selects and with {@code ::<type>} written directly after the {@code ?} of
-     * each occurrence typed from another occurrence of its parameter, so that
+     * each occurrence typed from another occurrence of its parameter, and of
+     * each one that does not read the value as its parameter binds it, so that
      * PostgreSQL reads the columns this analysis resolved and types the bound
      * value where the query itself states no type.
      *

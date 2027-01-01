@@ -690,7 +690,7 @@ final class WriteResolver {
             org.sqlcj.schema.Column column = analyzer.sources.findColumn(table, target.name());
 
             if (target.indirection().isEmpty()) {
-                analyzer.placeholderResolver.resolveColumnValue(
+                analyzer.placeholderResolver.resolveAssignedValue(
                     row.items().get(index),
                     column,
                     placeholders,
@@ -849,7 +849,7 @@ final class WriteResolver {
         }
 
         if (target.indirection().isEmpty()) {
-            analyzer.placeholderResolver.resolveColumnValue(item, column, placeholders);
+            analyzer.placeholderResolver.resolveAssignedValue(item, column, placeholders, false);
         }
     }
 
@@ -891,7 +891,7 @@ final class WriteResolver {
             org.sqlcj.schema.Column column = analyzer.sources.findColumn(table, updateSet.name());
 
             if (updateSet.indirection().isEmpty()) {
-                analyzer.placeholderResolver.resolveColumnValue(
+                analyzer.placeholderResolver.resolveAssignedValue(
                     updateSet.val(),
                     column,
                     placeholders,
