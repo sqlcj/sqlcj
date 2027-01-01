@@ -100,6 +100,9 @@ public final class QueryAnalyzer {
      */
     private static final String DERIVED_SOURCE_SELECT = "its SELECT";
 
+    /** The same source of the columns of a {@code WITH} item that writes rows. */
+    private static final String DERIVED_SOURCE_RETURNING = "its RETURNING";
+
     /**
      * The rejection of a read of a recursive {@code WITH} clause outside its
      * own recursive term, which is the one branch of its body that may read
@@ -135,9 +138,28 @@ public final class QueryAnalyzer {
         Recursive WITH clause %s column %s has type %s in its first term but %s overall; \
         cast it in the first term, such as %s::%s""";
 
-    /** The rejection of a {@code WITH} body that writes rows. */
-    private static final String DATA_MODIFYING_WITH_REJECTION = """
-        A data-modifying statement in WITH is not supported; run it as a query of its own.""";
+    /**
+     * The rejection of a write in a {@code WITH} clause other than the outermost
+     * statement's own, which is the one PostgreSQL allows a write in.
+     */
+    private static final String NESTED_WRITE_REJECTION = """
+        WITH clause %s writes rows, which PostgreSQL allows only in the WITH of the outermost \
+        statement; move it there.""";
+
+    /**
+     * The rejection of a read of a {@code WITH} clause that writes rows and
+     * returns none, and of a column list on one, which has no column to name.
+     */
+    static final String UNRETURNED_WRITE_REJECTION = """
+        WITH clause %s writes rows without RETURNING, so nothing can read from it; \
+        add RETURNING with the columns to read.""";
+
+    /**
+     * The rejection of a read of a {@code WITH} clause inside its own write,
+     * which PostgreSQL has no recursive form of.
+     */
+    static final String RECURSIVE_WRITE_REJECTION = """
+        WITH RECURSIVE %s writes rows, so it may not read itself.""";
 
     /** The character that opens a supported named placeholder. */
     static final String NAME_PREFIX = ":";
@@ -230,25 +252,61 @@ public final class QueryAnalyzer {
 
         Node statement = parsedSql.statement();
 
+        if (!(statement instanceof SelectStmt) && !WriteResolver.isWrite(statement)) {
+            throw new UnsupportedOperationException(UNSUPPORTED_STATEMENT_REJECTION);
+        }
+
+        requireNoWriteInWith(statement, outermostWith(statement));
+
         new NameChecker(this, parsedSql.scanned(), schema).check(statement);
 
+        return statement instanceof SelectStmt select
+            ? analyzeSelectStatement(query, parsedSql, select, schema)
+            : writeResolver.analyzeWrite(query, parsedSql, statement, schema);
+    }
+
+    /**
+     * The {@code WITH} clause one read or write declares itself, and
+     * {@code null} where it declares none.
+     */
+    private static WithClause outermostWith(Node statement) {
         if (statement instanceof SelectStmt select) {
-            return analyzeSelectStatement(query, parsedSql, select, schema);
+            return select.withClause();
         }
 
         if (statement instanceof InsertStmt insert) {
-            return writeResolver.analyzeInsert(query, parsedSql, insert, schema);
+            return insert.withClause();
         }
 
         if (statement instanceof UpdateStmt update) {
-            return writeResolver.analyzeUpdate(query, parsedSql, update, schema);
+            return update.withClause();
         }
 
-        if (statement instanceof DeleteStmt delete) {
-            return writeResolver.analyzeDelete(query, parsedSql, delete, schema);
-        }
+        return ((DeleteStmt) statement).withClause();
+    }
 
-        throw new UnsupportedOperationException(UNSUPPORTED_STATEMENT_REJECTION);
+    /**
+     * Rejects a write in every {@code WITH} clause at any depth of one statement
+     * except {@code allowed}, which is {@code null} where none may write. The
+     * allowed clause is the node itself and not an equal one, because two
+     * clauses written the same are equal as records.
+     */
+    void requireNoWriteInWith(Node statement, WithClause allowed) {
+        NodeWalk.walk(statement, node -> {
+            if (!(node instanceof WithClause with) || with == allowed) {
+                return;
+            }
+
+            for (Node item : with.ctes()) {
+                CommonTableExpr withItem = (CommonTableExpr) item;
+
+                if (WriteResolver.isWrite(withItem.ctequery())) {
+                    throw new UnsupportedOperationException(
+                        NESTED_WRITE_REJECTION.formatted(withItem.ctename())
+                    );
+                }
+            }
+        });
     }
 
     /**
@@ -803,18 +861,6 @@ public final class QueryAnalyzer {
     }
 
     /**
-     * Analyzes the {@code WITH} items of one write, which are the only ones a
-     * write declares, and reports the derived sources they declare, which are
-     * in scope of the predicates of that write.
-     */
-    List<Source> analyzeCommonTableExpressions(
-        WithClause withClause,
-        Analysis analysis
-    ) {
-        return analyzeCommonTableExpressions(withClause, analysis, List.of());
-    }
-
-    /**
      * Analyzes one {@code WITH} list, in the order the query writes it, adding
      * the derived source each item declares to the scope the items after it
      * see.
@@ -856,7 +902,8 @@ public final class QueryAnalyzer {
      * The scope one item of a recursive {@code WITH} list is analyzed in: the
      * clauses declared before it, followed by one unreadable name per name no
      * source of its body may read — its own, which only its recursive term may
-     * read, and the name of every item declared after it.
+     * read and a write may not read at all, and the name of every item declared
+     * after it.
      */
     private List<Source> withUnreadableNames(
         List<Source> scope,
@@ -864,11 +911,14 @@ public final class QueryAnalyzer {
         int index
     ) {
         List<Source> names = new ArrayList<>(scope);
+        CommonTableExpr own = (CommonTableExpr) withItems.get(index);
 
         names.add(
             Source.unreadable(
-                ((CommonTableExpr) withItems.get(index)).ctename(),
-                RECURSIVE_SELF_REFERENCE_REJECTION
+                own.ctename(),
+                WriteResolver.isWrite(own.ctequery())
+                    ? RECURSIVE_WRITE_REJECTION
+                    : RECURSIVE_SELF_REFERENCE_REJECTION
             )
         );
 
@@ -887,8 +937,8 @@ public final class QueryAnalyzer {
     /**
      * Analyzes one {@code WITH} item into the derived source it declares, whose
      * columns are its body's result columns, renamed by the item's column list
-     * where it writes one. A data-modifying body writes rows, which this subset
-     * does not model.
+     * where it writes one. An item that writes rows is analyzed by
+     * {@link #analyzeWriteItem}.
      *
      * <p>The number of names the list writes is the number of leading columns
      * the body itself need not name, so it is known before the body is
@@ -906,6 +956,10 @@ public final class QueryAnalyzer {
         boolean recursiveList
     ) {
         requireNoSearchOrCycleClause(withItem);
+
+        if (WriteResolver.isWrite(withItem.ctequery())) {
+            return analyzeWriteItem(withItem, analysis, commonTableExpressions);
+        }
 
         SelectStmt body = requireSelectBody(withItem);
         String name = withItem.ctename();
@@ -937,6 +991,39 @@ public final class QueryAnalyzer {
                 declaredColumnListNames(columnList),
                 analyzed.columns()
             ),
+            false
+        );
+    }
+
+    /**
+     * Analyzes one {@code WITH} item that writes rows, by the rules of the same
+     * write as a query of its own, into the derived source its
+     * {@code RETURNING} declares. Without {@code RETURNING} its name is in scope
+     * and no source may read it, and it has no column a list could name.
+     */
+    private Source analyzeWriteItem(
+        CommonTableExpr withItem,
+        Analysis analysis,
+        List<Source> commonTableExpressions
+    ) {
+        String name = withItem.ctename();
+        List<String> declaredNames = declaredColumnListNames(withItem.aliascolnames());
+        ResolvedProjection returned = writeResolver
+            .resolveWrite(withItem.ctequery(), analysis, commonTableExpressions)
+            .returned();
+
+        if (returned == null) {
+            if (!declaredNames.isEmpty()) {
+                throw new UnsupportedOperationException(UNRETURNED_WRITE_REJECTION.formatted(name));
+            }
+
+            return Source.unreadable(name, UNRETURNED_WRITE_REJECTION);
+        }
+
+        return sources.toDerivedSource(
+            name,
+            name,
+            renamedDerivedColumns(name, declaredNames, returned.columns(), DERIVED_SOURCE_RETURNING),
             false
         );
     }
@@ -1265,23 +1352,14 @@ public final class QueryAnalyzer {
     }
 
     /**
-     * The {@code SELECT} one {@code WITH} item states. A body that writes rows
-     * is rejected from the statement kind PostgreSQL read, and every other body
-     * states no query at all.
+     * The {@code SELECT} one {@code WITH} item that writes no rows states. Every
+     * other body is a statement this subset does not model.
      */
     private SelectStmt requireSelectBody(CommonTableExpr withItem) {
         Node body = withItem.ctequery();
 
         if (body instanceof SelectStmt select) {
             return select;
-        }
-
-        if (
-            body instanceof InsertStmt
-                || body instanceof UpdateStmt
-                || body instanceof DeleteStmt
-        ) {
-            throw new UnsupportedOperationException(DATA_MODIFYING_WITH_REJECTION);
         }
 
         throw new UnsupportedOperationException(UNSUPPORTED_STATEMENT_REJECTION);

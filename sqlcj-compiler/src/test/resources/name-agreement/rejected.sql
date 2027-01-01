@@ -84,6 +84,7 @@ SELECT x FROM unnest(ARRAY[1], ARRAY[2]) AS t(a, b);
 -- WITH items and views.
 WITH a AS (SELECT id FROM users) SELECT name FROM a;
 WITH a AS (SELECT nmae FROM users) SELECT 1 FROM a;
+WITH gone AS (DELETE FROM orders RETURNING id AS k) SELECT nmae FROM gone;
 WITH a AS (SELECT x FROM b), b AS (SELECT 1 AS x) SELECT x FROM a;
 WITH RECURSIVE t AS (SELECT 1 AS n UNION ALL SELECT m + 1 FROM t) SELECT n FROM t;
 SELECT id FROM labels;

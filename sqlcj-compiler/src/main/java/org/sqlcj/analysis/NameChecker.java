@@ -184,21 +184,32 @@ final class NameChecker {
     void check(Node statement) {
         if (statement instanceof SelectStmt select) {
             checkSelect(select, null, null);
-        } else if (statement instanceof InsertStmt insert) {
-            checkInsert(insert);
-        } else if (statement instanceof UpdateStmt update) {
-            checkUpdate(update);
-        } else if (statement instanceof DeleteStmt delete) {
-            checkDelete(delete);
+        } else if (WriteResolver.isWrite(statement)) {
+            checkWrite(statement, null);
         }
+    }
+
+    /**
+     * Checks one write, as a statement of its own or as a {@code WITH} item, and
+     * reports the columns its {@code RETURNING} names, or {@code null} without
+     * one.
+     */
+    private Result checkWrite(Node write, NameScope outer) {
+        if (write instanceof InsertStmt insert) {
+            return checkInsert(insert, outer);
+        }
+
+        return write instanceof UpdateStmt update
+            ? checkUpdate(update, outer)
+            : checkDelete((DeleteStmt) write, outer);
     }
 
     /**
      * Checks one {@code INSERT}, whose rows do not see its target. The clauses
      * after them do.
      */
-    private void checkInsert(InsertStmt insert) {
-        NameScope scope = checkWithItems(insert.withClause(), null);
+    private Result checkInsert(InsertStmt insert, NameScope outer) {
+        NameScope scope = checkWithItems(insert.withClause(), outer);
         Relation target = target(insert.relation());
 
         for (Node node : insert.cols()) {
@@ -207,7 +218,8 @@ final class NameChecker {
 
         checkExpression(insert.selectStmt(), scope);
         checkConflict(insert.onConflictClause(), target, scope);
-        checkReturning(insert.returningClause(), target, List.of(target), scope);
+
+        return checkReturning(insert.returningClause(), target, List.of(target), scope);
     }
 
     /**
@@ -254,24 +266,26 @@ final class NameChecker {
         checkExpression(conflict.whereClause(), updating);
     }
 
-    private void checkUpdate(UpdateStmt update) {
-        NameScope scope = checkWithItems(update.withClause(), null);
+    private Result checkUpdate(UpdateStmt update, NameScope outer) {
+        NameScope scope = checkWithItems(update.withClause(), outer);
         Relation target = target(update.relation());
         List<Relation> sources = checkSources(update.fromClause(), List.of(target), scope, new ArrayList<>());
         NameScope level = scope.of(sources);
 
         checkAssignments(update.targetList(), target, level);
         checkExpression(update.whereClause(), level);
-        checkReturning(update.returningClause(), target, sources, scope);
+
+        return checkReturning(update.returningClause(), target, sources, scope);
     }
 
-    private void checkDelete(DeleteStmt delete) {
-        NameScope scope = checkWithItems(delete.withClause(), null);
+    private Result checkDelete(DeleteStmt delete, NameScope outer) {
+        NameScope scope = checkWithItems(delete.withClause(), outer);
         Relation target = target(delete.relation());
         List<Relation> sources = checkSources(delete.usingClause(), List.of(target), scope, new ArrayList<>());
 
         checkExpression(delete.whereClause(), scope.of(sources));
-        checkReturning(delete.returningClause(), target, sources, scope);
+
+        return checkReturning(delete.returningClause(), target, sources, scope);
     }
 
     /** Resolves the relation a statement writes, which is never a {@code WITH} item. */
@@ -340,17 +354,19 @@ final class NameChecker {
     }
 
     /**
-     * Checks one {@code RETURNING}. The rows before and after the write are a
-     * level around the sources, so that a source of the same name hides them.
+     * Checks one {@code RETURNING} and reports its result columns, or
+     * {@code null} for a write without one. The rows before and after the write
+     * are a level around the sources, so that a source of the same name hides
+     * them.
      */
-    private void checkReturning(
+    private Result checkReturning(
         ReturningClause returning,
         Relation target,
         List<Relation> sources,
         NameScope scope
     ) {
         if (returning == null) {
-            return;
+            return null;
         }
 
         String before = OLD_ROW;
@@ -368,7 +384,7 @@ final class NameChecker {
 
         NameScope rows = scope.of(List.of(returnedRow(before, target), returnedRow(after, target)));
 
-        checkTargets(returning.exprs(), new NameScope(sources, rows, scope.withItems()));
+        return checkTargets(returning.exprs(), new NameScope(sources, rows, scope.withItems()));
     }
 
     /** The row {@code RETURNING} reads by one name, which no diagnostic lists. */
@@ -443,7 +459,8 @@ final class NameChecker {
     /**
      * Checks the items of one {@code WITH} list and reports the level its query
      * starts from, which reads no source yet. An item reads the items before it
-     * and, in a recursive list, every item.
+     * and, in a recursive list, every item, except that a write may not read
+     * itself.
      */
     private NameScope checkWithItems(WithClause with, NameScope outer) {
         List<WithItem> items = new ArrayList<>(
@@ -464,7 +481,11 @@ final class NameChecker {
             declared.add(
                 new WithItem(
                     item.ctename(),
-                    listed(Name.of(item.ctename()), names(item.aliascolnames()))
+                    listed(Name.of(item.ctename()), names(item.aliascolnames())),
+                    WriteResolver.isWrite(item.ctequery())
+                        && WriteResolver.returningClause(item.ctequery()) == null
+                            ? QueryAnalyzer.UNRETURNED_WRITE_REJECTION
+                            : null
                 )
             );
         }
@@ -491,6 +512,30 @@ final class NameChecker {
 
                 if (definable) {
                     define(declaredItem, result);
+                }
+            }
+
+            if (WriteResolver.isWrite(item.ctequery())) {
+                List<WithItem> readable = new ArrayList<>(items);
+
+                if (with.recursive()) {
+                    readable.set(
+                        readable.indexOf(declaredItem),
+                        new WithItem(
+                            item.ctename(),
+                            declaredItem.columns(),
+                            QueryAnalyzer.RECURSIVE_WRITE_REJECTION
+                        )
+                    );
+                }
+
+                Result returned = checkWrite(
+                    item.ctequery(),
+                    new NameScope(List.of(), outer, List.copyOf(readable))
+                );
+
+                if (returned != null && definable) {
+                    define(declaredItem, returned);
                 }
             }
 
@@ -1097,6 +1142,12 @@ final class NameChecker {
                 WithItem item = scope.withItems().get(index);
 
                 if (item.name().equals(table.relname())) {
+                    if (item.unreadable() != null) {
+                        throw new UnsupportedOperationException(
+                            item.unreadable().formatted(item.name())
+                        );
+                    }
+
                     return source(table, null, item.columns(), item.complete(), false);
                 }
             }

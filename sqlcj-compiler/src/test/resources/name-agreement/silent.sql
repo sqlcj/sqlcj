@@ -20,7 +20,7 @@ INSERT INTO audit.log (nmae) VALUES ('a');
 UPDATE audit.log SET line = nmae;
 DELETE FROM users USING audit.log WHERE nmae = 'a';
 
--- silent: a function source, or a WITH item with SEARCH, CYCLE, or a write
+-- silent: a function source, or a WITH item with SEARCH or CYCLE
 SELECT nmae FROM jsonb_each('{}') e;
 SELECT nmae FROM xmltable('/a' PASSING '<a/>' COLUMNS a text PATH '.');
 SELECT t.nmae FROM unnest(ARRAY(SELECT u FROM users u)) AS t;
@@ -28,7 +28,6 @@ WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 3)
 SEARCH DEPTH FIRST BY n SET o SELECT nmae FROM t;
 WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 3)
 CYCLE n SET c USING p SELECT nmae FROM t;
-WITH gone AS (DELETE FROM orders RETURNING id AS k) SELECT nmae FROM gone;
 
 -- silent: a function read as a column, or the row of a function that returns one value
 SELECT o.full_name FROM orders o;

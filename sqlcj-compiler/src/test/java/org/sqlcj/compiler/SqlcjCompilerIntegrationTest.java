@@ -4391,10 +4391,10 @@ class SqlcjCompilerIntegrationTest {
             ),
             Arguments.of(
                 ":many",
-                "WITH moved AS (DELETE FROM users WHERE id = $1 RETURNING id)"
+                "WITH moved AS (DELETE FROM users WHERE id = $1)"
                     + " SELECT id FROM moved",
-                "A data-modifying statement in WITH is not supported;"
-                    + " run it as a query of its own."
+                "WITH clause moved writes rows without RETURNING, so nothing can read from it;"
+                    + " add RETURNING with the columns to read."
             ),
             Arguments.of(
                 ":exec",

@@ -211,18 +211,22 @@ record NameScope(
 
     /**
      * One {@code WITH} item. Its columns are not known until its body is
-     * checked, so an item read before that is incomplete.
+     * checked, so an item read before that is incomplete. An item no source may
+     * read carries the rejection that states why.
      */
     static final class WithItem {
 
         private final String name;
 
+        private final String unreadable;
+
         private List<NamedColumn> columns;
 
         private boolean complete;
 
-        WithItem(String name, List<NamedColumn> listedColumns) {
+        WithItem(String name, List<NamedColumn> listedColumns, String unreadable) {
             this.name = name;
+            this.unreadable = unreadable;
             this.columns = listedColumns;
         }
 
@@ -237,6 +241,11 @@ record NameScope(
 
         List<NamedColumn> columns() {
             return columns;
+        }
+
+        /** The rejection of a read of this item, or {@code null}. */
+        String unreadable() {
+            return unreadable;
         }
 
         boolean complete() {

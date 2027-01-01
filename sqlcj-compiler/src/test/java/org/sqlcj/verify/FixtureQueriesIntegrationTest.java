@@ -70,7 +70,6 @@ class FixtureQueriesIntegrationTest {
 
     /** The query files that sqlcj rejects on purpose, so that nothing is left to verify. */
     private static final Set<String> REJECTED = Set.of(
-        RESOURCES + "reference-service/unsupported/queries/data_modifying_cte.sql",
         RESOURCES + "reference-service/unsupported/queries/subscripted_column.sql",
         RESOURCES + "reference-service/unsupported/queries/uncast_lower.sql",
         RESOURCES + "reference-service/unsupported/queries/unmapped_wildcard.sql",
@@ -181,6 +180,7 @@ class FixtureQueriesIntegrationTest {
         fixtures.add(fixture("select-expressions", "schema.sql"));
         fixtures.add(fixture("function-catalogue", "schema.sql"));
         fixtures.add(fixture("function-sources", "schema.sql"));
+        fixtures.add(fixture("writes-in-with", "schema.sql"));
         fixtures.add(new Fixture("null-checker", config("null-checker", "schema.sql", null), List.of("citext")));
         fixtures.add(fixture("shadowed-names", "schema.sql"));
         fixtures.add(fixture("view-sources", "migrations"));

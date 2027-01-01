@@ -297,10 +297,37 @@ RETURNING *;
 | `DELETE` | `USING`, `WHERE` |
 | `RETURNING` | `*`, `u.*` for the table you write to, columns, and casts with an alias |
 
-- A write can start with `WITH`, if the `WITH` queries only read.
+- A write can start with `WITH`. The `WITH` queries can read, or
+  [write](#writes-inside-with).
 - In `RETURNING`, a function or a literal needs a cast and an alias.
 - With `FROM` or `USING`, write `RETURNING u.*` instead of `RETURNING *`.
   Columns of the other tables can follow by name.
+
+### Writes inside `WITH`
+
+One query can change several tables:
+
+```sql
+-- name: ArchiveInactiveUsers :many
+WITH archived AS (
+    DELETE FROM users WHERE active = false RETURNING id, name
+)
+INSERT INTO archived_users (id, name)
+SELECT id, name FROM archived
+RETURNING id, name;
+```
+
+- An `INSERT`, `UPDATE`, or `DELETE` can stand in the `WITH` at the start of the
+  query, before any of the four statements. PostgreSQL allows it in no other
+  `WITH`, such as one in a subquery.
+- `RETURNING` makes the write readable, like a `SELECT` with these columns.
+  Without it, the write runs, but nothing can read from it.
+- All parts see the tables as they were before the query. Here, a `SELECT` from
+  `users` would still find the deleted users. Only `RETURNING` shows what a write
+  changed.
+- The order of the writes is open, so do not change one row in two parts.
+- With `:exec`, the method returns the number of rows that the main statement
+  changed, without those of the writes inside `WITH`.
 
 ## What is unsupported
 
@@ -314,7 +341,8 @@ sqlcj rejects these. The message says what to write instead, if there is a way:
 - a column list on the alias of a subquery, as in `(SELECT ...) AS t(a)`
 - `VALUES` in `FROM`; write `(SELECT 1 AS id UNION ALL SELECT 2) AS t`
 - the `JSONB` operator `@?`; write `jsonb_path_exists(data, '$.name')`
-- a write inside `WITH`, and the `SEARCH` and `CYCLE` clauses
+- a write in any `WITH` but the one at the start of the query, and the `SEARCH`
+  and `CYCLE` clauses
 - `INSERT` without a list of columns, `DEFAULT VALUES`, and a `UNION` directly
   as the source of an `INSERT`; put the `UNION` in a subquery
 - `ON CONFLICT` with an expression

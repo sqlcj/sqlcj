@@ -115,12 +115,6 @@ class ReferenceServiceIntegrationTest {
      */
     private static final List<UnsupportedQuery> UNSUPPORTED_QUERIES = List.of(
         new UnsupportedQuery(
-            "data_modifying_cte.sql",
-            "DeleteDoneTasks",
-            "A data-modifying statement in WITH is not supported; "
-                + "run it as a query of its own."
-        ),
-        new UnsupportedQuery(
             "uncast_lower.sql",
             "FindUserByEmail",
             "Cannot infer the type of :email in lower(email::text) = :email; "
