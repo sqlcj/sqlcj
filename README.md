@@ -56,7 +56,7 @@ Add the sqlcj runtime and the PostgreSQL driver to your dependencies:
 <dependency>
     <groupId>org.sqlcj</groupId>
     <artifactId>sqlcj-runtime</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
 </dependency>
 <dependency>
     <groupId>org.postgresql</groupId>
@@ -72,7 +72,7 @@ Add the plugin under `<build>` and `<plugins>`:
 <plugin>
     <groupId>org.sqlcj</groupId>
     <artifactId>sqlcj-maven-plugin</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
     <executions>
         <execution>
             <goals>
@@ -94,7 +94,7 @@ to `build.gradle.kts`:
 ```kotlin
 plugins {
     application
-    id("org.sqlcj") version "0.2.0"
+    id("org.sqlcj") version "0.3.0"
 }
 ```
 
@@ -103,7 +103,7 @@ Add the sqlcj runtime and the PostgreSQL driver:
 <!-- example: sqlcj-gradle-plugin/src/it/gradle-check/build.gradle.kts -->
 ```kotlin
 dependencies {
-    implementation("org.sqlcj:sqlcj-runtime:0.2.0")
+    implementation("org.sqlcj:sqlcj-runtime:0.3.0")
     implementation("org.postgresql:postgresql:42.7.15")
 }
 ```
@@ -125,7 +125,7 @@ The starter needs Spring Boot 4. Import the versions of sqlcj under
 <dependency>
     <groupId>org.sqlcj</groupId>
     <artifactId>sqlcj-bom</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
     <type>pom</type>
     <scope>import</scope>
 </dependency>
@@ -145,14 +145,135 @@ You still need the PostgreSQL driver and the build plugin above. The
 [Spring Boot guide](docs/guides/spring-boot.md) shows how to inject a
 repository.
 
+### Quarkus
+
+You need Quarkus 3.7 or later. Add `sqlcj-cdi` in place of `sqlcj-runtime`, and
+the extension in place of the PostgreSQL driver:
+
+<!-- example: sqlcj-maven-plugin/src/it/quarkus/pom.xml -->
+```xml
+<dependency>
+    <groupId>org.sqlcj</groupId>
+    <artifactId>sqlcj-cdi</artifactId>
+    <version>0.3.0</version>
+</dependency>
+<dependency>
+    <groupId>io.quarkus</groupId>
+    <artifactId>quarkus-jdbc-postgresql</artifactId>
+</dependency>
+```
+
+Then inject a repository. There is nothing to declare:
+
+<!-- example: sqlcj-maven-plugin/src/it/quarkus/src/main/java/com/example/app/UserService.java -->
+```java
+@ApplicationScoped
+public class UserService {
+    private final UserRepository userRepository;
+    private final OrderRepository orderRepository;
+
+    public UserService(
+        UserRepository userRepository,
+        OrderRepository orderRepository
+    ) {
+        this.userRepository = userRepository;
+        this.orderRepository = orderRepository;
+    }
+```
+
+You still need the build plugin above. The
+[Quarkus guide](docs/guides/quarkus.md) shows the database and transactions.
+
+### Micronaut
+
+You need Micronaut 4.0 or later. Add `sqlcj-micronaut` in place of
+`sqlcj-runtime`:
+
+<!-- example: sqlcj-maven-plugin/src/it/micronaut/pom.xml -->
+```xml
+<dependency>
+    <groupId>org.sqlcj</groupId>
+    <artifactId>sqlcj-micronaut</artifactId>
+    <version>0.3.0</version>
+</dependency>
+```
+
+Add a connection pool and the transactions:
+
+<!-- example: sqlcj-maven-plugin/src/it/micronaut/pom.xml -->
+```xml
+<dependency>
+    <groupId>io.micronaut.sql</groupId>
+    <artifactId>micronaut-jdbc-hikari</artifactId>
+</dependency>
+<dependency>
+    <groupId>io.micronaut.data</groupId>
+    <artifactId>micronaut-data-tx-jdbc</artifactId>
+</dependency>
+```
+
+With the parent `micronaut-parent`, add both annotation processors to the
+`maven-compiler-plugin`:
+
+<!-- example: sqlcj-maven-plugin/src/it/micronaut/pom.xml -->
+```xml
+<annotationProcessorPaths combine.children="append">
+    <path>
+        <groupId>org.sqlcj</groupId>
+        <artifactId>sqlcj-micronaut</artifactId>
+        <version>0.3.0</version>
+    </path>
+    <path>
+        <groupId>io.micronaut.data</groupId>
+        <artifactId>micronaut-data-processor</artifactId>
+        <version>${micronaut.data.version}</version>
+    </path>
+</annotationProcessorPaths>
+```
+
+You still need the PostgreSQL driver and the build plugin above. The
+[Micronaut guide](docs/guides/micronaut.md) shows Gradle, the database, and how to
+inject a repository.
+
+### Jakarta EE
+
+You need Jakarta EE 10 or later, on WildFly or Open Liberty. Add `sqlcj-cdi` in
+place of `sqlcj-runtime`. The server brings the PostgreSQL driver:
+
+<!-- example: sqlcj-maven-plugin/src/it/jakarta-ee/pom.xml -->
+```xml
+<dependency>
+    <groupId>org.sqlcj</groupId>
+    <artifactId>sqlcj-cdi</artifactId>
+    <version>0.3.0</version>
+</dependency>
+```
+
+Declare the data source of the server as a bean, once. Then inject the
+repositories:
+
+<!-- example: sqlcj-maven-plugin/src/it/jakarta-ee/src/main/java/com/example/app/Database.java -->
+```java
+@ApplicationScoped
+public class Database {
+    @Produces
+    @Resource(lookup = "java:comp/DefaultDataSource")
+    private DataSource dataSource;
+}
+```
+
+You still need the build plugin above. The
+[Jakarta EE guide](docs/guides/jakarta-ee.md) shows how to create the data source
+on each server.
+
 ### Plain Java
 
 You need no build tool to generate the code. Download
-[sqlcj-compiler-0.2.0.jar](https://repo1.maven.org/maven2/org/sqlcj/sqlcj-compiler/0.2.0/sqlcj-compiler-0.2.0.jar)
+[sqlcj-compiler-0.3.0.jar](https://repo1.maven.org/maven2/org/sqlcj/sqlcj-compiler/0.3.0/sqlcj-compiler-0.3.0.jar)
 into the directory that holds your `sqlcj.yaml`, and run this there:
 
 ```bash
-java -jar sqlcj-compiler-0.2.0.jar generate
+java -jar sqlcj-compiler-0.3.0.jar generate
 ```
 
 [Command line](docs/reference/commands.md#command-line) lists the other commands.
@@ -191,6 +312,9 @@ already describe the next one:
 - [Writing many rows](docs/guides/writing-many-rows.md)
 - [Transactions](docs/guides/transactions.md)
 - [Spring Boot](docs/guides/spring-boot.md)
+- [Quarkus](docs/guides/quarkus.md)
+- [Micronaut](docs/guides/micronaut.md)
+- [Jakarta EE](docs/guides/jakarta-ee.md)
 - [Type overrides](docs/guides/type-overrides.md)
 - [Testing](docs/guides/testing.md)
 - [Checking in CI](docs/guides/checking-in-ci.md)
