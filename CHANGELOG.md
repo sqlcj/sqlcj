@@ -28,6 +28,9 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   column, as in `INSERT INTO docs (note, body) VALUES (:value, :value)`, works in
   any order. Before, the method always failed if the text column came first. The
   same holds for lists, as in `note = ANY(:values) OR address = ANY(:values)`.
+- `verify` accepts a parameter with two casts, such as `:body::text` and
+  `:body::jsonb`, and a parameter compared with a `cidr` column. Before, it
+  reported a wrong type, although the query worked.
 
 ## 0.2.0 - 2026-12-31
 
