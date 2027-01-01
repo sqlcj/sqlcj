@@ -23,7 +23,10 @@ def entriesUnder = { List<File> classpath, String directory ->
     return classpath.findAll { it.path.startsWith(prefix) }
 }
 
-['4.0.11', '4.1.4', '4.2.1'].each { springBootVersion ->
+[
+    '3.0.13', '3.1.12', '3.2.12', '3.3.13', '3.4.13', '3.5.16',
+    '4.0.11', '4.1.4', '4.2.1'
+].each { springBootVersion ->
     File buildDirectory = new File(basedir, "target/spring-boot-${springBootVersion}")
 
     if (!buildDirectory.isDirectory()) {

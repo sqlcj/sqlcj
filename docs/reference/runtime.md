@@ -370,7 +370,7 @@ Use `@Transactional("archive")` of `io.micronaut.transaction.annotation`.
 
 ## Spring Boot starter
 
-`sqlcj-spring-boot-starter` is for Spring Boot 4. The guide
+`sqlcj-spring-boot-starter` is for Spring Boot 3.0 or later. The guide
 [Spring Boot](../guides/spring-boot.md) shows how to set it up. It defines these
 beans:
 
@@ -409,7 +409,8 @@ spring.autoconfigure.exclude=org.sqlcj.spring.boot.autoconfigure.SqlcjAutoConfig
 
 ### Several databases
 
-Declare these beans for each database, with a qualifier for each:
+Declare these beans for each database, with a qualifier for each. This works on
+every supported Spring Boot version:
 
 1. a `QueryExecutor`, built as in
    [Without the starter](../guides/spring-boot.md#without-the-starter) on its
@@ -423,8 +424,9 @@ part only in a transaction on the `DataSource` of its executor.
 
 For one of the databases, you can keep the beans of Spring Boot and of the
 starter. Declare the beans 1 and 2 of the others, and their `DataSource`, with
-`@Bean(defaultCandidate = false)`. There are then several executors, so also add
-the repositories of the first database with `@Import`.
+`@Bean(defaultCandidate = false)`. This needs Spring Boot 3.4.4 or later. There
+are then several executors, so also add the repositories of the first database
+with `@Import`.
 
 ### JPA
 
@@ -460,6 +462,9 @@ With PostgreSQL and Spring's default translator:
 | `23503`, a foreign key failed | `DataIntegrityViolationException` |
 | `40001`, a serialization failure | `CannotAcquireLockException` |
 
+- Spring Boot 3.0.0 throws less exact ones, also from a `JdbcTemplate`:
+  `DataIntegrityViolationException` for `23505` and `ConcurrencyFailureException`
+  for `40001`. From 3.0.1 on, you get the ones in the table.
 - The translator is your `SQLExceptionTranslator` bean, if you have exactly one.
   Otherwise it is the one a `JdbcTemplate` on your `DataSource` uses.
 - If the translator knows no exception for an error, you get an

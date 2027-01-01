@@ -24,7 +24,7 @@
             on an older one. To run the tests on another version, pass
             -Dspring-boot.version.
         -->
-        <spring-boot.version>4.0.0</spring-boot.version>
+        <spring-boot.version>3.0.0</spring-boot.version>
     </properties>
 
     <dependencyManagement>

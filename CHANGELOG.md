@@ -4,6 +4,21 @@ Every notable change to sqlcj is recorded here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- The Spring Boot starter supports Spring Boot 3.0 and later, beside 4.x. See
+  [Spring Boot](docs/installation.md#spring-boot).
+
+### Changed
+
+- **breaking:** With the Spring Boot starter, your build must set the Spring Boot
+  version with `spring-boot-starter-parent`, the BOM `spring-boot-dependencies`,
+  or a Gradle platform. Before, an application on 4.x also worked with a version
+  on its own Spring Boot dependencies alone. It now gets parts of Spring Boot
+  3.0.0, and fails at startup or starts without a `QueryExecutor`.
+
 ## 0.3.0 - 2027-01-01
 
 ### Added

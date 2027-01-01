@@ -43,7 +43,7 @@
             </dependency>
             <!--
                 Testcontainers' BOM is imported ahead of Spring Boot's so that
-                every line runs one version of Testcontainers: Spring Boot
+                every line runs one version of Testcontainers: Spring Boot 4
                 manages its core at 2.0.x, under which the reactor's PostgreSQL
                 module would not run.
             -->
@@ -63,6 +63,15 @@
                 <groupId>org.apache.commons</groupId>
                 <artifactId>commons-compress</artifactId>
                 <version>@commons-compress.version@</version>
+            </dependency>
+            <!--
+                That commons-compress needs commons-lang3 3.18.0. Spring Boot 3
+                manages an older one without the ArrayFill class it calls.
+            -->
+            <dependency>
+                <groupId>org.apache.commons</groupId>
+                <artifactId>commons-lang3</artifactId>
+                <version>3.18.0</version>
             </dependency>
             <!--
                 Spring Boot's BOM decides every Spring Boot version of the

@@ -31,7 +31,7 @@ jobs:
         include:
           - java-version: "17"
             postgres-version: "15"
-            spring-boot-version: "4.0.0"
+            spring-boot-version: "3.0.0"
           - java-version: "21"
             postgres-version: "16"
             spring-boot-version: "4.2.1"
@@ -67,6 +67,54 @@ jobs:
           -Dsqlcj.test.postgresVersion=${{ matrix.postgres-version }}
           -Dspring-boot.version=${{ matrix.spring-boot-version }}
           test
+
+  starter:
+    name: Spring Boot starter tests on every Spring Boot line
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: pom.xml
+
+      - name: Compile the starter against Spring Boot 3.0.0 and run its tests
+        run: >-
+          mvn --batch-mode --no-transfer-progress
+          -Dsqlcj.test.requireDocker=true
+          -pl sqlcj-spring-boot-starter -am
+          "-Dtest=org.sqlcj.spring.boot.**"
+          -Dsurefire.failIfNoSpecifiedTests=false
+          test
+
+      # Skipping the main compilation keeps the classes of the step above, so
+      # every line runs the classes a release publishes.
+      - name: Run its tests on the other Spring Boot versions
+        run: |
+          failed=""
+          for version in 3.0.13 3.1.12 3.2.12 3.3.13 3.4.13 3.5.16 4.0.11 4.1.4 4.2.1; do
+            echo "Spring Boot ${version}"
+            mvn --batch-mode --no-transfer-progress \
+              -Dsqlcj.test.requireDocker=true \
+              -pl sqlcj-spring-boot-starter -am \
+              "-Dtest=org.sqlcj.spring.boot.**" \
+              -Dsurefire.failIfNoSpecifiedTests=false \
+              "-Dspring-boot.version=${version}" \
+              -Dmaven.main.skip=true \
+              test || failed="${failed} ${version}"
+          done
+          if [ -n "${failed}" ]; then
+            echo "the starter's tests failed on Spring Boot${failed}"
+            exit 1
+          fi
 
   integration:
     name: Maven plugin integration tests on Maven ${{ matrix.maven-version }} and Java ${{ matrix.java-version }}

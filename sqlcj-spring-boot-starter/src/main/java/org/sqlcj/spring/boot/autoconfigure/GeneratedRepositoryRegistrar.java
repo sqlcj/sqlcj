@@ -7,6 +7,7 @@ import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.BeanFactoryAware;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.config.BeanDefinition;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.factory.config.RuntimeBeanReference;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.beans.factory.support.BeanDefinitionRegistryPostProcessor;
@@ -100,6 +101,14 @@ final class GeneratedRepositoryRegistrar
                 register(registry, candidate, executorNames[0]);
             }
         }
+    }
+
+    /**
+     * Does nothing. It is declared because the method is abstract before
+     * Spring Framework 6.1, so Spring Boot 3.0 and 3.1 need it.
+     */
+    @Override
+    public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) throws BeansException {
     }
 
     private ClassPathScanningCandidateComponentProvider markedRepositoryScanner() {

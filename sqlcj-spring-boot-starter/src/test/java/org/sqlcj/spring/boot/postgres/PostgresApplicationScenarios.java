@@ -7,11 +7,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.io.TempDir;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.springframework.boot.SpringBootVersion;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.io.DefaultResourceLoader;
 import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
@@ -440,7 +442,7 @@ public abstract class PostgresApplicationScenarios {
             })
         );
 
-        assertEquals(DuplicateKeyException.class, failure.getClass());
+        assertEquals(expected(DuplicateKeyException.class, DataIntegrityViolationException.class), failure.getClass());
         assertMessageOf("InsertAuthor", failure);
         assertEquals("23505", sqlState(failure));
 
@@ -548,7 +550,7 @@ public abstract class PostgresApplicationScenarios {
             () -> renameAuthor(authors(), "Generated", CONFLICTING_ID)
         );
 
-        assertEquals(CannotAcquireLockException.class, failure.getClass());
+        assertEquals(expected(CannotAcquireLockException.class, ConcurrencyFailureException.class), failure.getClass());
         assertMessageOf("RenameAuthor", failure);
         assertEquals("40001", sqlState(failure));
 
@@ -667,7 +669,7 @@ public abstract class PostgresApplicationScenarios {
             () -> insertAuthors(authors(), List.of(authorRow(1L, "Alice"), authorRow(1L, "Bob")))
         );
 
-        assertEquals(DuplicateKeyException.class, failure.getClass());
+        assertEquals(expected(DuplicateKeyException.class, DataIntegrityViolationException.class), failure.getClass());
         assertMessageOf("InsertAuthors", failure);
         assertEquals("23505", sqlState(failure));
 
@@ -778,6 +780,17 @@ public abstract class PostgresApplicationScenarios {
 
             assertEquals(List.of("Alice"), storedAuthorNames(application));
         }
+    }
+
+    /**
+     * The class Spring's translator raises: the exact one, or on Spring Boot
+     * 3.0.0, which brings Spring Framework 6.0.2, its superclass.
+     */
+    private static Class<? extends DataAccessException> expected(
+        Class<? extends DataAccessException> exact,
+        Class<? extends DataAccessException> onSpringBoot300
+    ) {
+        return "3.0.0".equals(SpringBootVersion.getVersion()) ? onSpringBoot300 : exact;
     }
 
     /**
