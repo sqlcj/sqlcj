@@ -1,14 +1,14 @@
 ---
-description: Look up the Java classes that sqlcj code runs on, with executors, transactions, exceptions, the Spring Boot starter, and the CDI extension.
+description: Look up the Java classes that sqlcj code runs on, with executors, transactions, exceptions, the Spring Boot starter, the CDI extension, and the Micronaut module.
 ---
 
 # Runtime
 
 Use this page to look up the classes that the generated code runs on: executors,
 transactions, and exceptions. They are in `sqlcj-runtime`, in the package
-`org.sqlcj.runtime`. The last two sections are about the
-[CDI extension](#cdi-extension) and the
-[Spring Boot starter](#spring-boot-starter).
+`org.sqlcj.runtime`. The last three sections are about the
+[CDI extension](#cdi-extension), the [Micronaut module](#micronaut-module), and
+the [Spring Boot starter](#spring-boot-starter).
 
 ## Executors
 
@@ -310,6 +310,64 @@ UserRepository archive(@DataSource("archive") AgroalDataSource dataSource) {
 > [!WARNING]
 > `@Named` is not enough. In CDI, a bean that has only a name is also injected
 > where no qualifier is written.
+
+## Micronaut module
+
+`sqlcj-micronaut` is for [Micronaut](../guides/micronaut.md). It comes with sqlcj
+0.3.0, which is not published yet. It defines these beans:
+
+| Bean | What it is |
+| --- | --- |
+| One `QueryExecutor` | A `JdbcQueryExecutor` on the `DataSource` named `default`, or on the only one if it has another name. It takes part in the transactions of Micronaut. |
+| One bean for each generated repository | A `@Singleton` on that executor |
+
+- The repositories become beans while they are compiled, so the project that
+  compiles the generated code needs the module on its annotation processor path
+  too.
+- Without a `DataSource`, or with several and none named `default`, the
+  application starts, but the first use of a repository fails.
+- It has no properties of its own.
+- A failed call throws the [exceptions](#exceptions) of the runtime.
+
+### Replace a bean in Micronaut
+
+To use an executor of your own in place of this one, add `@Primary` and
+`@Replaces`:
+
+```java
+@Singleton
+@Primary
+@Replaces(value = QueryExecutor.class, qualifier = Primary.class)
+QueryExecutor queryExecutor(DataSource dataSource) {
+    return new JdbcQueryExecutor(dataSource, constraintNames);
+}
+```
+
+For a repository of your own, write its class in place of `QueryExecutor.class`.
+
+> [!WARNING]
+> Do not write `@Replaces(QueryExecutor.class)`. It also replaces your executors
+> with a name, so the queries for another database can run on the wrong one.
+
+If your bean has no name and does not replace the one of the module, the
+application does not start. The message names the class that declares your bean
+and says what to do.
+
+### Several databases with Micronaut
+
+The beans of the module are for one database. For each other one, declare each
+repository with a name:
+
+```java
+@Singleton
+@Named("archive")
+UserRepository archive(@Named("archive") DataSource dataSource) {
+    return new UserRepository(new JdbcQueryExecutor(dataSource));
+}
+```
+
+`@Transactional` of `jakarta.transaction` does not work for such a repository.
+Use `@Transactional("archive")` of `io.micronaut.transaction.annotation`.
 
 ## Spring Boot starter
 

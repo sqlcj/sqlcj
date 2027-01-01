@@ -29,8 +29,9 @@ Entries with the same package share `rows` and `enums`.
   files.
 - Every class is `public`, and every repository is `final`.
 - Every repository has the annotation `@GeneratedRepository`, which the
-  [Spring Boot starter](../guides/spring-boot.md) and the
-  [CDI extension](runtime.md#cdi-extension) look for.
+  [Spring Boot starter](../guides/spring-boot.md), the
+  [CDI extension](runtime.md#cdi-extension), and the
+  [Micronaut module](runtime.md#micronaut-module) look for.
 
 ## What a new run changes
 
