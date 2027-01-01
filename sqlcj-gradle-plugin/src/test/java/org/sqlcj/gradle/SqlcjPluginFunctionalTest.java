@@ -766,9 +766,14 @@ class SqlcjPluginFunctionalTest {
      * does not hold it down. The application is on the oldest Spring Boot
      * version the starter supports, so a starter that asks for any newer one
      * raises it.
+     *
+     * <p>
+     * Gradle also takes a BOM that the starter imports over the dependency
+     * management of its parent POM, so a library of sqlcj's own tests reaches
+     * the application unless the parent POM gives it the test scope directly.
      */
     @Test
-    void shouldKeepTheSpringBootVersionOfAnApplicationWithTheStarter() throws Exception {
+    void shouldKeepTheSpringBootVersionAndBringNoTestLibraryToAnApplicationWithTheStarter() throws Exception {
         write("settings.gradle.kts", "rootProject.name = \"sqlcj-spring-boot\"\n");
         write(
             "build.gradle.kts",
@@ -785,11 +790,14 @@ class SqlcjPluginFunctionalTest {
                     implementation("org.sqlcj:sqlcj-spring-boot-starter")
                 }
 
-                tasks.register("printRuntimeModules") {
-                    val artifacts = configurations.runtimeClasspath.get().incoming.artifacts.resolvedArtifacts
+                tasks.register("printModules") {
+                    val classPaths = listOf("compileClasspath", "runtimeClasspath")
+                        .associateWith { configurations[it].incoming.artifacts.resolvedArtifacts }
 
                     doLast {
-                        artifacts.get().forEach { println(it.id.componentIdentifier.displayName) }
+                        classPaths.forEach { (name, artifacts) ->
+                            artifacts.get().forEach { println("$name ${it.id.componentIdentifier.displayName}") }
+                        }
                     }
                 }
                 """.formatted(STAGED_REPOSITORIES, SQLCJ_VERSION)
@@ -812,21 +820,36 @@ class SqlcjPluginFunctionalTest {
                 """
         );
 
-        BuildResult result = build("build", "printRuntimeModules");
+        BuildResult result = build("build", "printModules");
 
-        List<String> springBoot = result.getOutput()
-            .lines()
-            .filter(line -> line.startsWith("org.springframework.boot:"))
-            .toList();
+        for (String classPath : List.of("compileClasspath", "runtimeClasspath")) {
+            String prefix = classPath + " ";
+            List<String> modules = result.getOutput()
+                .lines()
+                .filter(line -> line.startsWith(prefix))
+                .map(line -> line.substring(prefix.length()))
+                .toList();
 
-        assertTrue(
-            springBoot.contains("org.springframework.boot:spring-boot-starter-jdbc:4.0.0"),
-            result.getOutput()
-        );
-        assertEquals(
-            List.of(),
-            springBoot.stream().filter(module -> !module.endsWith(":4.0.0")).toList()
-        );
+            assertTrue(
+                modules.contains("org.springframework.boot:spring-boot-starter-jdbc:4.0.0"),
+                result.getOutput()
+            );
+            assertEquals(
+                List.of(),
+                modules.stream()
+                    .filter(module -> module.startsWith("org.springframework.boot:"))
+                    .filter(module -> !module.endsWith(":4.0.0"))
+                    .toList(),
+                classPath
+            );
+            assertEquals(
+                List.of(),
+                modules.stream()
+                    .filter(module -> module.startsWith("org.junit") || module.startsWith("com.h2database:"))
+                    .toList(),
+                classPath
+            );
+        }
     }
 
     /**

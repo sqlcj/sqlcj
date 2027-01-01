@@ -38,6 +38,9 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 - With Gradle's `platform(...)`, the Spring Boot starter no longer raises the
   application's Spring Boot version. Before, an application on 4.0 or 4.1 ran on
   4.2.1.
+- With Gradle, the Spring Boot starter no longer adds H2 and JUnit to the
+  application. Before, an application without `spring.datasource.url` started
+  on an empty H2 database instead of failing.
 
 ## 0.2.0 - 2026-12-31
 
