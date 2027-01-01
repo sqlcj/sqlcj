@@ -106,6 +106,10 @@ See [Requirements](index.md#requirements) for the versions you need.
 The starter needs Spring Boot 4. For an older version, see
 [Without the starter](guides/spring-boot.md#without-the-starter).
 
+Your build sets the Spring Boot version, for example with
+`spring-boot-starter-parent` in Maven or a platform of
+`spring-boot-dependencies` in Gradle. Without one, you get 4.0.0, the oldest.
+
 1. Add the sqlcj plugin to your build, as for [Maven](#maven) or
     [Gradle](#gradle). Leave out the dependencies there, because the starter
     includes the sqlcj runtime and `spring-boot-starter-jdbc`.

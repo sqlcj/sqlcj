@@ -24,21 +24,27 @@ jobs:
       fail-fast: false
       matrix:
         # Each run covers one PostgreSQL version, so that every supported
-        # version is tested without testing every pair. The branch rules
-        # require some of these jobs by name, so a suffix names only the runs
-        # that repeat a Java version.
+        # version is tested without testing every pair. The starter's tests run
+        # on the oldest Spring Boot version it supports in the first run, and on
+        # the newest in the others. The branch rules require some of these jobs
+        # by name, so a suffix names only the runs that repeat a Java version.
         include:
           - java-version: "17"
             postgres-version: "15"
+            spring-boot-version: "4.0.0"
           - java-version: "21"
             postgres-version: "16"
+            spring-boot-version: "4.2.1"
           - java-version: "25"
             postgres-version: "19"
+            spring-boot-version: "4.2.1"
           - java-version: "21"
             postgres-version: "17"
+            spring-boot-version: "4.2.1"
             name-suffix: " and PostgreSQL 17"
           - java-version: "21"
             postgres-version: "18"
+            spring-boot-version: "4.2.1"
             name-suffix: " and PostgreSQL 18"
     steps:
       - name: Check out repository
@@ -59,6 +65,7 @@ jobs:
           mvn --batch-mode --no-transfer-progress
           -Dsqlcj.test.requireDocker=true
           -Dsqlcj.test.postgresVersion=${{ matrix.postgres-version }}
+          -Dspring-boot.version=${{ matrix.spring-boot-version }}
           test
 
   integration:

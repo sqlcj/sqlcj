@@ -762,6 +762,74 @@ class SqlcjPluginFunctionalTest {
     }
 
     /**
+     * Gradle takes the highest version that anything asks for, and a platform
+     * does not hold it down. The application is on the oldest Spring Boot
+     * version the starter supports, so a starter that asks for any newer one
+     * raises it.
+     */
+    @Test
+    void shouldKeepTheSpringBootVersionOfAnApplicationWithTheStarter() throws Exception {
+        write("settings.gradle.kts", "rootProject.name = \"sqlcj-spring-boot\"\n");
+        write(
+            "build.gradle.kts",
+            """
+                plugins {
+                    java
+                }
+
+                %s
+                dependencies {
+                    implementation(platform("org.springframework.boot:spring-boot-dependencies:4.0.0"))
+                    implementation(platform("org.sqlcj:sqlcj-bom:%s"))
+                    implementation("org.springframework.boot:spring-boot-starter-web")
+                    implementation("org.sqlcj:sqlcj-spring-boot-starter")
+                }
+
+                tasks.register("printRuntimeModules") {
+                    val artifacts = configurations.runtimeClasspath.get().incoming.artifacts.resolvedArtifacts
+
+                    doLast {
+                        artifacts.get().forEach { println(it.id.componentIdentifier.displayName) }
+                    }
+                }
+                """.formatted(STAGED_REPOSITORIES, SQLCJ_VERSION)
+        );
+        write(
+            "src/main/java/com/example/app/App.java",
+            """
+                package com.example.app;
+
+                import org.springframework.boot.SpringApplication;
+                import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+                @SpringBootApplication
+                public class App {
+
+                    public static void main(String[] args) {
+                        SpringApplication.run(App.class, args);
+                    }
+                }
+                """
+        );
+
+        BuildResult result = build("build", "printRuntimeModules");
+
+        List<String> springBoot = result.getOutput()
+            .lines()
+            .filter(line -> line.startsWith("org.springframework.boot:"))
+            .toList();
+
+        assertTrue(
+            springBoot.contains("org.springframework.boot:spring-boot-starter-jdbc:4.0.0"),
+            result.getOutput()
+        );
+        assertEquals(
+            List.of(),
+            springBoot.stream().filter(module -> !module.endsWith(":4.0.0")).toList()
+        );
+    }
+
+    /**
      * Asserts that a package's manifest, and the source and the class of each
      * of its types, all exist or are all absent.
      */
