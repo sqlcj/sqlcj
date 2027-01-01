@@ -69,7 +69,7 @@
     <dependencies>
         <dependency>
             <groupId>org.sqlcj</groupId>
-            <artifactId>sqlcj-runtime</artifactId>
+            <artifactId>sqlcj-micronaut</artifactId>
             <version>@project.version@</version>
         </dependency>
         <dependency>
@@ -171,6 +171,11 @@
                 <artifactId>maven-compiler-plugin</artifactId>
                 <configuration>
                     <annotationProcessorPaths combine.children="append">
+                        <path>
+                            <groupId>org.sqlcj</groupId>
+                            <artifactId>sqlcj-micronaut</artifactId>
+                            <version>@project.version@</version>
+                        </path>
                         <path>
                             <groupId>io.micronaut.data</groupId>
                             <artifactId>micronaut-data-processor</artifactId>

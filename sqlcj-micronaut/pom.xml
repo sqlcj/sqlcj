@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.sqlcj</groupId>
+        <artifactId>sqlcj</artifactId>
+        <version>0.3.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>sqlcj-micronaut</artifactId>
+
+    <name>sqlcj micronaut</name>
+    <description>Micronaut module that makes generated repositories beans</description>
+
+    <properties>
+        <spotless.java.config>${project.basedir}/../config/eclipse-java-formatter.xml</spotless.java.config>
+        <!--
+            Micronaut 5 is compiled for Java 25, and this build's minimum is
+            Java 17. The module therefore compiles against the last Micronaut 4,
+            whose classes it uses are the same in 5. The module's own tests run
+            on 4, and the project sqlcj-maven-plugin/src/it/micronaut on 5.
+        -->
+        <micronaut.version>4.10.38</micronaut.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.sqlcj</groupId>
+            <artifactId>sqlcj-runtime</artifactId>
+        </dependency>
+        <!-- The application brings Micronaut, in the version it uses. -->
+        <dependency>
+            <groupId>io.micronaut</groupId>
+            <artifactId>micronaut-inject</artifactId>
+            <version>${micronaut.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.micronaut</groupId>
+            <artifactId>micronaut-core-processor</artifactId>
+            <version>${micronaut.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <!-- Reads the beans of the module when a test starts an application. -->
+        <dependency>
+            <groupId>io.micronaut</groupId>
+            <artifactId>micronaut-context</artifactId>
+            <version>${micronaut.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>io.micronaut</groupId>
+                            <artifactId>micronaut-inject-java</artifactId>
+                            <version>${micronaut.version}</version>
+                        </path>
+                    </annotationProcessorPaths>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

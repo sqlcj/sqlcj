@@ -65,6 +65,11 @@
             </dependency>
             <dependency>
                 <groupId>org.sqlcj</groupId>
+                <artifactId>sqlcj-micronaut</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.sqlcj</groupId>
                 <artifactId>sqlcj-compiler</artifactId>
                 <version>${project.version}</version>
             </dependency>

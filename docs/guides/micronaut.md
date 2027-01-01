@@ -7,13 +7,33 @@ description: Inject the repositories that sqlcj generates into a Micronaut appli
 After this page, you can inject the generated repositories into your Micronaut
 application and use them with `@Transactional`.
 
-First [install sqlcj](../installation.md) for your build.
+First [install sqlcj](../installation.md) for your build. In place of
+`sqlcj-runtime`, add `sqlcj-micronaut`, which includes it.
 
-This page was tested with Micronaut 5.2.11, Java 25, and Maven.
+> [!NOTE]
+> `sqlcj-micronaut` comes with sqlcj 0.3.0, which is not published yet. Version
+> 0.2.0, shown below, does not have it.
 
-## Add the transaction support
+This page was tested with Micronaut 5.2.11 and Java 25, with Maven and with
+Gradle 9.6.1.
 
-1. Add the connection pool and the transactions to your dependencies:
+## Add the dependencies
+
+### With Maven
+
+1. Add sqlcj to your dependencies:
+
+    <!-- example: sqlcj-maven-plugin/src/it/micronaut/pom.xml -->
+
+    ```xml
+    <dependency>
+        <groupId>org.sqlcj</groupId>
+        <artifactId>sqlcj-micronaut</artifactId>
+        <version>0.2.0</version>
+    </dependency>
+    ```
+
+2. Add the connection pool and the transactions:
 
     <!-- example: sqlcj-maven-plugin/src/it/micronaut/pom.xml -->
 
@@ -28,13 +48,18 @@ This page was tested with Micronaut 5.2.11, Java 25, and Maven.
     </dependency>
     ```
 
-2. Add the annotation processor to the `maven-compiler-plugin`. The version comes
-    from the parent `micronaut-parent`:
+3. Add both annotation processors to the `maven-compiler-plugin`. The version of
+    the second one comes from the parent `micronaut-parent`:
 
     <!-- example: sqlcj-maven-plugin/src/it/micronaut/pom.xml -->
 
     ```xml
     <annotationProcessorPaths combine.children="append">
+        <path>
+            <groupId>org.sqlcj</groupId>
+            <artifactId>sqlcj-micronaut</artifactId>
+            <version>0.2.0</version>
+        </path>
         <path>
             <groupId>io.micronaut.data</groupId>
             <artifactId>micronaut-data-processor</artifactId>
@@ -43,8 +68,27 @@ This page was tested with Micronaut 5.2.11, Java 25, and Maven.
     </annotationProcessorPaths>
     ```
 
+### With Gradle
+
+Use the plugin `io.micronaut.application`, and add these dependencies:
+
+- `org.sqlcj:sqlcj-micronaut` as `implementation` and as `annotationProcessor`,
+  both in the version of the sqlcj plugin
+- `io.micronaut.sql:micronaut-jdbc-hikari` and
+  `io.micronaut.data:micronaut-data-tx-jdbc` as `implementation`
+- `org.postgresql:postgresql` as `runtimeOnly`
+
+The plugin of Micronaut adds `micronaut-data-processor` itself.
+
+### If a processor is missing
+
+Without `sqlcj-micronaut` as an annotation processor, no repository is a bean. A
+web application still starts, but the first request that needs a repository fails
+with `No bean of type`.
+
 > [!WARNING]
-> If both are missing, Micronaut ignores `@Transactional` and reports nothing.
+> If `micronaut-data-tx-jdbc` and `micronaut-data-processor` are missing,
+> Micronaut ignores `@Transactional` and reports nothing.
 > What a method wrote before it failed then stays in the database.
 
 ## Configure the database
@@ -59,35 +103,9 @@ datasources.default.password=secret
 datasources.default.driver-class-name=org.postgresql.Driver
 ```
 
-## Declare the repositories
-
-sqlcj has no starter for Micronaut, so declare each repository once.
-
-Create the executor from the `DataSource` of Micronaut, and each repository from
-the executor:
-
-<!-- example: sqlcj-maven-plugin/src/it/micronaut/src/main/java/com/example/app/SqlcjFactory.java -->
-```java
-@Factory
-public class SqlcjFactory {
-    @Singleton
-    QueryExecutor queryExecutor(DataSource dataSource) {
-        return new JdbcQueryExecutor(dataSource);
-    }
-
-    @Singleton
-    UserRepository userRepository(QueryExecutor queryExecutor) {
-        return new UserRepository(queryExecutor);
-    }
-
-    @Singleton
-    OrderRepository orderRepository(QueryExecutor queryExecutor) {
-        return new OrderRepository(queryExecutor);
-    }
-}
-```
-
 ## Inject a repository
+
+Every generated repository is a bean. There is nothing to declare:
 
 <!-- example: sqlcj-maven-plugin/src/it/micronaut/src/main/java/com/example/app/UserService.java -->
 ```java
@@ -175,6 +193,8 @@ transaction. They are stored together or not at all.
 
 ## Next steps
 
+- [Micronaut module](../reference/runtime.md#micronaut-module) in the reference:
+  your own executor, and several databases.
 - [Writing many rows](writing-many-rows.md): a batch takes part in the
   transaction too.
 - [Testing](testing.md): test your queries against PostgreSQL.

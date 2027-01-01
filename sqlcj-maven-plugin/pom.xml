@@ -64,11 +64,11 @@
         </dependency>
         <!--
             The integration-test projects under src/it consume the runtime, the
-            Spring Boot starter, the CDI extension, and the bill of materials.
-            Declaring them here makes the reactor build them before this module
-            and lets the invoker stage them into its isolated local repository.
-            Test scope is not transitive, so a plugin user resolves nothing
-            more.
+            Spring Boot starter, the CDI extension, the Micronaut module, and
+            the bill of materials. Declaring them here makes the reactor build
+            them before this module and lets the invoker stage them into its
+            isolated local repository. Test scope is not transitive, so a plugin
+            user resolves nothing more.
         -->
         <dependency>
             <groupId>org.sqlcj</groupId>
@@ -85,6 +85,12 @@
         <dependency>
             <groupId>org.sqlcj</groupId>
             <artifactId>sqlcj-cdi</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.sqlcj</groupId>
+            <artifactId>sqlcj-micronaut</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
