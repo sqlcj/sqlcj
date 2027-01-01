@@ -31,6 +31,7 @@ dependencies:
 ```
 
 This page was tested with Quarkus 4.0.2 and Java 21 and 25, on the JVM.
+`sqlcj-cdi` needs Quarkus 3.7 or later.
 
 ## Configure the database
 

@@ -25,7 +25,8 @@ PostgreSQL driver, so your application does not need it.
 ```
 
 This page was tested with WildFly 42.0.1 on Java 21 and with Open Liberty
-26.0.0.9 on Java 17. `sqlcj-cdi` needs CDI 4.0, which is part of Jakarta EE 10.
+26.0.0.9 on Java 17. `sqlcj-cdi` supports Jakarta EE 10, which has
+CDI 4.0, on these two servers.
 
 ## Configure the database
 
