@@ -296,3 +296,40 @@ jobs:
             cat "${output}"
             exit 1
           fi
+
+      # The Groovy build files replace the Kotlin ones in a copy of its own,
+      # because the two projects share every other file.
+      - name: Generate, compile, and test through the Groovy build files
+        run: |
+          project="${RUNNER_TEMP}/gradle-check-groovy"
+          cp -R sqlcj-gradle-plugin/src/it/gradle-check "${project}"
+          rm "${project}/build.gradle.kts" "${project}/settings.gradle.kts"
+          cp sqlcj-gradle-plugin/src/it/gradle-check-groovy/*.gradle "${project}"
+          "${GRADLE_LAUNCHER}" \
+            --no-daemon \
+            --console=plain \
+            --warning-mode=fail \
+            --configuration-cache \
+            --gradle-user-home "${RUNNER_TEMP}/gradle-home" \
+            "-Dmaven.repo.local=${SQLCJ_STAGED_REPOSITORY}" \
+            "-PsqlcjVersion=${SQLCJ_STAGED_VERSION}" \
+            --project-dir "${project}" \
+            build
+          report="${project}/build/test-results/test/TEST-com.example.app.AppTest.xml"
+          if [ ! -f "${report}" ]; then
+            echo "the build left no test report at ${report}"
+            exit 1
+          fi
+          # Gradle passes a build whose tests never ran, so the report has to
+          # hold the one test, run and passed.
+          suite=$(grep --max-count=1 '<testsuite ' "${report}")
+          for expected in 'tests="1"' 'skipped="0"' 'failures="0"' 'errors="0"'; do
+            case "${suite}" in
+              *"${expected}"*) ;;
+              *)
+                echo "the test report does not report ${expected}: ${suite}"
+                exit 1
+                ;;
+            esac
+          done
+          echo "the test report reports ${suite}"

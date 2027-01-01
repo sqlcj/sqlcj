@@ -1,0 +1,15 @@
+/*
+ * Resolves the plugin from the staged repository alone, at the version the
+ * 'sqlcjVersion' property passes, as 'gradle-check/settings.gradle.kts' does.
+ */
+pluginManagement {
+    repositories {
+        mavenLocal()
+    }
+
+    plugins {
+        id 'org.sqlcj' version providers.gradleProperty('sqlcjVersion').get()
+    }
+}
+
+rootProject.name = 'sqlcj-gradle-check-groovy-it'

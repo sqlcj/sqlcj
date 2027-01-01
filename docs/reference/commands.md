@@ -187,12 +187,22 @@ main sources. So `gradle build` is all you need.
   build also runs `generateSqlcj`, the first two run before it.
 - The plugin loads `sqlcj-compiler` from your project's repositories.
 
-To use another configuration file, set it in `build.gradle.kts`. A relative path
-starts at the project directory:
+To use another configuration file, set it in your build file. A relative path
+starts at the project directory.
+
+In `build.gradle.kts`:
 
 ```kotlin
 sqlcj {
     configFile = file("config/sqlcj.yaml")
+}
+```
+
+In `build.gradle`:
+
+```groovy
+sqlcj {
+    configFile = file('config/sqlcj.yaml')
 }
 ```
 
@@ -233,12 +243,23 @@ version of each. In Maven, add it under `<dependencyManagement>` and
 </dependency>
 ```
 
-In Gradle, use it as a platform:
+In Gradle, use it as a platform.
+
+In `build.gradle.kts`:
 
 ```kotlin
 dependencies {
     implementation(platform("org.sqlcj:sqlcj-bom:0.2.0"))
     implementation("org.sqlcj:sqlcj-runtime")
+}
+```
+
+In `build.gradle`:
+
+```groovy
+dependencies {
+    implementation platform('org.sqlcj:sqlcj-bom:0.2.0')
+    implementation 'org.sqlcj:sqlcj-runtime'
 }
 ```
 
