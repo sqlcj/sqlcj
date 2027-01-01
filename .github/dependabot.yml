@@ -14,6 +14,10 @@ updates:
       # because Gradle would raise an application on an older one; raising it
       # is a deliberate decision.
       - dependency-name: "org.springframework.boot:spring-boot-dependencies"
+      # The Micronaut module is built with the oldest Micronaut it supports,
+      # because an older one cannot load the beans of a newer one; raising it
+      # is a deliberate decision.
+      - dependency-name: "io.micronaut:*"
       # Error Prone 2.42.0 is the last release that runs on JDK 17,
       # the build's baseline.
       - dependency-name: "com.google.errorprone:error_prone_core"
