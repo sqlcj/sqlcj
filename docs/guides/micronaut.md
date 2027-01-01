@@ -15,7 +15,8 @@ First [install sqlcj](../installation.md) for your build. In place of
 > 0.2.0, shown below, does not have it.
 
 This page was tested with Micronaut 5.2.11 and Java 25, with Maven and with
-Gradle 9.6.1.
+Gradle 9.6.1. `sqlcj-micronaut` needs Micronaut 4.0 or later. Micronaut 4 needs
+Java 17 or later, and Micronaut 5 needs Java 25 or later.
 
 ## Add the dependencies
 
