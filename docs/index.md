@@ -75,7 +75,7 @@ sqlcj supports most common queries, but not all of PostgreSQL. See
 | or Gradle | 8.14 or a later 8.x or 9.x | 8.14.8, 9.9.3 |
 | PostgreSQL | 15 or later | 15, 16, 17, 18, 19 |
 | PostgreSQL JDBC driver | | 42.7.15 |
-| Spring Boot, only for the starter | 4 | 4.0.11, 4.1.4, 4.2.1 |
+| Spring Boot, only for the starter | 4 | 4.0.0, 4.0.11, 4.1.4, 4.2.1 |
 
 ## Stability
 

@@ -10,6 +10,10 @@ updates:
       # Maven it supports; raising it is a deliberate decision.
       - dependency-name: "org.apache.maven:maven-plugin-api"
       - dependency-name: "org.apache.maven:maven-core"
+      # The Spring Boot starter asks for the oldest Spring Boot it supports,
+      # because Gradle would raise an application on an older one; raising it
+      # is a deliberate decision.
+      - dependency-name: "org.springframework.boot:spring-boot-dependencies"
       # Error Prone 2.42.0 is the last release that runs on JDK 17,
       # the build's baseline.
       - dependency-name: "com.google.errorprone:error_prone_core"

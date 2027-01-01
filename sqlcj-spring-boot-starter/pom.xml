@@ -17,7 +17,14 @@
 
     <properties>
         <spotless.java.config>${project.basedir}/../config/eclipse-java-formatter.xml</spotless.java.config>
-        <spring-boot.version>4.2.1</spring-boot.version>
+        <!--
+            The oldest Spring Boot version the starter supports. The published
+            POM asks for it, and Gradle takes the highest version that anything
+            asks for, so a newer one here would raise an application that runs
+            on an older one. To run the tests on another version, pass
+            -Dspring-boot.version.
+        -->
+        <spring-boot.version>4.0.0</spring-boot.version>
     </properties>
 
     <dependencyManagement>
@@ -37,8 +44,8 @@
             <!--
                 Testcontainers' BOM is imported ahead of Spring Boot's so that
                 the starter's tests run one version of Testcontainers: Spring
-                Boot manages its core at 2.0.5, under which the reactor's
-                PostgreSQL module would not run.
+                Boot manages its core at another version, under which the
+                reactor's PostgreSQL module would not run.
             -->
             <dependency>
                 <groupId>org.testcontainers</groupId>
@@ -49,7 +56,7 @@
             </dependency>
             <!--
                 Jackson's BOM is imported ahead of Spring Boot's for the same
-                reason: Spring Boot manages Jackson at 3.1.7, which would hold
+                reason: Spring Boot manages an older Jackson, which would hold
                 the CLI's modules below the reactor's YAML module, and the
                 tests generate their repositories with the CLI.
             -->

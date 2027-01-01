@@ -35,6 +35,9 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   suggests a column that changes the count.
 - The messages for `VALUES` inside `WITH`, and for `old` and `new` in
   `RETURNING`, say what to write instead.
+- With Gradle's `platform(...)`, the Spring Boot starter no longer raises the
+  application's Spring Boot version. Before, an application on 4.0 or 4.1 ran on
+  4.2.1.
 
 ## 0.2.0 - 2026-12-31
 
