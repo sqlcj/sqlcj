@@ -50,6 +50,13 @@ To run them on another PostgreSQL version, name its major version:
 mvn -Dsqlcj.test.requireDocker=true -Dsqlcj.test.postgresVersion=18 test
 ```
 
+The Spring Boot starter's tests run on the oldest Spring Boot version it
+supports. To run them on another one, name it:
+
+```bash
+mvn -Dsqlcj.test.requireDocker=true -Dspring-boot.version=4.2.1 test
+```
+
 The Maven plugin's integration projects run under the invoker, in the `verify`
 phase rather than in `test`:
 
