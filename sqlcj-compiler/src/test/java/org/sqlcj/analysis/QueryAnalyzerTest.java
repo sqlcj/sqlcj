@@ -31,6 +31,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -19172,8 +19173,9 @@ class QueryAnalyzerTest {
 
     /**
      * The derived-source forms outside this subset are rejected with their own
-     * diagnostic: a data-modifying {@code WITH} item, a
-     * subquery source without an alias, a column list on a subquery alias,
+     * diagnostic: a write in a {@code WITH} clause
+     * it may not stand in, one without {@code RETURNING} that is read, and one
+     * that reads itself, a subquery source without an alias, a column list on a subquery alias,
      * either of them on a {@code LATERAL} source, which exposes its columns the
      * same way, a
      * body that states no supported query at all, which is classified inside
@@ -19187,18 +19189,17 @@ class QueryAnalyzerTest {
         delimiter = '|',
         quoteCharacter = '"',
         value = {
-            "MANY|WITH moved AS (UPDATE users SET name = $1 WHERE id = $2 RETURNING id)"
-                + " SELECT id FROM moved"
-                + "|A data-modifying statement in WITH is not supported;"
-                + " run it as a query of its own.",
-            "EXEC|WITH removed AS (DELETE FROM users WHERE id = $1 RETURNING id)"
-                + " DELETE FROM users WHERE id = $2"
-                + "|A data-modifying statement in WITH is not supported;"
-                + " run it as a query of its own.",
-            "EXEC|WITH added AS (INSERT INTO users (id) VALUES ($1) RETURNING id)"
-                + " UPDATE users SET name = $2 WHERE id = $3"
-                + "|A data-modifying statement in WITH is not supported;"
-                + " run it as a query of its own.",
+            "MANY|SELECT m.id FROM (WITH moved AS (UPDATE users SET name = $1 WHERE id = $2 RETURNING id)"
+                + " SELECT id FROM moved) AS m"
+                + "|WITH clause moved writes rows, which PostgreSQL allows only in the WITH of the"
+                + " outermost statement; move it there.",
+            "EXEC|WITH removed AS (DELETE FROM users WHERE id = $1)"
+                + " DELETE FROM users USING removed WHERE users.id = $2"
+                + "|WITH clause removed writes rows without RETURNING, so nothing can read from it;"
+                + " add RETURNING with the columns to read.",
+            "EXEC|WITH RECURSIVE added AS (INSERT INTO users (id) SELECT id FROM added RETURNING id)"
+                + " UPDATE users SET name = $1 WHERE id = $2"
+                + "|WITH RECURSIVE added writes rows, so it may not read itself.",
             "MANY|WITH rows AS (VALUES (1)) SELECT * FROM rows"
                 + "|Only SELECT, INSERT, UPDATE, and DELETE statements are supported.",
             "MANY|SELECT s.n FROM (SELECT id FROM users) AS s(n)"
@@ -23282,6 +23283,332 @@ class QueryAnalyzerTest {
             ),
             model.columns()
         );
+    }
+
+    /**
+     * A schema whose {@code members} table has a column of each kind a
+     * {@code RETURNING} column may be of, with an override of its
+     * id, of one domain, and of one type.
+     */
+    private static final Schema returnedSchema = new DdlSchemaParser()
+        .parse(
+            """
+                CREATE TYPE mood AS ENUM ('happy', 'sad');
+                CREATE DOMAIN email AS text;
+                CREATE TABLE members (
+                    id      BIGINT PRIMARY KEY,
+                    mail    email NOT NULL,
+                    feeling mood,
+                    code    CHAR(4) NOT NULL,
+                    tags    TEXT[] NOT NULL,
+                    team_id BIGINT
+                );
+                CREATE TABLE teams (id BIGINT PRIMARY KEY, title VARCHAR(40) NOT NULL);
+                CREATE TABLE log (member_id BIGINT NOT NULL, note TEXT);
+                CREATE VIEW member_codes AS SELECT id, code FROM members;
+                """
+        )
+        .withOverrides(
+            Map.of(
+                new OverriddenColumn("members", "id"),
+                ID,
+                new OverriddenColumn("log", "member_id"),
+                ID,
+                new OverriddenDomain("email"),
+                EMAIL,
+                new OverriddenType(ColumnType.TEXT, null, false),
+                TITLE
+            )
+        );
+
+    /**
+     * The columns of a {@code WITH} item that writes rows are the ones the same
+     * write returns as a query of its own: direct, aliased, cast, enum, domain,
+     * overridden, array, and wildcard columns, and those of a source a join
+     * null-extends. A wildcard beside another column embeds a row in the write's
+     * own result, whose columns the item exposes one by one.
+     */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "INSERT INTO members (id, mail, code, tags) VALUES (1, 'a', 'b', '{}')"
+                + " RETURNING id, mail AS address, feeling, code, tags, team_id::text AS team",
+            "INSERT INTO members (id, mail, code, tags) VALUES (1, 'a', 'b', '{}') RETURNING *",
+            "INSERT INTO members AS m (id, mail, code, tags) VALUES (1, 'a', 'b', '{}')"
+                + " ON CONFLICT (id) DO UPDATE SET mail = EXCLUDED.mail RETURNING m.*, m.mail::email AS address",
+            "UPDATE members SET feeling = 'sad' RETURNING id, mail, feeling AS \"Now\", code, tags",
+            "UPDATE members SET feeling = 'sad' RETURNING *, feeling::mood AS now",
+            "UPDATE members m SET feeling = 'sad' FROM log l LEFT JOIN teams t ON t.id = l.member_id"
+                + " WHERE m.id = l.member_id RETURNING m.*, t.title, l.member_id",
+            "DELETE FROM members RETURNING id, mail, feeling, code AS short_code, tags",
+            "DELETE FROM members RETURNING members.*",
+            "DELETE FROM members m USING log l LEFT JOIN teams t ON t.id = l.member_id"
+                + " WHERE m.id = l.member_id RETURNING t.id, t.title AS team, m.mail"
+        }
+    )
+    void shouldReadTheColumnsAWriteReturnsFromAWithItem(String write) {
+        List<QueryColumn> returned = analyzeReturned(QueryType.MANY, write).columns()
+            .stream()
+            .flatMap(
+                column -> column.row()
+                    ? column.rowColumns().stream()
+                    : Stream.of(column)
+            )
+            .toList();
+
+        assertEquals(
+            returned,
+            analyzeReturned(QueryType.MANY, "WITH w AS (" + write + ") SELECT * FROM w").columns()
+        );
+    }
+
+    /**
+     * A parameter compared with a column of a {@code WITH} item that writes rows
+     * is the one the written table's own column gives, blank padding included.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { "id", "mail", "feeling", "code" })
+    void shouldTypeAParameterFromAColumnAWriteReturns(String column) {
+        assertEquals(
+            analyzeReturned(QueryType.MANY, "SELECT id FROM members WHERE %s = :wanted".formatted(column))
+                .parameters(),
+            analyzeReturned(
+                QueryType.MANY,
+                "WITH w AS (DELETE FROM members RETURNING *) SELECT id FROM w WHERE %s = :wanted"
+                    .formatted(column)
+            ).parameters()
+        );
+    }
+
+    /** A column list renames the returned columns in order, and may name only the first ones. */
+    @Test
+    void shouldRenameTheColumnsAWriteReturns() {
+        assertEquals(
+            List.of(
+                new QueryColumn("member", ColumnType.BIGINT, false, null, false, ID),
+                new QueryColumn("feeling", ColumnType.ENUM, true, "mood")
+            ),
+            analyzeReturned(
+                QueryType.MANY,
+                "WITH w (member) AS (UPDATE members SET feeling = 'sad' RETURNING id, feeling)"
+                    + " SELECT member, feeling FROM w"
+            ).columns()
+        );
+    }
+
+    /**
+     * Writes stand beside reads in one {@code WITH} list, read the items before
+     * them, and return rows or not, under each main statement, which alone
+     * decides the annotation and the written table.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "MANY|members|WITH gone AS (DELETE FROM log) SELECT id FROM members",
+            "EXEC|log|WITH gone AS (DELETE FROM members RETURNING id) INSERT INTO log (member_id) SELECT id FROM gone",
+            "MANY|log|WITH gone AS (DELETE FROM members RETURNING id)"
+                + " INSERT INTO log (member_id) SELECT id FROM gone RETURNING member_id",
+            "EXEC|teams|WITH gone AS (DELETE FROM members RETURNING team_id) UPDATE teams SET title = 'x'"
+                + " FROM gone WHERE teams.id = gone.team_id",
+            "EXEC|teams|WITH gone AS (DELETE FROM members RETURNING team_id) DELETE FROM teams USING gone"
+                + " WHERE teams.id = gone.team_id",
+            "BATCH_EXEC|log|WITH changed AS (UPDATE members SET feeling = 'sad' WHERE id = :id RETURNING id)"
+                + " INSERT INTO log (member_id) SELECT id FROM changed",
+            "EXEC|teams|WITH old AS (SELECT id FROM members WHERE feeling = 'sad'),"
+                + " gone AS (DELETE FROM members USING old WHERE members.id = old.id RETURNING members.id),"
+                + " logged AS (INSERT INTO log (member_id) SELECT id FROM gone)"
+                + " DELETE FROM teams WHERE id IN (SELECT id FROM gone)",
+            "MANY|gone|WITH RECURSIVE n AS (SELECT 1 AS v UNION ALL SELECT v + 1 FROM n WHERE v < 3),"
+                + " gone AS (DELETE FROM members USING n WHERE id = v RETURNING id) SELECT id FROM gone",
+            // An item that has the name of a written table does not hide that table.
+            "MANY|members|WITH log AS (DELETE FROM log RETURNING member_id),"
+                + " again AS (INSERT INTO log (member_id) SELECT member_id FROM log)"
+                + " DELETE FROM members USING log WHERE id = member_id RETURNING id",
+            // An item of the write's own WITH.
+            "MANY|gone|WITH gone AS (WITH old AS (SELECT id FROM teams)"
+                + " DELETE FROM members USING old WHERE members.id = old.id RETURNING members.id) SELECT id FROM gone"
+        }
+    )
+    void shouldAnalyzeWritesInsideWith(QueryType type, String table, String sql) {
+        assertEquals(table, analyzeReturned(type, sql).table());
+    }
+
+    /**
+     * Parameters keep the order of the whole statement, and one that two parts
+     * write is one parameter, at the position of its first use.
+     */
+    @Test
+    void shouldKeepTheOrderOfParametersAcrossWrites() {
+        QueryModel model = analyzeReturned(
+            QueryType.EXEC,
+            "WITH changed AS (UPDATE members SET feeling = :feeling WHERE id = :id RETURNING id),"
+                + " logged AS (INSERT INTO log (member_id, note) VALUES (:id, :note))"
+                + " UPDATE teams SET title = :title FROM changed WHERE teams.id = :team"
+        );
+
+        assertEquals(
+            List.of("feeling", "id", "note", "title", "team"),
+            model.parameters().stream().map(QueryParameter::name).toList()
+        );
+        assertEquals(
+            List.of(
+                ColumnType.ENUM,
+                ColumnType.BIGINT,
+                ColumnType.TEXT,
+                ColumnType.VARCHAR,
+                ColumnType.BIGINT
+            ),
+            model.parameters().stream().map(QueryParameter::type).toList()
+        );
+        assertEquals(
+            List.of(true, false, true, false, false),
+            model.parameters().stream().map(QueryParameter::nullable).toList()
+        );
+    }
+
+    /** PostgreSQL allows a write only in the {@code WITH} of the outermost statement. */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT s.id FROM (%s) AS s",
+            "SELECT id FROM teams WHERE id IN (%s)",
+            "SELECT id FROM teams WHERE EXISTS (%s)",
+            "SELECT (%s)::bigint AS n",
+            "SELECT id FROM teams UNION (%s)",
+            "(%s) UNION SELECT id FROM teams",
+            "INSERT INTO log (member_id) %s RETURNING member_id",
+            "WITH a AS (%s) SELECT id FROM a",
+            "WITH a AS (DELETE FROM log WHERE member_id IN (%s) RETURNING member_id) SELECT member_id FROM a",
+            "SELECT id FROM teams ORDER BY (%s)"
+        }
+    )
+    void shouldRejectAWriteInAnyOtherWith(String statement) {
+        String nested = "WITH w AS (DELETE FROM members RETURNING id) SELECT id FROM w";
+
+        assertEquals(
+            "WITH clause w writes rows, which PostgreSQL allows only in the WITH of the outermost statement;"
+                + " move it there.",
+            returnedRejection(statement.formatted(nested))
+        );
+    }
+
+    /** A main statement sqlcj does not support is named as such, whatever its {@code WITH} writes. */
+    @Test
+    void shouldRejectAnUnsupportedMainStatementBeforeItsWith() {
+        assertEquals(
+            "Only SELECT, INSERT, UPDATE, and DELETE statements are supported.",
+            returnedRejection(
+                "WITH w AS (DELETE FROM log RETURNING member_id) MERGE INTO members USING w"
+                    + " ON id = member_id WHEN MATCHED THEN DELETE"
+            )
+        );
+    }
+
+    /** PostgreSQL cannot create such a view, so a query that reads one states why. */
+    @Test
+    void shouldRejectAViewThatWritesInsideWith() {
+        Schema written = new DdlSchemaParser().parse(
+            """
+                CREATE TABLE members (id BIGINT PRIMARY KEY);
+                CREATE VIEW gone AS WITH w AS (DELETE FROM members RETURNING id) SELECT id FROM w;
+                """
+        );
+        String sql = "SELECT id FROM gone";
+
+        assertEquals(
+            "gone is a view whose query sqlcj cannot analyze: WITH clause w writes rows, which PostgreSQL"
+                + " allows only in the WITH of the outermost statement; move it there.",
+            assertThrows(
+                UnsupportedOperationException.class,
+                () -> analyzer.analyze(new Query("Read", QueryType.MANY, sql), PARSER.parse(sql), written)
+            ).getMessage()
+        );
+    }
+
+    /** Nothing reads a write without {@code RETURNING}, and no list names its columns. */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "WITH w AS (DELETE FROM members) SELECT id FROM w",
+            "WITH w AS (UPDATE members SET feeling = 'sad') SELECT id FROM teams ORDER BY (SELECT count(*) FROM w)",
+            "WITH w AS (INSERT INTO log (member_id) VALUES (1)) SELECT id FROM teams"
+                + " WHERE EXISTS (SELECT 1 FROM w)",
+            "WITH w AS (DELETE FROM members), b AS (INSERT INTO log (member_id) SELECT id FROM w) SELECT 1 AS n",
+            "WITH w (id) AS (DELETE FROM members) SELECT id FROM teams"
+        }
+    )
+    void shouldRejectAReadOfAWriteWithoutReturning(String sql) {
+        assertEquals(
+            "WITH clause w writes rows without RETURNING, so nothing can read from it;"
+                + " add RETURNING with the columns to read.",
+            returnedRejection(sql)
+        );
+    }
+
+    /** {@code RECURSIVE} gives a write no recursive form, wherever it reads itself. */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "WITH RECURSIVE w AS (DELETE FROM members USING w WHERE members.id = w.id RETURNING members.id)"
+                + " SELECT id FROM w",
+            "WITH RECURSIVE w AS (UPDATE teams SET title = lower((SELECT max(title) FROM w)) RETURNING title)"
+                + " SELECT title FROM w",
+            "WITH RECURSIVE w AS (INSERT INTO log (member_id) SELECT member_id FROM w) SELECT id FROM teams"
+        }
+    )
+    void shouldRejectAWriteThatReadsItself(String sql) {
+        assertEquals(
+            "WITH RECURSIVE w writes rows, so it may not read itself.",
+            returnedRejection(sql)
+        );
+    }
+
+    /** The checks of a write that stands alone hold for one inside {@code WITH}. */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "DELETE FROM members RETURNING 1",
+            "DELETE FROM members m USING teams t RETURNING *",
+            "UPDATE members SET (mail, code) = ('a', 'b') RETURNING id",
+            "INSERT INTO log VALUES (1) RETURNING member_id"
+        }
+    )
+    void shouldRejectInsideWithWhatAWriteOfItsOwnRejects(String write) {
+        assertEquals(
+            returnedRejection(write),
+            returnedRejection("WITH w AS (" + write + ") SELECT id FROM teams")
+        );
+    }
+
+    /** A list that names too many columns says what the write returns. */
+    @Test
+    void shouldRejectAColumnListLongerThanReturning() {
+        assertEquals(
+            "The column list of w names 2 columns, but its RETURNING returns only 1.",
+            returnedRejection("WITH w (a, b) AS (DELETE FROM members RETURNING id) SELECT a FROM w")
+        );
+    }
+
+    /** Only the main statement decides which annotations fit. */
+    @Test
+    void shouldRejectTheAnnotationTheMainStatementDoesNotFit() {
+        assertEquals(
+            "Write queries without RETURNING must be declared as :exec or :batchexec",
+            returnedRejection("WITH w AS (DELETE FROM members RETURNING id) DELETE FROM log")
+        );
+    }
+
+    private String returnedRejection(String sql) {
+        return assertThrows(
+            UnsupportedOperationException.class,
+            () -> analyzeReturned(QueryType.MANY, sql)
+        ).getMessage();
+    }
+
+    private QueryModel analyzeReturned(QueryType type, String sql) {
+        return analyzer.analyze(new Query("Returned", type, sql), PARSER.parse(sql), returnedSchema);
     }
 
     private QueryModel groupingModel(String sql) {

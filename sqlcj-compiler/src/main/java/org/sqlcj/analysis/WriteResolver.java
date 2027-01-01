@@ -115,141 +115,132 @@ final class WriteResolver {
         this.analyzer = analyzer;
     }
 
-    QueryModel analyzeInsert(Query query, ParsedSql parsedSql, InsertStmt insert, Schema schema) {
-        ReturningClause returningClause = insert.returningClause();
+    /**
+     * One resolved write, as a query of its own or as a {@code WITH} item.
+     *
+     * @param table    the written name of the table it writes
+     * @param returned the columns and the result components its
+     *                 {@code RETURNING} names, and {@code null} without one
+     * @param rowTable the table whose complete row it returns, and {@code null}
+     *                 for a returned column list and without {@code RETURNING}
+     */
+    record AnalyzedWrite(String table, ResolvedProjection returned, String rowTable) {
+    }
 
-        requireWriteQueryType(query, returningClause);
+    /** Reports whether one statement is a write this subset models. */
+    static boolean isWrite(Node statement) {
+        return statement instanceof InsertStmt
+            || statement instanceof UpdateStmt
+            || statement instanceof DeleteStmt;
+    }
 
-        ScannedQuery scanned = parsedSql.scanned();
-        RangeVar table = insert.relation();
-        Source source = analyzer.sources.toSource(scanned, table, schema);
+    /** The {@code RETURNING} clause of one write, and {@code null} without one. */
+    static ReturningClause returningClause(Node write) {
+        if (write instanceof InsertStmt insert) {
+            return insert.returningClause();
+        }
+
+        return write instanceof UpdateStmt update
+            ? update.returningClause()
+            : ((DeleteStmt) write).returningClause();
+    }
+
+    /** Analyzes one query that is a write, under the annotation it declares. */
+    QueryModel analyzeWrite(Query query, ParsedSql parsedSql, Node write, Schema schema) {
+        requireWriteQueryType(query, returningClause(write));
 
         Analysis analysis = new Analysis(
             parsedSql, schema, analyzer.placeholderResolver.toPlaceholders(parsedSql, schema)
         );
 
-        List<Source> commonTableExpressions = analyzer.analyzeCommonTableExpressions(
-            insert.withClause(),
-            analysis
-        );
-
-        resolveInsertRows(insert, source.table(), commonTableExpressions, analysis);
-
-        List<QueryColumn> columns = List.of();
-        String rowTable = null;
-
-        if (returningClause != null) {
-            columns = resolveReturningColumns(
-                returningClause,
-                List.of(source),
-                analysis,
-                analysis.wildcards()
-            );
-            rowTable = resolveReturningRowTable(returningClause, List.of(source), scanned);
-        }
-
-        resolveConflictParameters(insert, source, commonTableExpressions, analysis);
+        AnalyzedWrite analyzed = resolveWrite(write, analysis, List.of());
 
         return analyzer.toQueryModel(
             query,
             analysis,
-            WrittenNames.relation(scanned, table),
-            columns,
-            rowTable
+            analyzed.table(),
+            analyzed.returned() == null
+                ? List.of()
+                : analyzed.returned().resultColumns(),
+            analyzed.rowTable()
         );
     }
 
-    QueryModel analyzeUpdate(Query query, ParsedSql parsedSql, UpdateStmt update, Schema schema) {
-        ReturningClause returningClause = update.returningClause();
+    /**
+     * Resolves one write at the place it stands in, where {@code enclosing} are
+     * the {@code WITH} items it may read beside its own. The table it writes is
+     * always the schema's, as PostgreSQL resolves it, even where an item has
+     * that name.
+     */
+    AnalyzedWrite resolveWrite(Node write, Analysis analysis, List<Source> enclosing) {
+        if (write instanceof InsertStmt insert) {
+            return resolveInsert(insert, analysis, enclosing);
+        }
 
-        requireWriteQueryType(query, returningClause);
+        return write instanceof UpdateStmt update
+            ? resolveUpdate(update, analysis, enclosing)
+            : resolveDelete((DeleteStmt) write, analysis, enclosing);
+    }
 
-        ScannedQuery scanned = parsedSql.scanned();
-        RangeVar table = update.relation();
-        Source target = analyzer.sources.toSource(scanned, table, schema);
-
-        Placeholders placeholders = analyzer.placeholderResolver.toPlaceholders(parsedSql, schema);
-        Analysis analysis = new Analysis(parsedSql, schema, placeholders);
-
+    private AnalyzedWrite resolveInsert(InsertStmt insert, Analysis analysis, List<Source> enclosing) {
+        RangeVar table = insert.relation();
+        Source source = analyzer.sources.toSource(analysis.parsedSql().scanned(), table, analysis.schema());
         List<Source> commonTableExpressions = analyzer.analyzeCommonTableExpressions(
-            update.withClause(),
-            analysis
+            insert.withClause(),
+            analysis,
+            enclosing
         );
 
+        resolveInsertRows(insert, source.table(), commonTableExpressions, analysis);
+
+        AnalyzedWrite analyzed = analyzed(table, insert.returningClause(), List.of(source), analysis);
+
+        resolveConflictParameters(insert, source, commonTableExpressions, analysis);
+
+        return analyzed;
+    }
+
+    private AnalyzedWrite resolveUpdate(UpdateStmt update, Analysis analysis, List<Source> enclosing) {
+        ScannedQuery scanned = analysis.parsedSql().scanned();
+        Source target = analyzer.sources.toSource(scanned, update.relation(), analysis.schema());
+        List<Source> commonTableExpressions = analyzer.analyzeCommonTableExpressions(
+            update.withClause(),
+            analysis,
+            enclosing
+        );
         List<Source> sources = analyzer.sources.resolveWriteSources(
             target,
             update.fromClause(),
             analysis,
             commonTableExpressions
         );
-
-        List<QueryColumn> columns = List.of();
-        String rowTable = null;
-
-        if (returningClause != null) {
-            columns = resolveReturningColumns(
-                returningClause,
-                sources,
-                analysis,
-                analysis.wildcards()
-            );
-            rowTable = resolveReturningRowTable(returningClause, sources, scanned);
-        }
-
+        AnalyzedWrite analyzed = analyzed(update.relation(), update.returningClause(), sources, analysis);
         Scope scope = Scope.of(scanned, sources, commonTableExpressions);
 
-        resolveUpdateSetParameters(update.targetList(), target.table(), scope, placeholders);
+        resolveUpdateSetParameters(update.targetList(), target.table(), scope, analysis.placeholders());
 
         if (update.whereClause() != null) {
             analyzer.placeholderResolver.resolveParameters(update.whereClause(), scope, analysis);
         }
 
-        return analyzer.toQueryModel(
-            query,
-            analysis,
-            WrittenNames.relation(scanned, table),
-            columns,
-            rowTable
-        );
+        return analyzed;
     }
 
-    QueryModel analyzeDelete(Query query, ParsedSql parsedSql, DeleteStmt delete, Schema schema) {
-        ReturningClause returningClause = delete.returningClause();
-
-        requireWriteQueryType(query, returningClause);
-
-        ScannedQuery scanned = parsedSql.scanned();
-        RangeVar table = delete.relation();
-        Source target = analyzer.sources.toSource(scanned, table, schema);
-
-        Analysis analysis = new Analysis(
-            parsedSql, schema, analyzer.placeholderResolver.toPlaceholders(parsedSql, schema)
-        );
-
+    private AnalyzedWrite resolveDelete(DeleteStmt delete, Analysis analysis, List<Source> enclosing) {
+        ScannedQuery scanned = analysis.parsedSql().scanned();
+        Source target = analyzer.sources.toSource(scanned, delete.relation(), analysis.schema());
         List<Source> commonTableExpressions = analyzer.analyzeCommonTableExpressions(
             delete.withClause(),
-            analysis
+            analysis,
+            enclosing
         );
-
         List<Source> sources = analyzer.sources.resolveWriteSources(
             target,
             delete.usingClause(),
             analysis,
             commonTableExpressions
         );
-
-        List<QueryColumn> columns = List.of();
-        String rowTable = null;
-
-        if (returningClause != null) {
-            columns = resolveReturningColumns(
-                returningClause,
-                sources,
-                analysis,
-                analysis.wildcards()
-            );
-            rowTable = resolveReturningRowTable(returningClause, sources, scanned);
-        }
+        AnalyzedWrite analyzed = analyzed(delete.relation(), delete.returningClause(), sources, analysis);
 
         if (delete.whereClause() != null) {
             analyzer.placeholderResolver.resolveParameters(
@@ -259,13 +250,26 @@ final class WriteResolver {
             );
         }
 
-        return analyzer.toQueryModel(
-            query,
-            analysis,
-            WrittenNames.relation(scanned, table),
-            columns,
-            rowTable
-        );
+        return analyzed;
+    }
+
+    /** The result of one write, whose {@code RETURNING} reads {@code sources}. */
+    private AnalyzedWrite analyzed(
+        RangeVar table,
+        ReturningClause returningClause,
+        List<Source> sources,
+        Analysis analysis
+    ) {
+        ScannedQuery scanned = analysis.parsedSql().scanned();
+        String written = WrittenNames.relation(scanned, table);
+
+        return returningClause == null
+            ? new AnalyzedWrite(written, null, null)
+            : new AnalyzedWrite(
+                written,
+                resolveReturningColumns(returningClause, sources, analysis, analysis.wildcards()),
+                resolveReturningRowTable(returningClause, sources, scanned)
+            );
     }
 
     /**
@@ -307,7 +311,7 @@ final class WriteResolver {
      * beside another item is one embedded row of the target in its own
      * position.
      */
-    private List<QueryColumn> resolveReturningColumns(
+    private ResolvedProjection resolveReturningColumns(
         ReturningClause returningClause,
         List<Source> sources,
         Analysis analysis,
@@ -323,21 +327,23 @@ final class WriteResolver {
 
         boolean wholeRow = resolveReturningRowTable(returningClause, sources, scanned) != null;
 
-        List<QueryColumn> columns = new ArrayList<>();
+        List<org.sqlcj.schema.Column> columns = new ArrayList<>();
+        List<QueryColumn> resultColumns = new ArrayList<>();
 
         for (Node returningItem : returningClause.exprs()) {
-            columns.addAll(
-                resolveReturningItem(
-                    (ResTarget) returningItem,
-                    sources,
-                    analysis,
-                    !wholeRow,
-                    wildcards
-                )
+            ResolvedProjection item = resolveReturningItem(
+                (ResTarget) returningItem,
+                sources,
+                analysis,
+                !wholeRow,
+                wildcards
             );
+
+            columns.addAll(item.columns());
+            resultColumns.addAll(item.resultColumns());
         }
 
-        return List.copyOf(columns);
+        return new ResolvedProjection(List.copyOf(columns), List.copyOf(resultColumns));
     }
 
     /**
@@ -417,7 +423,7 @@ final class WriteResolver {
      * rather than by that rule, whose example names an aggregate.
      *
      */
-    private List<QueryColumn> resolveReturningItem(
+    private ResolvedProjection resolveReturningItem(
         ResTarget returningItem,
         List<Source> sources,
         Analysis analysis,
@@ -442,19 +448,12 @@ final class WriteResolver {
         ColumnRef returnedColumn = analyzer.sources.directColumn(expression);
 
         if (returnedColumn != null) {
-            ResolvedColumn resolved = analyzer.sources
-                .resolveColumn(returnedColumn, Scope.of(scanned, sources));
-            org.sqlcj.schema.Column schemaColumn = resolved.column();
-
-            return List.of(
-                new QueryColumn(
-                    analyzer.projectionResolver.selectedColumnName(alias, schemaColumn),
-                    analyzer.sources.requireSupportedType(schemaColumn),
-                    schemaColumn.nullable() || resolved.source().nullable(),
-                    schemaColumn.enumType(),
-                    schemaColumn.array(),
-                    analysis.schema().override(schemaColumn)
-                )
+            return returned(
+                analyzer.projectionResolver.selectedColumn(
+                    alias,
+                    analyzer.sources.resolveColumn(returnedColumn, Scope.of(scanned, sources))
+                ),
+                analysis.schema()
             );
         }
 
@@ -467,17 +466,15 @@ final class WriteResolver {
                 );
             }
 
-            return List.of(
-                analyzer.projectionResolver.toQueryColumn(
-                    analyzer.projectionResolver.castColumn(
-                        cast,
-                        alias,
-                        analysis.placeholders(),
-                        Scope.of(scanned, sources),
-                        true
-                    ),
-                    analysis.schema()
-                )
+            return returned(
+                analyzer.projectionResolver.castColumn(
+                    cast,
+                    alias,
+                    analysis.placeholders(),
+                    Scope.of(scanned, sources),
+                    true
+                ),
+                analysis.schema()
             );
         }
 
@@ -505,7 +502,7 @@ final class WriteResolver {
      * or a qualified wildcard. PostgreSQL's grammar admits no modifier on a
      * returned wildcard at all.
      */
-    private List<QueryColumn> resolveReturningWildcard(
+    private ResolvedProjection resolveReturningWildcard(
         ResTarget returningItem,
         ItemAlias alias,
         List<Source> sources,
@@ -534,7 +531,7 @@ final class WriteResolver {
                 );
             }
 
-            List<QueryColumn> columns = returningWildcardColumns(target, embedRow, analysis.schema());
+            ResolvedProjection columns = returningWildcardColumns(target, embedRow, analysis.schema());
 
             analyzer.projectionResolver.recordWildcardColumns(wildcards, returningItem, null, sources);
 
@@ -549,7 +546,7 @@ final class WriteResolver {
             );
         }
 
-        List<QueryColumn> columns = returningWildcardColumns(target, embedRow, analysis.schema());
+        ResolvedProjection columns = returningWildcardColumns(target, embedRow, analysis.schema());
 
         analyzer.projectionResolver.recordWildcardColumns(wildcards, returningItem, target, sources);
 
@@ -561,13 +558,24 @@ final class WriteResolver {
      * one embedded row of the target beside another returned item and the
      * target row's own columns when the clause is exactly the wildcard.
      */
-    private List<QueryColumn> returningWildcardColumns(Source target, boolean embedRow, Schema schema) {
-        List<QueryColumn> columns = analyzer.projectionResolver
-            .toQueryColumns(analyzer.sources.resolveAllColumns(target), schema);
+    private ResolvedProjection returningWildcardColumns(Source target, boolean embedRow, Schema schema) {
+        List<org.sqlcj.schema.Column> columns = analyzer.sources.resolveAllColumns(target);
+        List<QueryColumn> row = analyzer.projectionResolver.toQueryColumns(columns, schema);
 
-        return embedRow
-            ? List.of(QueryColumn.row(target.name(), target.rowTable(), columns))
-            : columns;
+        return new ResolvedProjection(
+            columns,
+            embedRow
+                ? List.of(QueryColumn.row(target.name(), target.rowTable(), row))
+                : row
+        );
+    }
+
+    /** The projection of one returned item that is one column. */
+    private ResolvedProjection returned(org.sqlcj.schema.Column column, Schema schema) {
+        return new ResolvedProjection(
+            List.of(column),
+            List.of(analyzer.projectionResolver.toQueryColumn(column, schema))
+        );
     }
 
     /**

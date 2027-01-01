@@ -15,6 +15,10 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   bean while the application is compiled, and defines one executor for them, so
   an application declares neither. See
   [Micronaut module](docs/reference/runtime.md#micronaut-module).
+- Write inside `WITH`, as in
+  `WITH archived AS (DELETE FROM users ... RETURNING id) INSERT INTO ...`, and
+  read what `RETURNING` gives. One method runs the whole statement. See
+  [Writes inside `WITH`](docs/reference/supported-sql.md#writes-inside-with).
 
 ### Fixed
 

@@ -1272,7 +1272,13 @@ class NameCheckerTest {
             "INSERT INTO users (id, nmae) VALUES (1, 'x') | nmae",
             "UPDATE users SET nmae = 'x' | nmae",
             "UPDATE users SET (id, nmae) = (1, 'x') | nmae",
-            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET nmae = 'x' | nmae"
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET nmae = 'x' | nmae",
+            "WITH w AS (INSERT INTO users (id, nmae) VALUES (1, 'x')) SELECT id FROM orders | nmae",
+            "WITH w AS (UPDATE users SET name = nmae RETURNING id) SELECT id FROM w | nmae",
+            "WITH w AS (DELETE FROM users WHERE nmae = 'x' RETURNING id) SELECT id FROM w | nmae",
+            "WITH w AS (DELETE FROM users RETURNING users.id, nmae) SELECT id FROM w | nmae",
+            "WITH w AS (DELETE FROM users RETURNING id) SELECT nmae FROM w | nmae",
+            "WITH w (k) AS (DELETE FROM users RETURNING id) SELECT k FROM w ORDER BY id | id"
         }
     )
     void shouldStateThePositionOfAnUnknownColumn(String sql, String name) {

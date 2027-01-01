@@ -807,21 +807,7 @@ final class ProjectionResolver {
         ColumnRef selectedColumn = analyzer.sources.directColumn(expression);
 
         if (selectedColumn != null) {
-            ResolvedColumn resolved = analyzer.sources.resolveColumn(selectedColumn, scope);
-            org.sqlcj.schema.Column schemaColumn = resolved.column();
-
-            return new org.sqlcj.schema.Column(
-                selectedColumnName(alias, schemaColumn),
-                analyzer.sources.requireSupportedType(schemaColumn),
-                schemaColumn.nullable() || resolved.source().nullable(),
-                null,
-                schemaColumn.enumType(),
-                schemaColumn.array(),
-                schemaColumn.blankPadded(),
-                selectedColumnSqlName(alias, schemaColumn),
-                schemaColumn.domain(),
-                schemaColumn.override()
-            );
+            return selectedColumn(alias, analyzer.sources.resolveColumn(selectedColumn, scope));
         }
 
         if (expression instanceof FuncCall function && (isPlainCall(function) || isWindowCall(function))) {
@@ -3851,12 +3837,35 @@ final class ProjectionResolver {
     }
 
     /**
+     * The column one directly read column resolves to, in a projection and in a
+     * {@code RETURNING} clause alike. It is nullable where the schema column or
+     * its source is, because an unmatched row of a null-extended source reads it
+     * as {@code NULL}.
+     */
+    org.sqlcj.schema.Column selectedColumn(ItemAlias alias, ResolvedColumn resolved) {
+        org.sqlcj.schema.Column schemaColumn = resolved.column();
+
+        return new org.sqlcj.schema.Column(
+            selectedColumnName(alias, schemaColumn),
+            analyzer.sources.requireSupportedType(schemaColumn),
+            schemaColumn.nullable() || resolved.source().nullable(),
+            null,
+            schemaColumn.enumType(),
+            schemaColumn.array(),
+            schemaColumn.blankPadded(),
+            selectedColumnSqlName(alias, schemaColumn),
+            schemaColumn.domain(),
+            schemaColumn.override()
+        );
+    }
+
+    /**
      * Names a selected direct column after its explicit alias when the
      * projection declares one, so the alias reaches Java naming. The column's
      * type still comes from the schema column, and its nullability from the
      * schema column and its source.
      */
-    String selectedColumnName(ItemAlias alias, org.sqlcj.schema.Column schemaColumn) {
+    private String selectedColumnName(ItemAlias alias, org.sqlcj.schema.Column schemaColumn) {
         return alias == null
             ? schemaColumn.name()
             : alias.written();

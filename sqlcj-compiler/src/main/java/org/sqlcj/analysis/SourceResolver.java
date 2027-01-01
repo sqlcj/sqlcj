@@ -864,6 +864,7 @@ final class SourceResolver {
         }
 
         analyzer.requireNoTableCommand(parsedSql);
+        analyzer.requireNoWriteInWith(select, null);
 
         Schema schema = view.schema().withOverrides(reading.overrides());
         Analysis analysis = new Analysis(

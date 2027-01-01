@@ -49,6 +49,10 @@ The annotation says what the method returns:
 | `:exec` | A write without `RETURNING` | The number of affected rows, as an `int`. |
 | `:batchexec` | A write without `RETURNING` | One number for each element of the batch, as an `int[]`. |
 
+In a query with [writes inside `WITH`](supported-sql.md#writes-inside-with), the
+main statement after the `WITH` decides the annotation and the number of affected
+rows.
+
 [Result types](generated-code.md#result-types) says which type a row becomes.
 
 ## Comments
