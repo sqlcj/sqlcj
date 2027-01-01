@@ -29,6 +29,7 @@ import org.sqlcj.sql.StoredName;
 import org.sqlcj.type.TypeOverride;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -2118,19 +2119,28 @@ final class SourceResolver {
     /**
      * The failure of a reference that names a source and so reads its whole row,
      * which a source of one column is mostly named for that column's value.
+     *
+     * <p>{@code count(u)} counts every row of the source, so the message names a
+     * column that counts the same, which is one that is never null. Where the
+     * source has none, it names {@code count(*)} too, unless an outer join adds
+     * rows the source does not have.
      */
     private IllegalArgumentException wholeRow(ColumnRef reference, Source source, Scope scope) {
         List<org.sqlcj.schema.Column> columns = source.table().columns();
         String row = shown(reference, scope);
         String remedy = columns.stream()
             .filter(column -> column.type() != null)
-            .findFirst()
-            .map(column -> row + "." + shown(column.name(), column.sqlName()))
-            .map(
-                column -> columns.size() == 1
-                    ? "write its column " + column
-                    : "write one of its columns, such as " + column
-            )
+            .min(Comparator.comparing(org.sqlcj.schema.Column::nullable))
+            .map(column -> {
+                String name = row + "." + shown(column.name(), column.sqlName());
+                String written = columns.size() == 1
+                    ? "write its column " + name
+                    : "write one of its columns, such as " + name;
+
+                return column.nullable() && !source.nullable()
+                    ? written + ", or count(*) to count its rows"
+                    : written;
+            })
             .orElse("name a column of it with a cast");
 
         return new IllegalArgumentException(
@@ -2139,7 +2149,7 @@ final class SourceResolver {
     }
 
     /** One reference as the query can write it again, delimited where it must be. */
-    private String shown(ColumnRef reference, Scope scope) {
+    String shown(ColumnRef reference, Scope scope) {
         List<String> stored = reference.fields().stream()
             .filter(StringValue.class::isInstance)
             .map(field -> ((StringValue) field).sval())

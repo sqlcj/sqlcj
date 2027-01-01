@@ -31,6 +31,10 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 - `verify` accepts a parameter with two casts, such as `:body::text` and
   `:body::jsonb`, and a parameter compared with a `cidr` column. Before, it
   reported a wrong type, although the query worked.
+- The message for `count(u)`, where `u` is a table or a `WITH` query, no longer
+  suggests a column that changes the count.
+- The messages for `VALUES` inside `WITH`, and for `old` and `new` in
+  `RETURNING`, say what to write instead.
 
 ## 0.2.0 - 2026-12-31
 
