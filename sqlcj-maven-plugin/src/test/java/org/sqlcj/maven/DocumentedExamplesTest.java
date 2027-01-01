@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DocumentedExamplesTest {
 
     /** The last version on Maven Central. */
-    private static final String PUBLISHED_VERSION = "0.2.0";
+    private static final String PUBLISHED_VERSION = "0.3.0";
 
     private static final Path REPOSITORY = Path.of("..");
 
