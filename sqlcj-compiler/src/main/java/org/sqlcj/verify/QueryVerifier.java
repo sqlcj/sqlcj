@@ -141,7 +141,7 @@ public final class QueryVerifier {
 
         for (int position = 0; position < positions.size(); position++) {
             int index = positions.get(position) - 1;
-            QueryParameter parameter = query.parameters().get(index);
+            QueryParameter parameter = query.positionParameters().get(position);
             PostgresType type = type(
                 parameter.scalarTypeName(),
                 parameter.array(),
@@ -152,9 +152,17 @@ public final class QueryVerifier {
 
             // PostgreSQL counts the rows of a LIMIT and an OFFSET as a bigint,
             // which every Integer of the generated method fits.
-            boolean counted = parameter.rowCount() && type.equals(INTEGER) && expected.equals(BIGINT);
+            boolean counted = query.parameters().get(index).rowCount()
+                && type.equals(INTEGER)
+                && expected.equals(BIGINT);
 
-            if (!counted && !type.agreesWith(expected)) {
+            // PostgreSQL has no operators of its own for cidr, so it compares such
+            // a column as an inet, which every value of the parameter is.
+            boolean network = type.name().equals("cidr")
+                && expected.name().equals("inet")
+                && type.array() == expected.array();
+
+            if (!counted && !network && !type.agreesWith(expected)) {
                 findings.add(
                     "parameter %s is %s in sqlcj, but %s in PostgreSQL"
                         .formatted(query.placeholders().get(index), type, expected)

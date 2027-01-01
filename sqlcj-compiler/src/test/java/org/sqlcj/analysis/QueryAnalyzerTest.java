@@ -7180,7 +7180,15 @@ class QueryAnalyzerTest {
         quoteCharacter = '"',
         value = {
             "SELECT n FROM unnest(ARRAY[1, 2]::integer[]) AS n(v)"
-                + "|'n' names a source and not a column; write its column n.v",
+                + "|'n' names a source and not a column; write its column n.v,"
+                + " or count(*) to count its rows",
+            "WITH i AS (SELECT note FROM items) SELECT count(i) AS total FROM i"
+                + "|'i' names a source and not a column; write its column i.note,"
+                + " or count(*) to count its rows",
+            "WITH i AS (SELECT note, label FROM items) SELECT count(i) AS total FROM i"
+                + "|'i' names a source and not a column; write one of its columns, such as i.label",
+            "WITH i AS (SELECT note FROM items) SELECT count(i) AS total FROM items LEFT JOIN i ON true"
+                + "|'i' names a source and not a column; write its column i.note",
             "SELECT id FROM items i WHERE EXISTS (SELECT i)"
                 + "|'i' names a source and not a column; write one of its columns, such as i.id",
             "SELECT ctid FROM items"
@@ -11606,6 +11614,67 @@ class QueryAnalyzerTest {
             () -> analyzer.analyze(query, parsedSql, untypedSchema)
         )
             .getMessage();
+    }
+
+    /**
+     * Two uses of one placeholder may have different database types that one
+     * Java type holds. The executable SQL writes the type of a use that does not
+     * read the value as the first use binds it, and nothing else, so a query
+     * whose uses read it keeps its SQL.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "SELECT id FROM items WHERE note = :v OR document = :v"
+                + "|SELECT id FROM items WHERE note = ? OR document = ?::jsonb|TEXT, JSONB",
+            "SELECT id FROM items WHERE document = :v OR note = :v"
+                + "|SELECT id FROM items WHERE document = ? OR note = ?|JSONB, TEXT",
+            "SELECT id FROM items WHERE name = :v OR payload = :v OR document = :v"
+                + "|SELECT id FROM items WHERE name = ? OR payload = ?::json OR document = ?::jsonb"
+                + "|VARCHAR, JSON, JSONB",
+            "SELECT id FROM items WHERE :v::text = '' OR document = :v::jsonb"
+                + "|SELECT id FROM items WHERE ?::text = '' OR document = ?::jsonb|TEXT, JSONB",
+            "SELECT id FROM items WHERE note = :v OR handle = :v OR name = :v"
+                + "|SELECT id FROM items WHERE note = ? OR handle = ? OR name = ?|TEXT, CITEXT, VARCHAR"
+        }
+    )
+    void shouldWriteTheTypeOfAUseThatDoesNotReadTheBoundText(String sql, String executableSql, String types) {
+        QueryModel model = expressionModel(sql);
+
+        assertEquals(executableSql, model.executableSql());
+        assertEquals(1, model.parameters().size());
+        assertEquals(
+            List.of(types.split(", ")),
+            model.positionParameters().stream().map(parameter -> parameter.type().name()).toList()
+        );
+    }
+
+    /** The advice for a column of the row before a write delimits a name that needs it. */
+    @Test
+    void shouldDelimitTheNamesOfTheRowBeforeAWrite() {
+        Schema delimited = new Schema(
+            List.of(
+                new Table(
+                    "users",
+                    List.of(
+                        new Column("id", ColumnType.BIGINT, false),
+                        new Column("userName", ColumnType.TEXT, false)
+                    ),
+                    List.of()
+                )
+            )
+        );
+        String sql = "UPDATE users SET \"userName\" = $1 WHERE id = $2 RETURNING old.\"userName\"";
+
+        assertEquals(
+            "RETURNING old.\"userName\" needs a cast and an alias,"
+                + " such as (old.\"userName\")::<type> AS \"old_userName\"",
+            assertThrows(
+                UnsupportedOperationException.class,
+                () -> analyzer.analyze(new Query("Rename", QueryType.MANY, sql), PARSER.parse(sql), delimited)
+            ).getMessage()
+        );
     }
 
     /** The cast that the rejection of two conflicting types names resolves them. */
@@ -19201,7 +19270,14 @@ class QueryAnalyzerTest {
                 + " UPDATE users SET name = $1 WHERE id = $2"
                 + "|WITH RECURSIVE added writes rows, so it may not read itself.",
             "MANY|WITH rows AS (VALUES (1)) SELECT * FROM rows"
-                + "|Only SELECT, INSERT, UPDATE, and DELETE statements are supported.",
+                + "|VALUES in WITH is not supported; write its rows as SELECT statements,"
+                + " such as WITH rows AS (SELECT 1 AS id UNION ALL SELECT 2)",
+            "MANY|WITH RECURSIVE n(id) AS (VALUES (1) UNION ALL SELECT id + 1 FROM n WHERE id < 3) SELECT id FROM n"
+                + "|VALUES in WITH is not supported; write its rows as SELECT statements,"
+                + " such as WITH n AS (SELECT 1 AS id UNION ALL SELECT 2)",
+            "MANY|WITH \"My Rows\" AS (VALUES (1)) SELECT * FROM \"My Rows\""
+                + "|VALUES in WITH is not supported; write its rows as SELECT statements,"
+                + " such as WITH \"My Rows\" AS (SELECT 1 AS id UNION ALL SELECT 2)",
             "MANY|SELECT s.n FROM (SELECT id FROM users) AS s(n)"
                 + "|A column list on s is not supported; alias the columns in its SELECT instead.",
             "MANY|SELECT v.n FROM (VALUES (1), (2)) AS v(n)"
@@ -20496,28 +20572,32 @@ class QueryAnalyzerTest {
     }
 
     /**
-     * A returned wildcard names one of the write's sources, so an unknown
-     * qualifier, which the {@code old} and {@code new} row aliases of
-     * PostgreSQL 18 are among them, is rejected as any other unknown source
-     * qualifier is.
+     * PostgreSQL 18 returns the row before and after a write as {@code old} and
+     * {@code new}, which are no sources. A column of one takes its type from a
+     * cast, so the message names that cast.
      */
-    @Test
-    void shouldRejectAnUnknownReturningWildcardQualifier() {
-        String sql = "UPDATE users u SET name = $1 FROM profiles p"
-            + " WHERE p.user_id = u.id RETURNING old.*";
-
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = {
+            "UPDATE users SET name = $1 WHERE id = $2 RETURNING old.name AS previous"
+                + "|RETURNING old.name needs a cast and an alias, such as (old.name)::<type> AS old_name",
+            "UPDATE users u SET name = $1 FROM profiles p WHERE p.user_id = u.id RETURNING u.id, new.name"
+                + "|RETURNING new.name needs a cast and an alias, such as (new.name)::<type> AS new_name",
+            "UPDATE users u SET name = $1 FROM profiles p WHERE p.user_id = u.id RETURNING old.*"
+                + "|RETURNING old.* is not supported; return the columns of old by name."
+        }
+    )
+    void shouldSayWhatToWriteForTheRowBeforeOrAfterAWrite(String sql, String message) {
         Query query = new Query("RenameUsers", QueryType.MANY, sql);
         ParsedSql parsedSql = PARSER.parse(sql);
 
-        IllegalArgumentException exception = assertThrows(
-            IllegalArgumentException.class,
+        UnsupportedOperationException exception = assertThrows(
+            UnsupportedOperationException.class,
             () -> analyzer.analyze(query, parsedSql, joinSchema)
         );
 
-        assertEquals(
-            "Unknown source qualifier in query: old; the sources are u, p",
-            exception.getMessage()
-        );
+        assertEquals(message, exception.getMessage());
     }
 
     /**

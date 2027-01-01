@@ -18,6 +18,7 @@ import org.sqlcj.pgparser.nodes.ResTarget;
 import org.sqlcj.pgparser.nodes.ReturningClause;
 import org.sqlcj.pgparser.nodes.SelectStmt;
 import org.sqlcj.pgparser.nodes.SetOperation;
+import org.sqlcj.pgparser.nodes.StringValue;
 import org.sqlcj.pgparser.nodes.TypeCast;
 import org.sqlcj.pgparser.nodes.UpdateStmt;
 import org.sqlcj.schema.Schema;
@@ -75,6 +76,13 @@ final class WriteResolver {
      */
     private static final String OTHER_SOURCE_RETURNING_WILDCARD_REJECTION = """
         RETURNING %s.* is not supported; return the columns of %s by name.""";
+
+    /**
+     * The rejection of an uncast column of the row before or after the write,
+     * which PostgreSQL 18 returns under the names {@code old} and {@code new}.
+     */
+    private static final String RETURNED_ROW_COLUMN_REJECTION = """
+        RETURNING %1$s needs a cast and an alias, such as (%1$s)::<type> AS %2$s""";
 
     /**
      * The rejection of an {@code INSERT} whose rows come from neither
@@ -448,6 +456,8 @@ final class WriteResolver {
         ColumnRef returnedColumn = analyzer.sources.directColumn(expression);
 
         if (returnedColumn != null) {
+            requireSourceColumn(returnedColumn, Scope.of(scanned, sources));
+
             return returned(
                 analyzer.projectionResolver.selectedColumn(
                     alias,
@@ -483,6 +493,33 @@ final class WriteResolver {
                 scanned.writtenGroup(expression),
                 analyzer.projectionResolver.castOperand(expression, scanned),
                 analyzer.projectionResolver.hintAlias(alias)
+            )
+        );
+    }
+
+    /**
+     * Requires that a returned column is one of a source. The names of a query
+     * are checked before, so a qualifier that names no source is the row before
+     * or after the write, {@code old} or {@code new}, whose columns take their
+     * type from a cast.
+     */
+    private void requireSourceColumn(ColumnRef column, Scope scope) {
+        String qualifier = analyzer.sources.qualifier(column, scope);
+
+        if (qualifier == null || analyzer.sources.lookupSource(scope.sources(), qualifier).isPresent()) {
+            return;
+        }
+
+        String name = analyzer.sources.columnName(column, scope);
+        String stored = ((StringValue) column.fields().get(column.fields().size() - 1)).sval();
+
+        throw new UnsupportedOperationException(
+            RETURNED_ROW_COLUMN_REJECTION.formatted(
+                analyzer.sources.shown(column, scope),
+                NameChecker.shown(
+                    new NameScope.Name(qualifier + "_" + name, StoredName.of(qualifier) + "_" + stored),
+                    analyzer.sqlParser
+                )
             )
         );
     }
@@ -538,11 +575,13 @@ final class WriteResolver {
             return columns;
         }
 
-        Source source = analyzer.sources.findSource(sources, qualifier);
+        String source = analyzer.sources.lookupSource(sources, qualifier)
+            .map(Source::name)
+            .orElse(qualifier);
 
-        if (source != target) {
+        if (!source.equals(target.name())) {
             throw new UnsupportedOperationException(
-                OTHER_SOURCE_RETURNING_WILDCARD_REJECTION.formatted(source.name(), source.name())
+                OTHER_SOURCE_RETURNING_WILDCARD_REJECTION.formatted(source, source)
             );
         }
 
@@ -690,7 +729,7 @@ final class WriteResolver {
             org.sqlcj.schema.Column column = analyzer.sources.findColumn(table, target.name());
 
             if (target.indirection().isEmpty()) {
-                analyzer.placeholderResolver.resolveColumnValue(
+                analyzer.placeholderResolver.resolveAssignedValue(
                     row.items().get(index),
                     column,
                     placeholders,
@@ -849,7 +888,7 @@ final class WriteResolver {
         }
 
         if (target.indirection().isEmpty()) {
-            analyzer.placeholderResolver.resolveColumnValue(item, column, placeholders);
+            analyzer.placeholderResolver.resolveAssignedValue(item, column, placeholders, false);
         }
     }
 
@@ -891,7 +930,7 @@ final class WriteResolver {
             org.sqlcj.schema.Column column = analyzer.sources.findColumn(table, updateSet.name());
 
             if (updateSet.indirection().isEmpty()) {
-                analyzer.placeholderResolver.resolveColumnValue(
+                analyzer.placeholderResolver.resolveAssignedValue(
                     updateSet.val(),
                     column,
                     placeholders,

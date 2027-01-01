@@ -58,6 +58,14 @@ public final class QueryAnalyzer {
         Only SELECT, INSERT, UPDATE, and DELETE statements are supported.""";
 
     /**
+     * The rejection of a {@code WITH} item whose body is a {@code VALUES} list,
+     * which has no {@code SELECT} whose columns could take an alias.
+     */
+    private static final String VALUES_WITH_ITEM_REJECTION = """
+        VALUES in WITH is not supported; write its rows as SELECT statements, such as \
+        WITH %s AS (SELECT 1 AS id UNION ALL SELECT 2)""";
+
+    /**
      * The rejection of a projected item that names one result component with an
      * alias and writes none: an {@code unnest}, a JSON path that reads
      * {@code text}, a literal, a boolean expression, and every other expression
@@ -963,6 +971,13 @@ public final class QueryAnalyzer {
 
         SelectStmt body = requireSelectBody(withItem);
         String name = withItem.ctename();
+
+        if (writesValues(body)) {
+            throw new UnsupportedOperationException(
+                VALUES_WITH_ITEM_REJECTION.formatted(NameChecker.shown(new NameScope.Name(name, name), sqlParser))
+            );
+        }
+
         List<Node> columnList = withItem.aliascolnames();
 
         if (recursiveList && readsItselfRecursively(body, name, analysis)) {
@@ -1351,6 +1366,13 @@ public final class QueryAnalyzer {
             .toList();
     }
 
+    /** Reports whether a query, or one that its set operations combine, is a {@code VALUES} list. */
+    private static boolean writesValues(SelectStmt select) {
+        return select.op() == SetOperation.SETOP_NONE
+            ? !select.valuesLists().isEmpty()
+            : writesValues(select.larg()) || writesValues(select.rarg());
+    }
+
     /**
      * The {@code SELECT} one {@code WITH} item that writes no rows states. Every
      * other body is a statement this subset does not model.
@@ -1402,7 +1424,7 @@ public final class QueryAnalyzer {
 
         List<String> names = parsedSql.parameters().names();
 
-        List<QueryParameter> parameters = placeholderResolver.toParameters(occurrences, names);
+        List<QueryParameter> parameters = placeholderResolver.toParameters(occurrences, resolved.textLists(), names);
 
         return new QueryModel(
             query.name(),
@@ -1417,7 +1439,8 @@ public final class QueryAnalyzer {
             query.writtenSql(),
             query.line(),
             query.parameterRecord(),
-            toPlaceholders(parameters, names)
+            toPlaceholders(parameters, names),
+            toPositionParameters(occurrences, parameters)
         );
     }
 
@@ -1434,10 +1457,30 @@ public final class QueryAnalyzer {
     }
 
     /**
+     * The parameter of each binding position, which is the logical parameter
+     * itself unless the occurrence at that position has another database type.
+     */
+    private List<QueryParameter> toPositionParameters(
+        List<QueryParameter> occurrences,
+        List<QueryParameter> parameters
+    ) {
+        return occurrences.stream()
+            .map(occurrence -> {
+                QueryParameter parameter = parameters.get(occurrence.index() - 1);
+
+                return sqlTypeName(occurrence).equals(sqlTypeName(parameter))
+                    ? parameter
+                    : occurrence;
+            })
+            .toList();
+    }
+
+    /**
      * The JDBC-executable SQL of one analyzed query, which is the compiled SQL
      * with each wildcard this analysis expanded replaced by the columns it
      * selects and with {@code ::<type>} written directly after the {@code ?} of
-     * each occurrence typed from another occurrence of its parameter, so that
+     * each occurrence typed from another occurrence of its parameter, and of
+     * each one that does not read the value as its parameter binds it, so that
      * PostgreSQL reads the columns this analysis resolved and types the bound
      * value where the query itself states no type.
      *

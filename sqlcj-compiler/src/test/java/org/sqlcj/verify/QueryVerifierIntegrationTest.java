@@ -69,6 +69,16 @@ class QueryVerifierIntegrationTest {
             user_id INTEGER NOT NULL REFERENCES users (id),
             total   NUMERIC(10, 2)
         );
+        CREATE TABLE remarks
+        (
+            id      BIGINT PRIMARY KEY,
+            note    TEXT,
+            body    JSONB,
+            address INET,
+            network CIDR,
+            hosts   INET[],
+            labels  TEXT[]
+        );
         """;
 
     private static PostgreSQLContainer<?> postgres;
@@ -218,6 +228,37 @@ class QueryVerifierIntegrationTest {
                     UPDATE users SET name = $1, email = $2 WHERE id = $3;
                     """
             )
+        );
+    }
+
+    /**
+     * Each use of a parameter is compared as the type it has there, so a real
+     * difference at the second use is still reported.
+     */
+    @Test
+    void shouldCompareEachUseOfAParameter() throws Exception {
+        String queries = """
+            -- name: Clear :exec
+            UPDATE remarks SET body = (CASE WHEN :body::text <> '' THEN :body::jsonb ELSE body END) WHERE id = :id;
+            -- name: NoteFirst :many
+            SELECT id FROM remarks WHERE note = :value OR body = :value;
+            -- name: BodyFirst :many
+            SELECT id FROM remarks WHERE body = :value OR note = :value;
+            -- name: Lists :many
+            SELECT id FROM remarks WHERE note = ANY(:values) OR address = ANY(:values);
+            -- name: Assigned :exec
+            UPDATE remarks SET hosts = :hosts, labels = :hosts WHERE id = :id;
+            -- name: Networks :many
+            SELECT id FROM remarks WHERE network = :network OR network = ANY(:networks);
+            """;
+
+        assertEquals(List.of(), verify(SCHEMA, queries));
+        assertEquals(
+            List.of(
+                at("queries.sql", 3, "NoteFirst") + "parameter :value is text in sqlcj, but jsonb in PostgreSQL",
+                at("queries.sql", 5, "BodyFirst") + "parameter :value is text in sqlcj, but jsonb in PostgreSQL"
+            ),
+            verify(SCHEMA.replace("body    JSONB", "body    TEXT"), queries.replace("ELSE body", "ELSE NULL"))
         );
     }
 

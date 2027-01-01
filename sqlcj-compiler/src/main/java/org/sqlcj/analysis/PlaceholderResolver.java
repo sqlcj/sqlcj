@@ -99,6 +99,13 @@ final class PlaceholderResolver {
         ColumnType.BYTEA
     );
 
+    /** The types PostgreSQL reads a bound {@code varchar} or {@code text} as. */
+    private static final Set<ColumnType> CHARACTER_TYPES = Set.of(
+        ColumnType.TEXT,
+        ColumnType.VARCHAR,
+        ColumnType.CITEXT
+    );
+
     /** The operators that compare two values of one type. */
     private static final Set<String> COMPARISON_OPERATORS = Set.of("=", "<>", "<", "<=", ">", ">=");
 
@@ -327,13 +334,107 @@ final class PlaceholderResolver {
 
         requireReadableLiterals(analysis, occurrences, writtenTypes);
 
+        Map<Integer, QueryParameter> textLists = textLists(reported, placeholders, occurrences, firstTyped);
+
+        firstTyped.putAll(textLists);
+        writeDifferingTypes(reported, placeholders, occurrences, firstTyped, writtenTypes);
+
         for (int position = 0; position < reported.size(); position++) {
             if (reported.get(position).nullTested()) {
                 occurrences.set(position, occurrences.get(position).asNullable());
             }
         }
 
-        return new ResolvedOccurrences(occurrences, writtenTypes);
+        return new ResolvedOccurrences(occurrences, writtenTypes, textLists);
+    }
+
+    /**
+     * Adds each occurrence a clause typed differently from its parameter where
+     * PostgreSQL does not read the value as the parameter binds it, so that the
+     * executable SQL writes the occurrence's own type at it. Without that type,
+     * {@code body = :b} fails on every call where an earlier {@code note = :b}
+     * binds the value as {@code varchar}. An occurrence the query casts itself
+     * states its type already.
+     */
+    private void writeDifferingTypes(
+        List<PlaceholderOccurrence> reported,
+        Placeholders placeholders,
+        List<QueryParameter> occurrences,
+        Map<Integer, QueryParameter> bound,
+        List<Integer> writtenTypes
+    ) {
+        for (int position = 0; position < reported.size(); position++) {
+            QueryParameter occurrence = occurrences.get(position);
+
+            if (
+                reported.get(position).cast() == null
+                    && !writtenTypes.contains(position)
+                    && !readsBoundValue(
+                        bound.get(occurrence.index()),
+                        occurrence,
+                        placeholders.isAssigned(reported.get(position).placeholder())
+                    )
+            ) {
+                writtenTypes.add(position);
+            }
+        }
+
+        Collections.sort(writtenTypes);
+    }
+
+    /**
+     * Reports whether PostgreSQL reads the value one parameter binds at an
+     * occurrence of another type. Text bound as a character type is no value of
+     * a type such as {@code jsonb}, while a value of such a type is bound
+     * without a declared type, which the occurrence then states. An array is
+     * bound with its element type, which {@link #textLists} makes text where
+     * needed. A column of text takes an array of any type assigned to it.
+     */
+    private boolean readsBoundValue(QueryParameter parameter, QueryParameter occurrence, boolean assigned) {
+        boolean bindsText = CHARACTER_TYPES.contains(parameter.type());
+
+        if (bindsText == CHARACTER_TYPES.contains(occurrence.type())) {
+            return true;
+        }
+
+        return parameter.array()
+            ? !bindsText && assigned
+            : parameter.type().isUntypedText();
+    }
+
+    /**
+     * The occurrence each list is bound as where it is not the first one: a list
+     * of another type that an uncast occurrence reads as text. It is bound with
+     * its element type, and text becomes every other type as it was given, while
+     * an {@code inet} becomes the text {@code 10.0.0.1/32}.
+     *
+     * <p>PostgreSQL itself converts the list where the query casts every use, or
+     * assigns the list to a column of text, so the first use decides there, and
+     * the stored text stays the one it stores.
+     */
+    private Map<Integer, QueryParameter> textLists(
+        List<PlaceholderOccurrence> reported,
+        Placeholders placeholders,
+        List<QueryParameter> occurrences,
+        Map<Integer, QueryParameter> firstTyped
+    ) {
+        Map<Integer, QueryParameter> textLists = new LinkedHashMap<>();
+
+        for (int position = 0; position < reported.size(); position++) {
+            QueryParameter occurrence = occurrences.get(position);
+
+            if (
+                occurrence.array()
+                    && reported.get(position).cast() == null
+                    && !placeholders.isAssigned(reported.get(position).placeholder())
+                    && CHARACTER_TYPES.contains(occurrence.type())
+                    && !CHARACTER_TYPES.contains(firstTyped.get(occurrence.index()).type())
+            ) {
+                textLists.putIfAbsent(occurrence.index(), occurrence);
+            }
+        }
+
+        return textLists;
     }
 
     /**
@@ -775,13 +876,18 @@ final class PlaceholderResolver {
 
     /**
      * Retains one parameter per placeholder index in logical index order. A
-     * repeated index keeps the name and type of its first occurrence and is
+     * repeated index keeps the name and type of its first occurrence, except
+     * that a list takes the type {@link #textLists} binds it as, and is
      * accepted only when every occurrence resolves to the same Java type. It is
      * nullable when any of its occurrences is, because a {@code null} argument
      * is bound at every position of the index and one position giving it a
      * meaning is enough, and it counts rows when any of its occurrences does.
      */
-    List<QueryParameter> toParameters(List<QueryParameter> occurrences, List<String> names) {
+    List<QueryParameter> toParameters(
+        List<QueryParameter> occurrences,
+        Map<Integer, QueryParameter> textLists,
+        List<String> names
+    ) {
         Map<Integer, QueryParameter> parametersByIndex = new LinkedHashMap<>();
 
         for (QueryParameter occurrence : occurrences) {
@@ -801,6 +907,13 @@ final class PlaceholderResolver {
                 parametersByIndex.put(parameter.index(), parameter);
             }
         }
+
+        textLists.forEach(
+            (index, occurrence) -> parametersByIndex.computeIfPresent(
+                index,
+                (key, parameter) -> parameter.asTypeOf(occurrence)
+            )
+        );
 
         List<QueryParameter> parameters = parametersByIndex.values().stream()
             .sorted(Comparator.comparingInt(QueryParameter::index))
@@ -2066,6 +2179,22 @@ final class PlaceholderResolver {
         if (cast != null) {
             addCastParameter(cast, column.name(), placeholders, nullable);
         }
+    }
+
+    /** Resolves one value a write assigns to a column, by {@link #resolveColumnValue}. */
+    void resolveAssignedValue(
+        Node value,
+        org.sqlcj.schema.Column column,
+        Placeholders placeholders,
+        boolean nullable
+    ) {
+        Placeholder placeholder = placeholders.of(value);
+
+        if (placeholder != null) {
+            placeholders.recordAssigned(placeholder);
+        }
+
+        resolveColumnValue(value, column, placeholders, nullable);
     }
 
     /**

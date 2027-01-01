@@ -12,9 +12,11 @@ import org.sqlcj.sql.ScannedQuery;
 import org.sqlcj.sql.SqlTokens;
 import org.sqlcj.type.TypeOverride;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The compiled placeholders of one query and the parameter occurrences its
@@ -61,6 +63,13 @@ final class Placeholders {
      * are read in that order.
      */
     private final Map<Integer, QueryParameter> arrayElementOccurrences = new LinkedHashMap<>();
+
+    /**
+     * Where each placeholder stands that is itself the value a write assigns to
+     * a column, which PostgreSQL converts to the column's type more freely than
+     * the operand of a comparison.
+     */
+    private final Set<Integer> assignedValues = new HashSet<>();
 
     Placeholders(
         List<String> names,
@@ -199,6 +208,16 @@ final class Placeholders {
                 "Placeholder %s was typed twice.".formatted(placeholder.spelled())
             );
         }
+    }
+
+    /** Records that a write assigns one placeholder to a column. */
+    void recordAssigned(Placeholder placeholder) {
+        assignedValues.add(placeholder.location());
+    }
+
+    /** Reports whether a write assigns one placeholder to a column. */
+    boolean isAssigned(ParamRef placeholder) {
+        return assignedValues.contains(placeholder.location());
     }
 
     /**
