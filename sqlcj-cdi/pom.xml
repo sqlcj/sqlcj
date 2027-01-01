@@ -17,7 +17,7 @@
 
     <properties>
         <spotless.java.config>${project.basedir}/../config/eclipse-java-formatter.xml</spotless.java.config>
-        <cdi.version>4.1.0</cdi.version>
+        <cdi.version>5.0.0</cdi.version>
         <weld.version>6.0.4.Final</weld.version>
     </properties>
 
