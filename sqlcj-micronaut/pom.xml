@@ -23,7 +23,7 @@
             whose classes it uses are the same in 5. The module's own tests run
             on 4, and the project sqlcj-maven-plugin/src/it/micronaut on 5.
         -->
-        <micronaut.version>4.10.38</micronaut.version>
+        <micronaut.version>5.3.3</micronaut.version>
     </properties>
 
     <dependencies>
