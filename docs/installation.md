@@ -65,8 +65,12 @@ See [Requirements](index.md#requirements) for the versions you need.
 
 ## Gradle
 
-1. In `build.gradle.kts`, add the plugin to the `plugins` block. Gradle loads it
-    from the [Gradle Plugin Portal](https://plugins.gradle.org/plugin/org.sqlcj):
+The build file is `build.gradle.kts` in Kotlin and `build.gradle` in Groovy.
+
+1. Add the plugin to the `plugins` block. Gradle loads it from the
+    [Gradle Plugin Portal](https://plugins.gradle.org/plugin/org.sqlcj).
+
+    In `build.gradle.kts`:
 
     <!-- example: sqlcj-gradle-plugin/src/it/gradle-check/build.gradle.kts -->
 
@@ -74,7 +78,16 @@ See [Requirements](index.md#requirements) for the versions you need.
     id("org.sqlcj") version "0.2.0"
     ```
 
-2. Add Maven Central, where the libraries come from:
+    In `build.gradle`:
+
+    <!-- example: sqlcj-gradle-plugin/src/it/gradle-check-groovy/build.gradle -->
+
+    ```groovy
+    id 'org.sqlcj' version '0.2.0'
+    ```
+
+2. Add Maven Central, where the libraries come from. This block is the same in
+    both files:
 
     ```kotlin
     repositories {
@@ -82,7 +95,9 @@ See [Requirements](index.md#requirements) for the versions you need.
     }
     ```
 
-3. Add the sqlcj runtime and the PostgreSQL driver:
+3. Add the sqlcj runtime and the PostgreSQL driver.
+
+    In `build.gradle.kts`:
 
     <!-- example: sqlcj-gradle-plugin/src/it/gradle-check/build.gradle.kts -->
 
@@ -90,6 +105,17 @@ See [Requirements](index.md#requirements) for the versions you need.
     dependencies {
         implementation("org.sqlcj:sqlcj-runtime:0.2.0")
         implementation("org.postgresql:postgresql:42.7.15")
+    }
+    ```
+
+    In `build.gradle`:
+
+    <!-- example: sqlcj-gradle-plugin/src/it/gradle-check-groovy/build.gradle -->
+
+    ```groovy
+    dependencies {
+        implementation 'org.sqlcj:sqlcj-runtime:0.2.0'
+        implementation 'org.postgresql:postgresql:42.7.15'
     }
     ```
 

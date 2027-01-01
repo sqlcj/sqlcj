@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * the builds run, so that neither changes without the other. An HTML comment
  * above a block, {@code <!-- example: path -->}, names the block's example file
  * from the repository's root. Only blank lines may stand between the two. The
- * projects are the invoker's and the Gradle plugin's check.
+ * projects are the invoker's and the Gradle plugin's checks.
  */
 class DocumentedExamplesTest {
 
@@ -42,6 +42,8 @@ class DocumentedExamplesTest {
     private static final String QUICKSTART = "sqlcj-maven-plugin/src/it/quickstart/";
 
     private static final String GRADLE_CHECK = "sqlcj-gradle-plugin/src/it/gradle-check/";
+
+    private static final String GROOVY_GRADLE_CHECK = "sqlcj-gradle-plugin/src/it/gradle-check-groovy/";
 
     /** What the Maven and the Gradle quickstart share. */
     private static final List<String> SHARED_FILES = List.of(
@@ -148,7 +150,7 @@ class DocumentedExamplesTest {
 
     /**
      * The lines of an example file, with the versions that its build fills in:
-     * the tokens of an invoker project, and the version the Gradle check takes
+     * the tokens of an invoker project, and the version the Gradle checks take
      * from a property.
      */
     private static List<String> example(String path) throws Exception {
@@ -168,6 +170,14 @@ class DocumentedExamplesTest {
 
                 line = line.replace("$sqlcjVersion", version)
                     .replace("id(\"org.sqlcj\")", "id(\"org.sqlcj\") version \"" + version + "\"");
+            } else if (path.equals(GROOVY_GRADLE_CHECK + "build.gradle")) {
+                String version = documentedValue("project.version");
+
+                // The page needs no double quotes, because it writes the version out.
+                line = line.replace(
+                    "\"org.sqlcj:sqlcj-runtime:$sqlcjVersion\"",
+                    "'org.sqlcj:sqlcj-runtime:" + version + "'"
+                ).replace("id 'org.sqlcj'", "id 'org.sqlcj' version '" + version + "'");
             }
 
             lines.add(line);
@@ -240,11 +250,11 @@ class DocumentedExamplesTest {
 
         /**
          * A Gradle block that declares repositories is the one exception,
-         * because the Gradle check restricts its own on purpose.
+         * because the Gradle checks restrict theirs on purpose.
          */
         boolean needsExample() {
             return List.of("sql", "yaml", "java", "xml").contains(language)
-                || language.equals("kotlin") && !text().contains("repositories {");
+                || List.of("kotlin", "groovy").contains(language) && !text().contains("repositories {");
         }
 
         String text() {

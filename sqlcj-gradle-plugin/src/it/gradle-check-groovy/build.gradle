@@ -1,0 +1,54 @@
+/*
+ * The project of '../gradle-check' with its build files in Groovy, which
+ * docs/installation.md and docs/quickstart.md show beside the Kotlin ones. The
+ * SQL, the configuration, and the Java files come from 'gradle-check': the
+ * build that runs this project copies them and replaces the Kotlin build
+ * files. 'gradle-check/build.gradle.kts' explains the version property and the
+ * restricted repositories.
+ */
+
+plugins {
+    id 'application'
+    id 'org.sqlcj'
+}
+
+repositories {
+    exclusiveContent {
+        forRepository { mavenLocal() }
+        filter { includeGroup 'org.sqlcj' }
+    }
+    mavenCentral()
+}
+
+def sqlcjVersion = providers.gradleProperty('sqlcjVersion').get()
+
+dependencies {
+    implementation "org.sqlcj:sqlcj-runtime:$sqlcjVersion"
+    implementation 'org.postgresql:postgresql:42.7.15'
+}
+
+application {
+    mainClass = 'com.example.app.App'
+}
+
+// What the test needs, which the page leaves out.
+dependencies {
+    testImplementation platform('org.junit:junit-bom:6.1.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testImplementation 'org.testcontainers:postgresql:1.21.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    // Required for the reason 'gradle-check/build.gradle.kts' gives.
+    constraints {
+        testImplementation 'org.apache.commons:commons-compress:1.28.0'
+    }
+}
+
+tasks.named('compileJava') {
+    options.release = 17
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}

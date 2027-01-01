@@ -19,13 +19,24 @@ Follow the part for [Maven](installation.md#maven) or
 [Gradle](installation.md#gradle). This page shows the `sqlcj.yaml` and the SQL
 files that those parts ask for.
 
-With Gradle, also add `application` to the `plugins` block, and name your main
-class:
+With Gradle, also add a line to the `plugins` block: `application` in Kotlin, or
+`id 'application'` in Groovy. Then name your main class.
+
+In `build.gradle.kts`:
 
 <!-- example: sqlcj-gradle-plugin/src/it/gradle-check/build.gradle.kts -->
 ```kotlin
 application {
     mainClass = "com.example.app.App"
+}
+```
+
+In `build.gradle`:
+
+<!-- example: sqlcj-gradle-plugin/src/it/gradle-check-groovy/build.gradle -->
+```groovy
+application {
+    mainClass = 'com.example.app.App'
 }
 ```
 

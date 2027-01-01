@@ -110,6 +110,9 @@ dependencies {
 
 The libraries come from Maven Central, so `repositories` needs `mavenCentral()`.
 
+A `build.gradle` in Groovy works too. [Installation](docs/installation.md#gradle)
+shows both.
+
 `gradle classes` now generates the code and compiles it.
 
 ### Spring Boot
