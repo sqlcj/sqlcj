@@ -26,7 +26,7 @@ See [Requirements](index.md#requirements) for the versions you need.
     <dependency>
         <groupId>org.sqlcj</groupId>
         <artifactId>sqlcj-runtime</artifactId>
-        <version>0.2.0</version>
+        <version>0.3.0</version>
     </dependency>
     <dependency>
         <groupId>org.postgresql</groupId>
@@ -44,7 +44,7 @@ See [Requirements](index.md#requirements) for the versions you need.
     <plugin>
         <groupId>org.sqlcj</groupId>
         <artifactId>sqlcj-maven-plugin</artifactId>
-        <version>0.2.0</version>
+        <version>0.3.0</version>
         <executions>
             <execution>
                 <goals>
@@ -75,7 +75,7 @@ The build file is `build.gradle.kts` in Kotlin and `build.gradle` in Groovy.
     <!-- example: sqlcj-gradle-plugin/src/it/gradle-check/build.gradle.kts -->
 
     ```kotlin
-    id("org.sqlcj") version "0.2.0"
+    id("org.sqlcj") version "0.3.0"
     ```
 
     In `build.gradle`:
@@ -83,7 +83,7 @@ The build file is `build.gradle.kts` in Kotlin and `build.gradle` in Groovy.
     <!-- example: sqlcj-gradle-plugin/src/it/gradle-check-groovy/build.gradle -->
 
     ```groovy
-    id 'org.sqlcj' version '0.2.0'
+    id 'org.sqlcj' version '0.3.0'
     ```
 
 2. Add Maven Central, where the libraries come from. This block is the same in
@@ -103,7 +103,7 @@ The build file is `build.gradle.kts` in Kotlin and `build.gradle` in Groovy.
 
     ```kotlin
     dependencies {
-        implementation("org.sqlcj:sqlcj-runtime:0.2.0")
+        implementation("org.sqlcj:sqlcj-runtime:0.3.0")
         implementation("org.postgresql:postgresql:42.7.15")
     }
     ```
@@ -114,7 +114,7 @@ The build file is `build.gradle.kts` in Kotlin and `build.gradle` in Groovy.
 
     ```groovy
     dependencies {
-        implementation 'org.sqlcj:sqlcj-runtime:0.2.0'
+        implementation 'org.sqlcj:sqlcj-runtime:0.3.0'
         implementation 'org.postgresql:postgresql:42.7.15'
     }
     ```
@@ -150,7 +150,7 @@ Your build sets the Spring Boot version, for example with
     <dependency>
         <groupId>org.sqlcj</groupId>
         <artifactId>sqlcj-bom</artifactId>
-        <version>0.2.0</version>
+        <version>0.3.0</version>
         <type>pom</type>
         <scope>import</scope>
     </dependency>
@@ -198,11 +198,11 @@ You need no build tool to generate the code.
 1. Write your [`sqlcj.yaml` and SQL files](quickstart.md#configure-sqlcj).
 
 2. Download
-    [sqlcj-compiler-0.2.0.jar](https://repo1.maven.org/maven2/org/sqlcj/sqlcj-compiler/0.2.0/sqlcj-compiler-0.2.0.jar)
+    [sqlcj-compiler-0.3.0.jar](https://repo1.maven.org/maven2/org/sqlcj/sqlcj-compiler/0.3.0/sqlcj-compiler-0.3.0.jar)
     into the directory that holds `sqlcj.yaml`, and run this there:
 
     ```bash
-    java -jar sqlcj-compiler-0.2.0.jar generate
+    java -jar sqlcj-compiler-0.3.0.jar generate
     ```
 
     [Command line](reference/commands.md#command-line) lists the other commands.

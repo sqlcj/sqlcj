@@ -12,7 +12,7 @@ body:
     attributes:
       label: sqlcj version
       description: The version printed by `java -jar sqlcj-compiler-<version>.jar version`, or the `sqlcj.version` or `sqlcjVersion` of your build.
-      placeholder: 0.2.0
+      placeholder: 0.3.0
     validations:
       required: true
   - type: dropdown

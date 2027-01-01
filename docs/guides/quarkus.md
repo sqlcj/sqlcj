@@ -13,16 +13,12 @@ dependencies:
 - in place of `sqlcj-runtime`, add `sqlcj-cdi`, which includes it
 - in place of the PostgreSQL driver, add the extension `quarkus-jdbc-postgresql`
 
-> [!NOTE]
-> `sqlcj-cdi` comes with sqlcj 0.3.0, which is not published yet. Version 0.2.0,
-> shown below, does not have it.
-
 <!-- example: sqlcj-maven-plugin/src/it/quarkus/pom.xml -->
 ```xml
 <dependency>
     <groupId>org.sqlcj</groupId>
     <artifactId>sqlcj-cdi</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
 </dependency>
 <dependency>
     <groupId>io.quarkus</groupId>

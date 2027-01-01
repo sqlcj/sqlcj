@@ -10,10 +10,6 @@ application and use them with `@Transactional`.
 First [install sqlcj](../installation.md) for your build. In place of
 `sqlcj-runtime`, add `sqlcj-micronaut`, which includes it.
 
-> [!NOTE]
-> `sqlcj-micronaut` comes with sqlcj 0.3.0, which is not published yet. Version
-> 0.2.0, shown below, does not have it.
-
 This page was tested with Micronaut 5.2.11 and Java 25, with Maven and with
 Gradle 9.6.1. `sqlcj-micronaut` needs Micronaut 4.0 or later. Micronaut 4 needs
 Java 17 or later, and Micronaut 5 needs Java 25 or later.
@@ -30,7 +26,7 @@ Java 17 or later, and Micronaut 5 needs Java 25 or later.
     <dependency>
         <groupId>org.sqlcj</groupId>
         <artifactId>sqlcj-micronaut</artifactId>
-        <version>0.2.0</version>
+        <version>0.3.0</version>
     </dependency>
     ```
 
@@ -59,7 +55,7 @@ Java 17 or later, and Micronaut 5 needs Java 25 or later.
         <path>
             <groupId>org.sqlcj</groupId>
             <artifactId>sqlcj-micronaut</artifactId>
-            <version>0.2.0</version>
+            <version>0.3.0</version>
         </path>
         <path>
             <groupId>io.micronaut.data</groupId>

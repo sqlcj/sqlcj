@@ -264,8 +264,7 @@ The package `org.sqlcj.runtime.type` also has:
 ## CDI extension
 
 `sqlcj-cdi` is for [Quarkus](../guides/quarkus.md) and
-[Jakarta EE](../guides/jakarta-ee.md). It comes with sqlcj 0.3.0, which is not
-published yet. It defines these beans:
+[Jakarta EE](../guides/jakarta-ee.md). It defines these beans:
 
 | Bean | What it is |
 | --- | --- |
@@ -313,8 +312,8 @@ UserRepository archive(@DataSource("archive") AgroalDataSource dataSource) {
 
 ## Micronaut module
 
-`sqlcj-micronaut` is for [Micronaut](../guides/micronaut.md). It comes with sqlcj
-0.3.0, which is not published yet. It defines these beans:
+`sqlcj-micronaut` is for [Micronaut](../guides/micronaut.md). It defines these
+beans:
 
 | Bean | What it is |
 | --- | --- |

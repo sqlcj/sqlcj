@@ -4,43 +4,50 @@ Every notable change to sqlcj is recorded here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.3.0 - 2027-01-01
 
 ### Added
 
 - `org.sqlcj:sqlcj-cdi` for Quarkus and Jakarta EE. It registers each generated
   repository that a bean injects, and one executor for them, so an application
   declares neither. See [CDI extension](docs/reference/runtime.md#cdi-extension).
+  ([#304](https://github.com/sqlcj/sqlcj/pull/304), [#305](https://github.com/sqlcj/sqlcj/pull/305))
 - `org.sqlcj:sqlcj-micronaut` for Micronaut. It makes each generated repository a
   bean while the application is compiled, and defines one executor for them, so
   an application declares neither. See
   [Micronaut module](docs/reference/runtime.md#micronaut-module).
+  ([#306](https://github.com/sqlcj/sqlcj/pull/306), [#314](https://github.com/sqlcj/sqlcj/pull/314))
 - Write inside `WITH`, as in
   `WITH archived AS (DELETE FROM users ... RETURNING id) INSERT INTO ...`, and
   read what `RETURNING` gives. One method runs the whole statement. See
   [Writes inside `WITH`](docs/reference/supported-sql.md#writes-inside-with).
+  ([#307](https://github.com/sqlcj/sqlcj/pull/307))
 
 ### Fixed
 
 - A `:batchexec` query works in a transaction of Open Liberty, where it always
   failed before. The server commits it with the rest of the transaction.
+  ([#303](https://github.com/sqlcj/sqlcj/pull/303))
 - One parameter for a text column and a `jsonb`, `json`, or network address
   column, as in `INSERT INTO docs (note, body) VALUES (:value, :value)`, works in
   any order. Before, the method always failed if the text column came first. The
   same holds for lists, as in `note = ANY(:values) OR address = ANY(:values)`.
+  ([#308](https://github.com/sqlcj/sqlcj/pull/308))
 - `verify` accepts a parameter with two casts, such as `:body::text` and
   `:body::jsonb`, and a parameter compared with a `cidr` column. Before, it
-  reported a wrong type, although the query worked.
+  reported a wrong type, although the query worked. ([#308](https://github.com/sqlcj/sqlcj/pull/308))
 - The message for `count(u)`, where `u` is a table or a `WITH` query, no longer
-  suggests a column that changes the count.
+  suggests a column that changes the count. ([#308](https://github.com/sqlcj/sqlcj/pull/308))
 - The messages for `VALUES` inside `WITH`, and for `old` and `new` in
-  `RETURNING`, say what to write instead.
-- With Gradle's `platform(...)`, the Spring Boot starter no longer raises the
-  application's Spring Boot version. Before, an application on 4.0 or 4.1 ran on
-  4.2.1.
-- With Gradle, the Spring Boot starter no longer adds H2 and JUnit to the
-  application. Before, an application without `spring.datasource.url` started
-  on an empty H2 database instead of failing.
+  `RETURNING`, say what to write instead. ([#308](https://github.com/sqlcj/sqlcj/pull/308))
+- **breaking:** With Gradle's `platform(...)`, the Spring Boot starter no longer
+  raises the application's Spring Boot version. Before, an application on 4.0 or
+  4.1 ran on 4.2.1. An application that states no Spring Boot version now gets
+  4.0.0 instead of 4.2.1, so state the version you want. ([#309](https://github.com/sqlcj/sqlcj/pull/309))
+- **breaking:** With Gradle, the Spring Boot starter no longer adds H2 and JUnit to
+  the application. Before, an application without `spring.datasource.url` started
+  on an empty H2 database instead of failing. If your application uses H2 or
+  JUnit, declare them yourself. ([#313](https://github.com/sqlcj/sqlcj/pull/313))
 
 ## 0.2.0 - 2026-12-31
 
