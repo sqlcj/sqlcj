@@ -784,7 +784,7 @@ class SqlcjPluginFunctionalTest {
 
                 %s
                 dependencies {
-                    implementation(platform("org.springframework.boot:spring-boot-dependencies:4.0.0"))
+                    implementation(platform("org.springframework.boot:spring-boot-dependencies:3.0.0"))
                     implementation(platform("org.sqlcj:sqlcj-bom:%s"))
                     implementation("org.springframework.boot:spring-boot-starter-web")
                     implementation("org.sqlcj:sqlcj-spring-boot-starter")
@@ -831,14 +831,14 @@ class SqlcjPluginFunctionalTest {
                 .toList();
 
             assertTrue(
-                modules.contains("org.springframework.boot:spring-boot-starter-jdbc:4.0.0"),
+                modules.contains("org.springframework.boot:spring-boot-starter-jdbc:3.0.0"),
                 result.getOutput()
             );
             assertEquals(
                 List.of(),
                 modules.stream()
                     .filter(module -> module.startsWith("org.springframework.boot:"))
-                    .filter(module -> !module.endsWith(":4.0.0"))
+                    .filter(module -> !module.endsWith(":3.0.0"))
                     .toList(),
                 classPath
             );

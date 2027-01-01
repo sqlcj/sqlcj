@@ -7,7 +7,6 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.AutoConfigurationPackage;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.builder.SpringApplicationBuilder;
-import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Bean;
@@ -90,7 +89,8 @@ class MissingGeneratedRepositoryFailureAnalyzerTest {
                 + "and there is none: the starter defines its own only over a single DataSource candidate, and "
                 + "none of the DataSource beans 'firstDataSource', 'secondDataSource' is primary.",
             "Mark the DataSource the generated repositories use @Primary, or declare every other DataSource "
-                + "with @Bean(defaultCandidate = false). See \"Several Databases\" in the sqlcj Spring guide."
+                + "with @Bean(defaultCandidate = false), which needs Spring Boot 3.4.4 or later. See \"Several "
+                + "Databases\" in the sqlcj Spring guide."
         );
     }
 
@@ -201,7 +201,7 @@ class MissingGeneratedRepositoryFailureAnalyzerTest {
     /** An application with two data sources of which none is primary. */
     @Configuration(proxyBeanMethods = false)
     @AutoConfigurationPackage(basePackageClasses = NotesRepository.class)
-    @ImportAutoConfiguration({ DataSourceAutoConfiguration.class, SqlcjAutoConfiguration.class })
+    @ImportAutoConfiguration(SqlcjAutoConfiguration.class)
     @Import(NotesConsumer.class)
     static class TwoDataSourceApplication {
 
@@ -219,9 +219,14 @@ class MissingGeneratedRepositoryFailureAnalyzerTest {
     /** An application with two executors of its own. */
     @Configuration(proxyBeanMethods = false)
     @AutoConfigurationPackage(basePackageClasses = NotesRepository.class)
-    @ImportAutoConfiguration({ DataSourceAutoConfiguration.class, SqlcjAutoConfiguration.class })
+    @ImportAutoConfiguration(SqlcjAutoConfiguration.class)
     @Import(NotesConsumer.class)
     static class TwoExecutorApplication {
+
+        @Bean
+        DataSource dataSource() {
+            return embeddedDataSource();
+        }
 
         @Bean
         QueryExecutor firstQueryExecutor(DataSource dataSource) {
@@ -240,17 +245,27 @@ class MissingGeneratedRepositoryFailureAnalyzerTest {
      */
     @Configuration(proxyBeanMethods = false)
     @AutoConfigurationPackage(basePackageClasses = NotesRepository.class)
-    @ImportAutoConfiguration({ DataSourceAutoConfiguration.class, SqlcjAutoConfiguration.class })
+    @ImportAutoConfiguration(SqlcjAutoConfiguration.class)
     @Import(OutsideConsumer.class)
     static class OutsideRepositoryApplication {
+
+        @Bean
+        DataSource dataSource() {
+            return embeddedDataSource();
+        }
     }
 
     /** An application that asks for a hand-written class without the marker. */
     @Configuration(proxyBeanMethods = false)
     @AutoConfigurationPackage(basePackageClasses = NotesRepository.class)
-    @ImportAutoConfiguration({ DataSourceAutoConfiguration.class, SqlcjAutoConfiguration.class })
+    @ImportAutoConfiguration(SqlcjAutoConfiguration.class)
     @Import(UnmarkedConsumer.class)
     static class UnmarkedApplication {
+
+        @Bean
+        DataSource dataSource() {
+            return embeddedDataSource();
+        }
     }
 
     /** The component whose constructor argument makes the startup fail. */

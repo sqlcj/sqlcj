@@ -130,7 +130,8 @@ final class MissingGeneratedRepositoryFailureAnalyzer
                 + "and there is none: the starter defines its own only over a single DataSource candidate, and "
                 + "none of the DataSource beans " + quoted(dataSources) + " is primary.",
             "Mark the DataSource the generated repositories use @Primary, or declare every other DataSource "
-                + "with @Bean(defaultCandidate = false). See \"Several Databases\" in the sqlcj Spring guide."
+                + "with @Bean(defaultCandidate = false), which needs Spring Boot 3.4.4 or later. See \"Several "
+                + "Databases\" in the sqlcj Spring guide."
         );
     }
 

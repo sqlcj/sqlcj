@@ -7,8 +7,8 @@ description: Inject the repositories that sqlcj generates into a Spring Boot app
 After this page, you can inject the generated repositories into your Spring Boot
 application and use them with `@Transactional`.
 
-First [install the starter](../installation.md#spring-boot). For Spring Boot 3,
-or Spring without Boot, see [Without the starter](#without-the-starter).
+First [install the starter](../installation.md#spring-boot). For Spring without
+Boot, see [Without the starter](#without-the-starter).
 
 ## Configure the database
 
@@ -147,8 +147,8 @@ public class SqlcjConfiguration {
   `org.sqlcj.spring.boot.autoconfigure`. Use the configuration above if you have
   the starter and
   [turned it off](../reference/runtime.md#when-the-starter-does-nothing).
-- In Spring Boot 3 or Spring without Boot, depend on `sqlcj-runtime` and
-  Spring's JDBC support instead, and return the `JdbcQueryExecutor` directly.
+- In Spring without Boot, depend on `sqlcj-runtime` and Spring's JDBC support
+  instead, and return the `JdbcQueryExecutor` directly.
   You then get the
   [exceptions of the runtime](../reference/runtime.md#exceptions). They name the
   constraint if you give the executor a

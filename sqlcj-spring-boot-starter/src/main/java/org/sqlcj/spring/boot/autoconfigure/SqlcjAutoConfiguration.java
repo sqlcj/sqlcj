@@ -4,7 +4,6 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnSingleCandidate;
-import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
@@ -47,8 +46,17 @@ import javax.sql.DataSource;
  * as a singleton built from the application's one {@code QueryExecutor} bean
  * definition, whether that is the executor above or the application's own, so
  * a repository is injected like any other bean.
+ *
+ * <p>It is ordered after Spring Boot's {@code DataSourceAutoConfiguration} by
+ * name, because Spring Boot 4 moved that class to another package. Spring Boot
+ * ignores the name its version does not have.
  */
-@AutoConfiguration(after = DataSourceAutoConfiguration.class)
+@AutoConfiguration(
+    afterName = {
+        "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration",
+        "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration"
+    }
+)
 public final class SqlcjAutoConfiguration {
 
     /**

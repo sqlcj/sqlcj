@@ -129,12 +129,18 @@ The build file is `build.gradle.kts` in Kotlin and `build.gradle` in Groovy.
 
 ## Spring Boot
 
-The starter needs Spring Boot 4. For an older version, see
-[Without the starter](guides/spring-boot.md#without-the-starter).
+The starter needs Spring Boot 3.0 or later. Spring Boot 3 needs sqlcj 0.4.0.
 
-Your build sets the Spring Boot version, for example with
-`spring-boot-starter-parent` in Maven or a platform of
-`spring-boot-dependencies` in Gradle. Without one, you get 4.0.0, the oldest.
+Your build must set the Spring Boot version for all of Spring Boot's modules:
+
+- **With Maven**, use `spring-boot-starter-parent` as the parent, or import the
+  BOM `spring-boot-dependencies`.
+- **With Gradle**, add `spring-boot-dependencies` as a platform.
+
+> [!WARNING]
+> A version on a single dependency, such as `spring-boot-starter-web`, is not
+> enough. The starter then brings parts of Spring Boot 3.0.0, and the application
+> fails at startup or starts without a `QueryExecutor`.
 
 1. Add the sqlcj plugin to your build, as for [Maven](#maven) or
     [Gradle](#gradle). Leave out the dependencies there, because the starter

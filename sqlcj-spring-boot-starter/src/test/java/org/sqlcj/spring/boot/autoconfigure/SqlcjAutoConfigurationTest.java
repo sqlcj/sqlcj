@@ -1,19 +1,23 @@
 package org.sqlcj.spring.boot.autoconfigure;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.support.AbstractBeanDefinition;
+import org.springframework.beans.factory.support.BeanDefinitionRegistry;
+import org.springframework.boot.SpringBootVersion;
 import org.springframework.boot.autoconfigure.AutoConfigurationPackage;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
-import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
-import org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
-import org.springframework.boot.transaction.autoconfigure.TransactionAutoConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.ImportBeanDefinitionRegistrar;
 import org.springframework.context.annotation.Primary;
+import org.springframework.core.type.AnnotationMetadata;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
@@ -24,6 +28,8 @@ import org.springframework.jdbc.support.SQLExceptionTranslator;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.ClassUtils;
+import org.springframework.util.ReflectionUtils;
 import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.sqlcj.runtime.QueryExecutor;
 import org.sqlcj.spring.boot.autoconfigure.outside.OutsideRepository;
@@ -31,6 +37,7 @@ import org.sqlcj.spring.boot.autoconfigure.repositories.NotesRepository;
 import org.sqlcj.spring.boot.autoconfigure.repositories.UnmarkedRepository;
 
 import javax.sql.DataSource;
+import java.lang.reflect.Method;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -62,11 +69,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * own executor wrapped in the starter's decorator raises Spring's exception
  * too, which is also the sample the Spring guide shows.
  *
- * <p>Two tests cover the configurations the Spring guide documents beside the
+ * <p>Three tests cover the configurations the documentation shows beside the
  * auto-configured one: a repository of a package outside the
- * auto-configuration packages registered with {@code @Import}, and an
- * application with a second, non-default-candidate database whose repository,
- * executor, and transaction manager are its own.
+ * auto-configuration packages registered with {@code @Import}, an application
+ * that declares every bean of two databases itself, and an application with a
+ * second, non-default-candidate database whose repository, executor, and
+ * transaction manager are its own.
+ *
+ * <p>The same source runs on every Spring Boot version the starter supports, so
+ * it names no class that Spring Boot 4 moved and no attribute that an older
+ * version lacks.
  *
  * <p>Every context runs on its own in-memory H2 database, so no test leaves
  * state behind.
@@ -85,16 +97,31 @@ class SqlcjAutoConfigurationTest {
 
     private static final String QUERY = "InsertNote";
 
+    private static final Class<?> DATA_SOURCE_AUTO_CONFIGURATION = relocated(
+        "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration",
+        "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration"
+    );
+
+    private static final Class<?> DATA_SOURCE_TRANSACTION_MANAGER_AUTO_CONFIGURATION = relocated(
+        "org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration",
+        "org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration"
+    );
+
+    private static final Class<?> TRANSACTION_AUTO_CONFIGURATION = relocated(
+        "org.springframework.boot.autoconfigure.transaction.TransactionAutoConfiguration",
+        "org.springframework.boot.transaction.autoconfigure.TransactionAutoConfiguration"
+    );
+
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
         .withConfiguration(
-            AutoConfigurations.of(DataSourceAutoConfiguration.class, SqlcjAutoConfiguration.class)
+            AutoConfigurations.of(DATA_SOURCE_AUTO_CONFIGURATION, SqlcjAutoConfiguration.class)
         );
 
     private final ApplicationContextRunner transactionalRunner = new ApplicationContextRunner()
         .withConfiguration(
             AutoConfigurations.of(
-                DataSourceAutoConfiguration.class,
-                DataSourceTransactionManagerAutoConfiguration.class,
+                DATA_SOURCE_AUTO_CONFIGURATION,
+                DATA_SOURCE_TRANSACTION_MANAGER_AUTO_CONFIGURATION,
                 SqlcjAutoConfiguration.class
             )
         );
@@ -103,9 +130,9 @@ class SqlcjAutoConfigurationTest {
     private final ApplicationContextRunner annotatedTransactionRunner = new ApplicationContextRunner()
         .withConfiguration(
             AutoConfigurations.of(
-                DataSourceAutoConfiguration.class,
-                DataSourceTransactionManagerAutoConfiguration.class,
-                TransactionAutoConfiguration.class,
+                DATA_SOURCE_AUTO_CONFIGURATION,
+                DATA_SOURCE_TRANSACTION_MANAGER_AUTO_CONFIGURATION,
+                TRANSACTION_AUTO_CONFIGURATION,
                 SqlcjAutoConfiguration.class
             )
         );
@@ -151,7 +178,8 @@ class SqlcjAutoConfigurationTest {
      * An application that wants its own executor translated wraps it in the
      * starter's decorator, as the Spring guide's Exceptions section shows, and
      * then a duplicate key raises Spring's {@code DuplicateKeyException} from
-     * that executor too.
+     * that executor too. Spring Boot 3.0.0 brings Spring Framework 6.0.2, whose
+     * translator raises the superclass.
      */
     @Test
     void translatesAnApplicationExecutorWrappedInTheDecorator() {
@@ -161,11 +189,17 @@ class SqlcjAutoConfigurationTest {
             QueryExecutor executor = context.getBean("applicationQueryExecutor", QueryExecutor.class);
             executor.execute(REPOSITORY, QUERY, INSERT_NOTE, List.of(1));
 
-            DuplicateKeyException failure = assertThrows(
-                DuplicateKeyException.class,
+            DataAccessException failure = assertThrows(
+                DataAccessException.class,
                 () -> executor.execute(REPOSITORY, QUERY, INSERT_NOTE, List.of(1))
             );
 
+            assertEquals(
+                "3.0.0".equals(SpringBootVersion.getVersion())
+                    ? DataIntegrityViolationException.class
+                    : DuplicateKeyException.class,
+                failure.getClass()
+            );
             assertTrue(
                 failure.getMessage().startsWith("Failed to execute query 'InsertNote' in NotesRepository"),
                 () -> "the message should begin with the runtime's: " + failure.getMessage()
@@ -379,7 +413,36 @@ class SqlcjAutoConfigurationTest {
         });
     }
 
+    /**
+     * An application that declares every bean of both databases needs no
+     * default candidate, so this way works on every Spring Boot version.
+     */
     @Test
+    void keepsEachDatabaseDeclaredByTheApplicationToItsOwnTransaction() {
+        annotatedTransactionRunner.withUserConfiguration(DeclaredDatabasesConfiguration.class).run(context -> {
+            DataSource first = context.getBean("firstDataSource", DataSource.class);
+            DataSource second = context.getBean("secondDataSource", DataSource.class);
+            createNotes(first);
+            createNotes(second);
+
+            assertSame(
+                context.getBean("firstQueryExecutor"),
+                context.getBean(NotesRepository.class).executor()
+            );
+            assertSame(
+                context.getBean("secondQueryExecutor"),
+                context.getBean(OutsideRepository.class).executor()
+            );
+
+            assertSeparateTransactions(context.getBean(SeveralDatabasesService.class), first, second);
+        });
+    }
+
+    @Test
+    @EnabledIf(
+        value = "defaultCandidateSupported",
+        disabledReason = "Spring Framework before 6.2, which Spring Boot before 3.4 brings, has no defaultCandidate"
+    )
     void keepsEachDatabaseOfTheSeveralDatabasesConfigurationToItsOwnTransaction() {
         annotatedTransactionRunner.withUserConfiguration(SeveralDatabasesConfiguration.class).run(context -> {
             DataSource first = context.getBean(DataSource.class);
@@ -401,27 +464,7 @@ class SqlcjAutoConfigurationTest {
             assertSame(starterExecutor, context.getBean(NotesRepository.class).executor());
             assertSame(secondExecutor, context.getBean(OutsideRepository.class).executor());
 
-            SeveralDatabasesService service = context.getBean(SeveralDatabasesService.class);
-
-            service.writeToFirst(1);
-
-            assertEquals(List.of(1), noteIds(first));
-            assertEquals(List.of(), noteIds(second));
-
-            service.writeToSecond(2);
-
-            assertEquals(List.of(1), noteIds(first));
-            assertEquals(List.of(2), noteIds(second));
-
-            assertThrows(IllegalStateException.class, () -> service.writeToFirstAndFail(3));
-
-            assertEquals(List.of(1), noteIds(first));
-            assertEquals(List.of(2), noteIds(second));
-
-            assertThrows(IllegalStateException.class, () -> service.writeToSecondAndFail(4));
-
-            assertEquals(List.of(1), noteIds(first));
-            assertEquals(List.of(2), noteIds(second));
+            assertSeparateTransactions(context.getBean(SeveralDatabasesService.class), first, second);
         });
     }
 
@@ -445,6 +488,56 @@ class SqlcjAutoConfigurationTest {
                 assertTrue(context.getBeansOfType(QueryExecutor.class).isEmpty());
                 assertTrue(context.getBeansOfType(NotesRepository.class).isEmpty());
             });
+    }
+
+    /**
+     * Asserts that a write reaches its own database alone, and that a failing
+     * transaction of one database rolls back its write and leaves the other
+     * database as it was.
+     */
+    private static void assertSeparateTransactions(
+        SeveralDatabasesService service,
+        DataSource first,
+        DataSource second
+    ) throws SQLException {
+        service.writeToFirst(1);
+
+        assertEquals(List.of(1), noteIds(first));
+        assertEquals(List.of(), noteIds(second));
+
+        service.writeToSecond(2);
+
+        assertEquals(List.of(1), noteIds(first));
+        assertEquals(List.of(2), noteIds(second));
+
+        assertThrows(IllegalStateException.class, () -> service.writeToFirstAndFail(3));
+
+        assertEquals(List.of(1), noteIds(first));
+        assertEquals(List.of(2), noteIds(second));
+
+        assertThrows(IllegalStateException.class, () -> service.writeToSecondAndFail(4));
+
+        assertEquals(List.of(1), noteIds(first));
+        assertEquals(List.of(2), noteIds(second));
+    }
+
+    /** Loads the auto-configuration class by its name in Spring Boot 3 or 4. */
+    private static Class<?> relocated(String springBoot3Name, String springBoot4Name) {
+        ClassLoader classLoader = SqlcjAutoConfigurationTest.class.getClassLoader();
+
+        return ClassUtils.resolveClassName(
+            ClassUtils.isPresent(springBoot4Name, classLoader) ? springBoot4Name : springBoot3Name,
+            classLoader
+        );
+    }
+
+    /** Whether this Spring version knows the attribute {@code defaultCandidate}. */
+    static boolean defaultCandidateSupported() {
+        return setDefaultCandidate() != null;
+    }
+
+    private static Method setDefaultCandidate() {
+        return ReflectionUtils.findMethod(AbstractBeanDefinition.class, "setDefaultCandidate", boolean.class);
     }
 
     private static void createNotes(DataSource dataSource) throws SQLException {
@@ -624,19 +717,23 @@ class SqlcjAutoConfigurationTest {
      * {@code second}. Two executor definitions leave the starter registering
      * no repository, so the repository of the auto-configuration package is
      * imported and the second database's is declared over its own executor.
+     *
+     * <p>{@link SecondDatabaseIsNoDefaultCandidate} stands for
+     * {@code @Bean(defaultCandidate = false)} on the three beans, because the
+     * attribute does not compile against the oldest Spring Boot version.
      */
     @Configuration(proxyBeanMethods = false)
     @AutoConfigurationPackage(basePackageClasses = NotesRepository.class)
-    @Import(NotesRepository.class)
+    @Import({ NotesRepository.class, SecondDatabaseIsNoDefaultCandidate.class })
     static class SeveralDatabasesConfiguration {
 
-        @Bean(defaultCandidate = false)
+        @Bean
         @Qualifier("second")
         DataSource secondDataSource() {
             return embeddedDataSource();
         }
 
-        @Bean(defaultCandidate = false)
+        @Bean
         @Qualifier("second")
         QueryExecutor secondQueryExecutor(
             @Qualifier("second") DataSource dataSource
@@ -644,7 +741,7 @@ class SqlcjAutoConfigurationTest {
             return new JdbcQueryExecutor(new TransactionAwareDataSourceProxy(dataSource));
         }
 
-        @Bean(defaultCandidate = false)
+        @Bean
         @Qualifier("second")
         JdbcTransactionManager secondTransactionManager(
             @Qualifier("second") DataSource dataSource
@@ -662,6 +759,83 @@ class SqlcjAutoConfigurationTest {
         @Bean
         SeveralDatabasesService severalDatabasesService(NotesRepository first, OutsideRepository second) {
             return new SeveralDatabasesService(first, second);
+        }
+    }
+
+    /**
+     * Makes the second database's beans non-default candidates. Spring runs an
+     * imported registrar after it registered the {@code @Bean} methods of the
+     * importing class.
+     */
+    static class SecondDatabaseIsNoDefaultCandidate implements ImportBeanDefinitionRegistrar {
+
+        @Override
+        public void registerBeanDefinitions(AnnotationMetadata metadata, BeanDefinitionRegistry registry) {
+            for (String name : List.of("secondDataSource", "secondQueryExecutor", "secondTransactionManager")) {
+                ReflectionUtils.invokeMethod(setDefaultCandidate(), registry.getBeanDefinition(name), false);
+            }
+        }
+    }
+
+    /**
+     * An application that declares the data source, executor, transaction
+     * manager, and repository of both databases, each with its qualifier.
+     */
+    @Configuration(proxyBeanMethods = false)
+    @AutoConfigurationPackage(basePackageClasses = NotesRepository.class)
+    static class DeclaredDatabasesConfiguration {
+
+        @Bean
+        @Qualifier("first")
+        DataSource firstDataSource() {
+            return embeddedDataSource();
+        }
+
+        @Bean
+        @Qualifier("first")
+        QueryExecutor firstQueryExecutor(@Qualifier("first") DataSource dataSource) {
+            return new JdbcQueryExecutor(new TransactionAwareDataSourceProxy(dataSource));
+        }
+
+        @Bean
+        @Qualifier("first")
+        JdbcTransactionManager firstTransactionManager(@Qualifier("first") DataSource dataSource) {
+            return new JdbcTransactionManager(dataSource);
+        }
+
+        @Bean
+        @Qualifier("first")
+        NotesRepository firstNotesRepository(@Qualifier("first") QueryExecutor executor) {
+            return new NotesRepository(executor);
+        }
+
+        @Bean
+        @Qualifier("second")
+        DataSource secondDataSource() {
+            return embeddedDataSource();
+        }
+
+        @Bean
+        @Qualifier("second")
+        QueryExecutor secondQueryExecutor(@Qualifier("second") DataSource dataSource) {
+            return new JdbcQueryExecutor(new TransactionAwareDataSourceProxy(dataSource));
+        }
+
+        @Bean
+        @Qualifier("second")
+        JdbcTransactionManager secondTransactionManager(@Qualifier("second") DataSource dataSource) {
+            return new JdbcTransactionManager(dataSource);
+        }
+
+        @Bean
+        @Qualifier("second")
+        OutsideRepository secondOutsideRepository(@Qualifier("second") QueryExecutor executor) {
+            return new OutsideRepository(executor);
+        }
+
+        @Bean
+        DeclaredDatabasesService declaredDatabasesService(NotesRepository first, OutsideRepository second) {
+            return new DeclaredDatabasesService(first, second);
         }
     }
 
@@ -705,6 +879,29 @@ class SqlcjAutoConfigurationTest {
             second.executor().execute(REPOSITORY, QUERY, INSERT_NOTE, List.of(id));
 
             throw new IllegalStateException("the second database's transaction is rolled back");
+        }
+    }
+
+    /**
+     * The service of an application whose first database has a qualified
+     * transaction manager too.
+     */
+    public static class DeclaredDatabasesService extends SeveralDatabasesService {
+
+        DeclaredDatabasesService(NotesRepository first, OutsideRepository second) {
+            super(first, second);
+        }
+
+        @Override
+        @Transactional("first")
+        public void writeToFirst(int id) {
+            super.writeToFirst(id);
+        }
+
+        @Override
+        @Transactional("first")
+        public void writeToFirstAndFail(int id) {
+            super.writeToFirstAndFail(id);
         }
     }
 }

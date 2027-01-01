@@ -117,8 +117,10 @@ shows both.
 
 ### Spring Boot
 
-The starter needs Spring Boot 4. Import the versions of sqlcj under
-`<dependencyManagement>` and `<dependencies>`:
+The starter needs Spring Boot 3.0 or later. Spring Boot 3 needs sqlcj 0.4.0.
+
+Import the versions of sqlcj under `<dependencyManagement>` and
+`<dependencies>`:
 
 <!-- example: sqlcj-maven-plugin/src/it/spring-boot/pom.xml -->
 ```xml
