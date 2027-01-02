@@ -500,7 +500,10 @@ class QueryParserTest {
             "-- Name: PurgeUsers :exec",
             "--  name: PurgeUsers :exec",
             "-- name : PurgeUsers :exec",
-            "--name: CreateUser :one params"
+            "--name: CreateUser :one params",
+            "-- name PurgeUsers :exec",
+            "--name CreateUser :one params",
+            " -- NAME PurgeUsers :BatchExec"
         }
     )
     void rejectsALineThatIsAlmostAHeader(String header) {
@@ -530,6 +533,83 @@ class QueryParserTest {
             ),
             parsed.rejections()
         );
+    }
+
+    @Test
+    void rejectsAFirstHeaderWithoutItsColon() {
+        String source = """
+            -- name CreateUser :one
+            INSERT INTO users (name) VALUES (:name) RETURNING *;
+
+            -- name: ListUsers :many
+            SELECT * FROM users;
+            """;
+
+        ParsedQueries parsed = parser.parse(source);
+
+        assertEquals(List.of("ListUsers"), names(parsed));
+        assertEquals(
+            List.of(
+                new QueryRejection(
+                    1,
+                    "Invalid query header: -- name CreateUser :one; begin the line with '-- name:'"
+                )
+            ),
+            parsed.rejections()
+        );
+    }
+
+    @Test
+    void namesTheMissingAnnotation() {
+        String source = """
+            -- name: ListUsers :many
+            SELECT * FROM users;
+
+            -- name: FindUserByEmail
+            SELECT * FROM users WHERE email = :email;
+            """;
+
+        ParsedQueries parsed = parser.parse(source);
+
+        assertEquals(List.of("ListUsers"), names(parsed));
+        assertEquals(
+            List.of(
+                new QueryRejection(
+                    4,
+                    "Missing query annotation after 'FindUserByEmail'. "
+                        + "Use one of :one, :optional, :many, :exec, :batchexec"
+                )
+            ),
+            parsed.rejections()
+        );
+    }
+
+    @Test
+    void rejectsAHeaderWithoutAName() {
+        assertEquals(
+            List.of(new QueryRejection(1, "Invalid query header: -- name: :one")),
+            parser.parse("-- name: :one\nSELECT 1;\n").rejections()
+        );
+    }
+
+    /** A comment that begins with the word "name" but states no annotation stays a comment. */
+    @Test
+    void keepsACommentThatBeginsWithNameWithoutAColon() {
+        String source = """
+            -- name: FindUser :optional
+            -- name or :email
+            -- name matches :one user
+            SELECT * FROM users;
+            """;
+
+        ParsedQueries parsed = parser.parse(source);
+
+        assertEquals(List.of("FindUser"), names(parsed));
+        assertEquals(
+            List.of("name or :email", "name matches :one user"),
+            parsed.queries().get(0).comment()
+        );
+        assertEquals(List.of(), parsed.rejections());
     }
 
     /** A comment that only mentions a name stays a comment. */

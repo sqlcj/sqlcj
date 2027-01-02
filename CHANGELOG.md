@@ -13,6 +13,12 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **breaking:** A header without its colon, such as
+  `-- name FindUserByEmail :optional`, is an error. Before, the query below it was
+  ignored, or became part of the query above it. Begin the line with `-- name:`.
+- The message for a header without an annotation, such as
+  `-- name: FindUserByEmail`, says that the annotation is missing and lists the
+  five.
 - **breaking:** With the Spring Boot starter, your build must set the Spring Boot
   version with `spring-boot-starter-parent`, the BOM `spring-boot-dependencies`,
   or a Gradle platform. Before, an application on 4.x also worked with a version
