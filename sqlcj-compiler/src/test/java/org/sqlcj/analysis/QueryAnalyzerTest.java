@@ -37,6 +37,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -3560,6 +3561,149 @@ class QueryAnalyzerTest {
     )
     void shouldRejectUnsupportedArrayAggregateForm(String sql, String message) {
         assertEquals(message, aggregateRejection(sql));
+    }
+
+    /**
+     * The driver converts the elements of an array of one of these types by the
+     * name of its element type, which for a domain is the domain's own name.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        value = {
+            "SMALLINT, smallint",
+            "INTEGER, integer",
+            "BIGINT, bigint",
+            "\"NUMERIC(10,2)\", numeric",
+            "REAL, real",
+            "DOUBLE PRECISION, double precision",
+            "BOOLEAN, boolean",
+            "UUID, uuid",
+            "DATE, date",
+            "TIME, time",
+            "TIMESTAMP, timestamp",
+            "TIMESTAMPTZ, timestamptz"
+        },
+        quoteCharacter = '"'
+    )
+    void shouldRejectAnArrayAggregateOfADomainTheDriverCannotRead(String base, String cast) {
+        Schema domains = measureSchema(base);
+
+        assertEquals(
+            "array_agg(DISTINCT v ORDER BY v) is an array of the domain measure, which the PostgreSQL driver cannot"
+                + " read; cast it to an array of the base type, such as"
+                + " array_agg(DISTINCT v ORDER BY v)::" + cast + "[] AS a",
+            assertThrows(
+                UnsupportedOperationException.class,
+                () -> analyzeMany("SELECT array_agg(DISTINCT v ORDER BY v) AS a FROM items", domains)
+            ).getMessage()
+        );
+
+        assertTrue(
+            analyzeMany("SELECT array_agg(v)::" + cast + "[] AS a FROM items", domains).columns().get(0).array()
+        );
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "TEXT", "VARCHAR(20)", "CHAR(3)", "INET", "CIDR", "MACADDR", "MACADDR8", "INTERVAL" })
+    void shouldAcceptAnArrayAggregateOfADomainTheDriverReads(String base) {
+        assertTrue(
+            analyzeMany("SELECT array_agg(v) AS a FROM items", measureSchema(base)).columns().get(0).array()
+        );
+    }
+
+    /** Such an array is rejected where the statement returns it, with a cast that works there. */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '`',
+        value = {
+            "SELECT t.a FROM (SELECT array_agg(v) AS a FROM items) t;t.a::integer[] AS a",
+            "WITH t(b) AS (SELECT array_agg(v) FROM items) SELECT b AS c FROM t;b::integer[] AS c",
+            "SELECT vs FROM collected;vs::integer[] AS vs",
+            "SELECT * FROM collected;vs::integer[] AS vs",
+            "SELECT 1 AS one, c.* FROM collected c;vs::integer[] AS vs",
+            "SELECT coalesce(vs, '{}') AS c FROM collected;coalesce(vs, '{}')::integer[] AS c",
+            "SELECT (SELECT array_agg(v) FROM items) AS c;(SELECT array_agg(v) FROM items)::integer[] AS c",
+            "SELECT array_agg(v) AS a FROM items UNION ALL SELECT vs FROM collected;array_agg(v)::integer[] AS a",
+            "UPDATE items SET v = 1 FROM collected c RETURNING c.vs;c.vs::integer[] AS vs"
+        }
+    )
+    void shouldRejectAReturnedArrayOfADomain(String sql, String cast) {
+        String message = assertThrows(
+            UnsupportedOperationException.class,
+            () -> analyzeMany(sql, measureSchema("INTEGER"))
+        ).getMessage();
+
+        assertTrue(message.endsWith("such as " + cast), message);
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT cardinality(t.a) AS n FROM (SELECT array_agg(v) AS a FROM items) t",
+            "WITH s AS (SELECT array_agg(v) AS a FROM items) SELECT i.v FROM items i, s WHERE i.v = ANY (s.a)",
+            "SELECT t.a::integer[] AS a FROM (SELECT array_agg(v) AS a FROM items) t",
+            "SELECT n FROM collected",
+            "SELECT vs::integer[] AS vs, n FROM collected",
+            "SELECT array_agg(v)::integer[] AS a FROM items UNION ALL SELECT vs FROM collected",
+            "SELECT unnest(vs) AS v FROM collected"
+        }
+    )
+    void shouldAcceptAnArrayOfADomainThatIsNotReturned(String sql) {
+        assertDoesNotThrow(() -> analyzeMany(sql, measureSchema("INTEGER")));
+    }
+
+    /** PostgreSQL has no operator for an array of a domain and the array of the base type a parameter binds. */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '`',
+        value = {
+            "SELECT t.a = :v AS e FROM (SELECT array_agg(v) AS a FROM items) t; t.a",
+            "SELECT i.v FROM items i, (SELECT array_agg(v) AS a FROM items) t WHERE :v = t.a; t.a",
+            "WITH t AS (SELECT array_agg(v) AS a FROM items) SELECT a <> :v AS e FROM t; a",
+            "SELECT n FROM collected WHERE vs = :v; vs",
+            "SELECT n FROM collected WHERE vs IS DISTINCT FROM :v; vs",
+            "SELECT n FROM collected WHERE vs @> :v; vs",
+            "SELECT n FROM collected WHERE vs IN (:v, '{}'); vs",
+            "SELECT n FROM collected WHERE vs BETWEEN '{}' AND :v; vs",
+            "SELECT count(*) FROM collected HAVING max(vs) = :v; max(vs)"
+        }
+    )
+    void shouldRejectAParameterComparedWithAnArrayOfADomain(String sql, String array) {
+        for (String base : List.of("integer", "text")) {
+            assertEquals(
+                array + " is an array of the domain measure, which PostgreSQL does not compare with the array that :v"
+                    + " binds; cast both to an array of the base type, such as "
+                    + array + "::" + base + "[] and :v::" + base + "[]",
+                assertThrows(
+                    UnsupportedOperationException.class,
+                    () -> analyzeMany(sql, measureSchema(base))
+                ).getMessage()
+            );
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT n FROM collected WHERE vs::integer[] = :v::integer[]",
+            "SELECT i.v FROM items i, collected c WHERE i.v = ANY (c.vs)",
+            "SELECT n FROM collected WHERE :v = ANY (vs) AND :w <> ALL (vs)",
+            "SELECT cardinality(vs) AS c FROM collected WHERE n = :n",
+            "SELECT t.a = :v AS e FROM (SELECT array_agg(n) AS a FROM collected) t"
+        }
+    )
+    void shouldAcceptOtherUsesOfAnArrayOfADomain(String sql) {
+        assertDoesNotThrow(() -> analyzeMany(sql, measureSchema("INTEGER")));
+    }
+
+    private static Schema measureSchema(String base) {
+        return new DdlSchemaParser().parse(
+            new Schema(Schema.PUBLIC_NAMESPACE),
+            "CREATE DOMAIN measure AS " + base + "; CREATE TABLE items (v measure);"
+                + "CREATE VIEW collected AS SELECT array_agg(v) AS vs, count(*) AS n FROM items;"
+        );
     }
 
     private QueryModel analyzeMany(String sql, Schema analyzed) {

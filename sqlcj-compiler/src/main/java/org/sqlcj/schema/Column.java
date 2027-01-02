@@ -37,6 +37,10 @@ import org.sqlcj.type.TypeOverride;
  * configured column or its domain states, and {@code null} where neither does.
  * The override of its type is not recorded here; see
  * {@link Schema#override(Column)}.
+ *
+ * <p>{@code elementDomain} is the domain of the elements of an array that
+ * {@code array_agg} collects, and {@code null} for every other column. No column
+ * of a schema table has one.
  */
 public record Column(
     String name,
@@ -48,8 +52,37 @@ public record Column(
     boolean blankPadded,
     String sqlName,
     String domain,
-    TypeOverride override
+    TypeOverride override,
+    String elementDomain
 ) {
+
+    /** A column that collects no values of a domain. */
+    public Column(
+        String name,
+        ColumnType type,
+        boolean nullable,
+        String unsupportedType,
+        String enumType,
+        boolean array,
+        boolean blankPadded,
+        String sqlName,
+        String domain,
+        TypeOverride override
+    ) {
+        this(
+            name,
+            type,
+            nullable,
+            unsupportedType,
+            enumType,
+            array,
+            blankPadded,
+            sqlName,
+            domain,
+            override,
+            null
+        );
+    }
 
     /** A column of no domain, which no override of its own applies to. */
     public Column(
@@ -110,7 +143,8 @@ public record Column(
             blankPadded,
             sqlName,
             domain,
-            own
+            own,
+            elementDomain
         );
     }
 
@@ -126,7 +160,8 @@ public record Column(
             blankPadded,
             sqlName,
             domain,
-            override
+            override,
+            elementDomain
         );
     }
 

@@ -230,6 +230,22 @@ the top-level one.
 
 ### Arrays of a domain
 
-`array_agg` of a column whose domain is not a text type fails when you read the
-result, with or without an override. Cast the array to the base type, as in
-`array_agg(id)::bigint[] AS ids`. The override does not apply to it then.
+The PostgreSQL driver cannot read an array of a domain over a number, `boolean`,
+`uuid`, a date, a time, or a timestamp. sqlcj rejects a query that returns
+`array_agg` of a column with such a domain, also through a subquery or a view, and
+with or without an override. Cast the array to the base type:
+
+```sql
+SELECT array_agg(age)::integer[] AS ages
+FROM users;
+```
+
+- The override does not apply to the array then.
+- An array that the query does not return needs no cast, as in `WHERE age = ANY (ages)`.
+  Only a comparison with a parameter does, and the parameter needs it too, as in
+  `ages::integer[] = :ages::integer[]`. This holds for every domain, also over a
+  text type.
+- If `array_agg` collects a value that a subquery computes with `coalesce`,
+  `first_value`, a scalar subquery, or a `UNION`, or the column of a
+  `JOIN ... USING`, sqlcj does not know the domain. Write the cast there too.
+  Without it, the query is accepted and fails when you read the result.

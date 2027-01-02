@@ -891,7 +891,8 @@ final class SourceResolver {
                     column.blankPadded(),
                     column.sqlName(),
                     column.domain(),
-                    column.override()
+                    column.override(),
+                    column.elementDomain()
                 )
             )
             .toList();
@@ -1641,7 +1642,8 @@ final class SourceResolver {
             resolved.blankPadded(),
             leftColumn.sqlName(),
             null,
-            schema.commonOverride(leftColumn, right)
+            schema.commonOverride(leftColumn, right),
+            leftColumn.elementDomain()
         );
     }
 
@@ -2477,7 +2479,8 @@ final class SourceResolver {
                     column.blankPadded(),
                     column.sqlName(),
                     column.domain(),
-                    column.override()
+                    column.override(),
+                    column.elementDomain()
                 )
             )
             .toList();

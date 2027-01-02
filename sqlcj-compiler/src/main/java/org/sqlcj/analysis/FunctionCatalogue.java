@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -917,7 +918,7 @@ final class FunctionCatalogue {
 
         ResultType compared = comparedType(other.type());
 
-        if (type.equals(compared)) {
+        if (type.isSameAs(compared)) {
             return true;
         }
 
@@ -1084,7 +1085,7 @@ final class FunctionCatalogue {
 
         ResultType first = typed.get(0);
 
-        if (typed.stream().allMatch(first::equals)) {
+        if (typed.stream().allMatch(first::isSameAs)) {
             return first;
         }
 
@@ -1218,13 +1219,36 @@ final class FunctionCatalogue {
     /**
      * One type a catalogue call reports, written as a result column carries it:
      * the column type, the declared enum type it names, whether it is an array
-     * of that type, and whether its declared spelling is blank padded.
+     * of that type, whether its declared spelling is blank padded, and the domain
+     * of the elements that an {@code array_agg} collects.
      */
-    record ResultType(ColumnType type, String enumType, boolean array, boolean blankPadded) {
+    record ResultType(
+        ColumnType type,
+        String enumType,
+        boolean array,
+        boolean blankPadded,
+        String elementDomain
+    ) {
 
         /** One scalar type of no enum type and no blank-padded spelling. */
         ResultType(ColumnType type) {
             this(type, null, false, false);
+        }
+
+        /** One type that is no array of a domain. */
+        ResultType(ColumnType type, String enumType, boolean array, boolean blankPadded) {
+            this(type, enumType, array, blankPadded, null);
+        }
+
+        /**
+         * Reports whether two types are one type to this subset, which does not
+         * tell an array of a domain from an array of its base type.
+         */
+        private boolean isSameAs(ResultType other) {
+            return type == other.type
+                && Objects.equals(enumType, other.enumType)
+                && array == other.array
+                && blankPadded == other.blankPadded;
         }
     }
 

@@ -31,6 +31,11 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   one use and PostgreSQL cannot compare it at the other. Before, the query was
   accepted and failed on every call. The message says what to write. See
   [Parameter types](docs/reference/queries.md#parameter-types).
+- `check` and `generate` reject a query that returns `array_agg` of a column with a
+  domain over a type such as `integer`, which failed when the result was read. They
+  also reject a parameter that is compared with such an array, as in `ages = :ages`,
+  which failed on every call. The message shows the casts to write. See
+  [Arrays of a domain](docs/reference/postgresql-types.md#arrays-of-a-domain).
 - The message for a result without a known type shows the whole expression and a
   cast that works, also for `name COLLATE "C"`, `(u).name`, and
   `created_at AT TIME ZONE 'UTC'`.

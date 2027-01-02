@@ -163,7 +163,7 @@ final class WriteResolver {
 
         AnalyzedWrite analyzed = resolveWrite(write, analysis, List.of());
 
-        return analyzer.toQueryModel(
+        QueryModel model = analyzer.toQueryModel(
             query,
             analysis,
             analyzed.table(),
@@ -172,6 +172,16 @@ final class WriteResolver {
                 : analyzed.returned().resultColumns(),
             analyzed.rowTable()
         );
+
+        if (analyzed.returned() != null) {
+            analyzer.projectionResolver.requireReadableArrays(
+                returningClause(write).exprs(),
+                analyzed.returned().columns(),
+                parsedSql.scanned()
+            );
+        }
+
+        return model;
     }
 
     /**

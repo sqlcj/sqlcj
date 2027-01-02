@@ -359,7 +359,8 @@ final class SetOperationResolver {
                     resolved.blankPadded(),
                     first.sqlName(),
                     null,
-                    schema.commonOverride(first, column)
+                    schema.commonOverride(first, column),
+                    first.elementDomain()
                 )
             );
         }
@@ -620,7 +621,14 @@ final class SetOperationResolver {
      * array of either.
      */
     String sqlType(org.sqlcj.schema.Column column) {
-        String name = switch (column.type()) {
+        return column.array()
+            ? scalarSqlType(column) + "[]"
+            : scalarSqlType(column);
+    }
+
+    /** The type of one column, or of the elements of an array, as PostgreSQL spells it. */
+    String scalarSqlType(org.sqlcj.schema.Column column) {
+        return switch (column.type()) {
             case SMALLINT -> "smallint";
             case INTEGER -> "integer";
             case BIGINT -> "bigint";
@@ -648,10 +656,6 @@ final class SetOperationResolver {
             case INTERVAL -> "interval";
             case ENUM -> column.enumType();
         };
-
-        return column.array()
-            ? name + "[]"
-            : name;
     }
 
     /**
