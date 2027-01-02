@@ -1442,12 +1442,15 @@ public final class QueryAnalyzer {
         List<String> names = parsedSql.parameters().names();
 
         List<QueryParameter> parameters = placeholderResolver.toParameters(occurrences, resolved.textLists(), names);
+        String executableSql = toExecutableSql(parsedSql, resolved, analysis.wildcards(), analysis.schema().enums());
+
+        analysis.repeatedPlaceholders().requireNone();
 
         return new QueryModel(
             query.name(),
             query.type(),
             tableName,
-            toExecutableSql(parsedSql, resolved, analysis.wildcards(), analysis.schema().enums()),
+            executableSql,
             bindingParameterIndexes,
             columns,
             parameters,

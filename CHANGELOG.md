@@ -31,6 +31,12 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   one use and PostgreSQL cannot compare it at the other. Before, the query was
   accepted and failed on every call. The message says what to write. See
   [Parameter types](docs/reference/queries.md#parameter-types).
+- `check` and `generate` reject an expression with a parameter that is written
+  twice where PostgreSQL must see one value, as in
+  `SELECT date_trunc(:unit::text, created_at) ... GROUP BY date_trunc(:unit::text, created_at)`.
+  Before, the query was accepted and failed on every call, or returned a wrong
+  row with `ROLLUP`. The message says what to write, such as `GROUP BY 1`. See
+  [The same expression twice](docs/reference/queries.md#the-same-expression-twice).
 - `check` and `generate` reject a query that returns `array_agg` of a column with a
   domain over a type such as `integer`, which failed when the result was read. They
   also reject a parameter that is compared with such an array, as in `ages = :ages`,

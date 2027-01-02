@@ -95,6 +95,51 @@ query. With `$1`, they have the order of the numbers.
 `renameUser` above takes the name first, because `:name` comes before `:id`. If
 you write `SET name = $2 WHERE id = $1`, the ID comes first.
 
+### The same expression twice
+
+PostgreSQL reads each use of a parameter as a parameter of its own. If you group
+by an expression with a parameter and write the expression again, PostgreSQL
+sees two different expressions. Write the position instead:
+
+```sql
+-- name: CountUsersByPeriod :many
+SELECT date_trunc(:unit::text, created_at) AS period, count(*)
+FROM users
+GROUP BY 1
+ORDER BY 1;
+```
+
+- sqlcj rejects the second expression in `SELECT`, `HAVING`, `ORDER BY`, a
+  window, and `grouping(...)`. It also rejects it in `ORDER BY` with
+  `SELECT DISTINCT`, `DISTINCT ON`, or an aggregate such as
+  `string_agg(DISTINCT ...)`.
+- If you group by a value without a column, such as `:label::text`, and a grouping
+  set leaves it out, as with `ROLLUP`, sqlcj rejects the second one as a whole
+  result, as a whole item of `ORDER BY`, and as a whole item of `ORDER BY` or
+  `PARTITION BY` in a window. It always rejects it in `grouping(...)`. To sort by
+  such a value, use a subquery as in the next point: before version 18, PostgreSQL
+  ignores its position in `ORDER BY`.
+- Where a position does not work, as in `HAVING`, compute the value once in a
+  subquery:
+
+  ```sql
+  -- name: CountUsersByInitial :many
+  SELECT initial, count(*)
+  FROM (SELECT lower(left(name, :length::int))::text AS initial FROM users) u
+  GROUP BY initial
+  HAVING initial <> 'a';
+  ```
+
+- The expression may stay if you also group by its columns or by the primary key
+  of their table. With `GROUPING SETS` of which each writes the expression again, it
+  must be a position in every set.
+- The column that `USING` merges is the one of the left table, of the right table
+  for a `RIGHT JOIN`, and of neither for a `FULL JOIN`. Group by `users.id` if you
+  mean that primary key.
+- sqlcj does not look inside a function that it does not know, and not inside every
+  subquery, such as one in `SET name = (SELECT ...)`.
+  [`verify`](commands.md#verify) finds such a query.
+
 ## Parameter types
 
 A parameter gets its type from the place where you use it:

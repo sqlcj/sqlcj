@@ -1160,7 +1160,8 @@ final class PlaceholderResolver {
      * and the pagination parameters. Each join condition types its own
      * placeholders over its join group where its sources are resolved, and
      * binding order comes from the textual placeholder order the parser
-     * reported, not from the order the clauses are analyzed in.
+     * reported, not from the order the clauses are analyzed in. The level is also
+     * searched for {@link RepeatedPlaceholders}.
      */
     void resolveBindingParameters(
         SelectStmt plainSelect,
@@ -1184,6 +1185,8 @@ final class PlaceholderResolver {
         }
 
         resolvePaginationParameters(plainSelect, analysis.placeholders());
+
+        analysis.repeatedPlaceholders().find(analyzer, plainSelect, scope);
     }
 
     /**
