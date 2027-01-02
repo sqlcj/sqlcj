@@ -216,9 +216,9 @@ You need no build tool to generate the code.
 3. Compile the generated code together with your own. Your application needs
     three libraries from Maven Central on its class path:
 
-    - `org.sqlcj:sqlcj-runtime`
-    - `org.jspecify:jspecify`
-    - the PostgreSQL driver, `org.postgresql:postgresql`
+    - `org.sqlcj:sqlcj-runtime:0.3.0`
+    - `org.jspecify:jspecify:1.0.1`
+    - the PostgreSQL driver, `org.postgresql:postgresql:42.7.15`
 
 4. Create a repository from your `DataSource`:
 
