@@ -12,6 +12,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class QueryParserTest {
 
+    private static final String WITHOUT_HEADER = "This SQL has no header; "
+        + "write one above it, such as '-- name: FindUser :one'";
+
     private final QueryParser parser = new QueryParser();
 
     /** The names of the accepted queries, in order. */
@@ -458,16 +461,118 @@ class QueryParserTest {
         );
     }
 
+    /** A file of comments alone states no query, and is no mistake. */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "",
+            "\n  \n",
+            "-- The queries of the users.\n",
+            "/* The queries\n   of the users. */\n  -- None yet: -- name\n",
+            "/*\n-- name: FindUser :one\nSELECT 1;\n*/\n"
+        }
+    )
+    void acceptsASourceOfCommentsAlone(String source) {
+        ParsedQueries parsed = parser.parse(source);
+
+        assertEquals(List.of(), parsed.queries());
+        assertEquals(List.of(), parsed.rejections());
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "SELECT * FROM users;",
+            "SET search_path TO app;",
+            "/* name: ListUsers :many */ SELECT * FROM users;",
+            ";"
+        }
+    )
+    void rejectsSqlWithoutAHeader(String sql) {
+        List<QueryRejection> expected = List.of(new QueryRejection(3, WITHOUT_HEADER));
+
+        String alone = "-- All users, café.\n-- nmae: ListUsers :many\n" + sql + "\n";
+        String beforeAHeader = alone + "-- name: CountUsers :one\nSELECT count(*) AS total FROM users;\n";
+
+        assertEquals(expected, parser.parse(alone).rejections());
+        assertEquals(List.of(), parser.parse(alone).queries());
+        assertEquals(expected, parser.parse(beforeAHeader).rejections());
+        assertEquals(List.of("CountUsers"), names(parser.parse(beforeAHeader)));
+    }
+
     @Test
-    void returnsEmptyListWhenNoQueriesExist() {
-        String source = """
-            SELECT *
-            FROM users;
-            """;
+    void rejectsSqlWithoutAHeaderBeforeAHeaderItCannotRead() {
+        assertEquals(
+            List.of(
+                new QueryRejection(1, WITHOUT_HEADER),
+                new QueryRejection(2, "Invalid query header: -- name:")
+            ),
+            parser.parse("SELECT 1;\n-- name:\nSELECT 2;\n").rejections()
+        );
+    }
 
-        List<Query> queries = parser.parse(source).queries();
+    @Test
+    void rejectsACommentBeforeTheFirstHeaderThatDoesNotEnd() {
+        ParsedQueries parsed = parser.parse("""
+            -- Users
 
-        assertTrue(queries.isEmpty());
+            /* The users.
+            -- name: ListUsers :many
+            SELECT * FROM users;
+            """);
+
+        assertEquals(
+            List.of(
+                new QueryRejection(
+                    3,
+                    "The text before the first header is no comment: "
+                        + "unterminated /* comment at or near \"/* The users.\""
+                )
+            ),
+            parsed.rejections()
+        );
+    }
+
+    /** A query inside a block comment is commented out, wherever the comment stands. */
+    @Test
+    void ignoresAHeaderInsideABlockComment() {
+        ParsedQueries parsed = parser.parse("""
+            /* Later, /* perhaps */
+            -- name: Old :many
+            SELECT name FROM users;
+            */
+            -- name: ListUsers :many
+            SELECT id FROM users;
+            /*
+            -- name: Older :many
+            --name: Oldest :many
+            SELECT email FROM users;
+            */
+
+            -- name: FindUser :optional
+            SELECT '/*' AS mark FROM users WHERE id = :id;
+
+            -- name: DeleteUser :exec
+            DELETE FROM users WHERE name <> '*/' AND id = :id;
+            """);
+
+        assertEquals(List.of("ListUsers", "FindUser", "DeleteUser"), names(parsed));
+        assertEquals(List.of(5, 13, 16), parsed.queries().stream().map(Query::line).toList());
+        assertEquals(List.of(), parsed.rejections());
+    }
+
+    /** One broken query does not hide the headers after it. */
+    @Test
+    void readsEveryHeaderOfASourceThatCannotBeScanned() {
+        ParsedQueries parsed = parser.parse("""
+            -- name: Broken :many
+            SELECT 'name /* FROM users;
+
+            -- name: ListUsers :many
+            SELECT id FROM users;
+            """);
+
+        assertEquals(List.of("Broken", "ListUsers"), names(parsed));
     }
 
     @Test

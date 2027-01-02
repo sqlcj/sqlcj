@@ -25,8 +25,11 @@ The header is `-- name:`, the query name, and an annotation. It must start at
 the beginning of the line. One option,
 [`params`](#one-record-for-all-parameters), may follow the annotation.
 
-- A query ends where the next header starts. Text before the first header is
-  ignored.
+- Every SQL statement needs a header. SQL without one is an error, also before
+  the first header, and sqlcj then writes no code.
+- A query ends where the next header starts.
+- A line that starts with `-- name:` is always a header. If its name or
+  annotation is missing or wrong, it is an error.
 - A line that is almost a header, such as `--name: FindUserByEmail :optional`,
   `-- name FindUserByEmail :optional`, or one with a space before `--`, is an
   error.
@@ -64,6 +67,17 @@ runs.
 
 The SQL that runs ends at the query's last `;`, so a comment after it does not
 run.
+
+Other comments can stand anywhere, also before the first header. To switch off a
+query, put it with its header into `/* ... */`:
+
+```sql
+/*
+-- name: ListUsers :many
+SELECT *
+FROM users;
+*/
+```
 
 ## Placeholders
 

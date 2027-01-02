@@ -80,6 +80,12 @@ public final class QueryParser {
      * it. A query is rejected by an unreadable header, an annotation sqlcj does
      * not parse, an option it does not parse or cannot honor, a header without
      * SQL, and a header that repeats the name of an earlier accepted query.
+     *
+     * <p>No SQL is skipped silently. SQL before the first header is rejected, and
+     * SQL below a header that is misspelled beyond recognition is a second
+     * statement of the query above it, which the analysis rejects. So a comment
+     * needs no guess whether it was meant as a header. A header inside a block
+     * comment is commented out.
      */
     public ParsedQueries parse(String source) {
         List<Query> queries = new ArrayList<>();
@@ -89,16 +95,21 @@ public final class QueryParser {
         QueryHeader currentHeader = null;
         int currentLine = 0;
         int lineNumber = 0;
+        boolean headerSeen = false;
         List<String> lines = new ArrayList<>();
+        Set<Integer> commentedLines = QueryComments.commentedLines(source);
 
         for (String line : source.lines().toList()) {
             lineNumber++;
 
-            if (line.startsWith(HEADER_PREFIX) || HEADER_SHAPE.matcher(line).matches()) {
+            if (!commentedLines.contains(lineNumber) && isHeader(line)) {
                 if (currentHeader != null) {
                     complete(queries, rejections, names, lines, currentHeader, currentLine);
+                } else if (!headerSeen) {
+                    rejectWithoutHeader(lines, rejections);
                 }
 
+                headerSeen = true;
                 lines.clear();
 
                 ParsedHeader parsed = parseHeader(line);
@@ -117,16 +128,32 @@ public final class QueryParser {
                 continue;
             }
 
-            if (currentHeader != null) {
+            if (currentHeader != null || !headerSeen) {
                 lines.add(line);
             }
         }
 
         if (currentHeader != null) {
             complete(queries, rejections, names, lines, currentHeader, currentLine);
+        } else if (!headerSeen) {
+            rejectWithoutHeader(lines, rejections);
         }
 
         return new ParsedQueries(queries, rejections);
+    }
+
+    /** Whether one line is a header, readable or not. */
+    private static boolean isHeader(String line) {
+        return line.startsWith(HEADER_PREFIX) || HEADER_SHAPE.matcher(line).matches();
+    }
+
+    /** Rejects the SQL that the lines before the first header hold, if any. */
+    private static void rejectWithoutHeader(List<String> lines, List<QueryRejection> rejections) {
+        QueryRejection rejection = QueryComments.withoutHeader(lines);
+
+        if (rejection != null) {
+            rejections.add(rejection);
+        }
     }
 
     /**
