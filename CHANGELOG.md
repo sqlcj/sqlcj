@@ -9,55 +9,63 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - The Spring Boot starter supports Spring Boot 3.0 and later, beside 4.x. See
-  [Spring Boot](docs/installation.md#spring-boot).
+  [Spring Boot](docs/installation.md#spring-boot). ([#318](https://github.com/sqlcj/sqlcj/pull/318))
 
 ### Changed
 
 - **breaking:** A header without its colon, such as
   `-- name FindUserByEmail :optional`, is an error. Before, the query below it was
   ignored, or became part of the query above it. Begin the line with `-- name:`.
+  ([#321](https://github.com/sqlcj/sqlcj/pull/321))
+- **breaking:** SQL without a header is an error, also before the first header.
+  Before, sqlcj ignored it, and a file without any header gave a repository
+  without methods. Write a header above each statement, and remove others, such
+  as `SET search_path`. Comments need no header. See
+  [Header](docs/reference/queries.md#header). ([#324](https://github.com/sqlcj/sqlcj/pull/324))
 - The message for a header without an annotation, such as
   `-- name: FindUserByEmail`, says that the annotation is missing and lists the
-  five.
+  five. ([#321](https://github.com/sqlcj/sqlcj/pull/321))
 - **breaking:** With the Spring Boot starter, your build must set the Spring Boot
   version with `spring-boot-starter-parent`, the BOM `spring-boot-dependencies`,
   or a Gradle platform. Before, an application on 4.x also worked with a version
   on its own Spring Boot dependencies alone. It now gets parts of Spring Boot
-  3.0.0, and fails at startup or starts without a `QueryExecutor`.
+  3.0.0, and fails at startup or starts without a `QueryExecutor`. ([#318](https://github.com/sqlcj/sqlcj/pull/318))
 - **breaking:** The column that a `FULL JOIN` with `USING` or `NATURAL` merges is
   nullable if it is nullable in either table. Before, it was so only if both were,
   and the method threw an exception for a row with `NULL`. Its type in the
   generated code is `@Nullable` now. See
-  [Column nullness](docs/reference/postgresql-types.md#column-nullness).
+  [Column nullness](docs/reference/postgresql-types.md#column-nullness). ([#320](https://github.com/sqlcj/sqlcj/pull/320))
 
 ### Fixed
 
+- A query inside `/* ... */` is commented out with its header. Before, sqlcj read
+  the header and reported syntax errors. ([#324](https://github.com/sqlcj/sqlcj/pull/324))
 - With the Spring Boot starter, an application that injects a generated
   repository from outside its own packages fails to start with a message that says
   so and names what to do. Before, an application with transactions got only
-  Spring Boot's general message about a missing bean.
+  Spring Boot's general message about a missing bean. ([#322](https://github.com/sqlcj/sqlcj/pull/322))
 - The starter's messages about a repository that is not a bean name sections that
   exist in the documentation. The one about a missing `DataSource` also says what
-  to do if `spring.datasource.*` is set already.
+  to do if `spring.datasource.*` is set already. ([#322](https://github.com/sqlcj/sqlcj/pull/322))
 - `check` and `generate` reject a comparison such as
   `host(address) = :ip OR address = :ip`, where the parameter takes its type from
   one use and PostgreSQL cannot compare it at the other. Before, the query was
   accepted and failed on every call. The message says what to write. See
-  [Parameter types](docs/reference/queries.md#parameter-types).
+  [Parameter types](docs/reference/queries.md#parameter-types). ([#319](https://github.com/sqlcj/sqlcj/pull/319))
 - `check` and `generate` reject an expression with a parameter that is written
   twice where PostgreSQL must see one value, as in
   `SELECT date_trunc(:unit::text, created_at) ... GROUP BY date_trunc(:unit::text, created_at)`.
   Before, the query was accepted and failed on every call, or returned a wrong
   row with `ROLLUP`. The message says what to write, such as `GROUP BY 1`. See
-  [The same expression twice](docs/reference/queries.md#the-same-expression-twice).
+  [The same expression twice](docs/reference/queries.md#the-same-expression-twice). ([#320](https://github.com/sqlcj/sqlcj/pull/320))
 - `check` and `generate` reject a query that returns `array_agg` of a column with a
   domain over a type such as `integer`, which failed when the result was read. They
   also reject a parameter that is compared with such an array, as in `ages = :ages`,
   which failed on every call. The message shows the casts to write. See
-  [Arrays of a domain](docs/reference/postgresql-types.md#arrays-of-a-domain).
+  [Arrays of a domain](docs/reference/postgresql-types.md#arrays-of-a-domain). ([#320](https://github.com/sqlcj/sqlcj/pull/320))
 - The message for a result without a known type shows the whole expression and a
   cast that works, also for `name COLLATE "C"`, `(u).name`, and
-  `created_at AT TIME ZONE 'UTC'`.
+  `created_at AT TIME ZONE 'UTC'`. ([#320](https://github.com/sqlcj/sqlcj/pull/320))
 
 ## 0.3.0 - 2027-01-01
 
