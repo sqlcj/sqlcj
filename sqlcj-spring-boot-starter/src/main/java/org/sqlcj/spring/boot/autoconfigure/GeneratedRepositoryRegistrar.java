@@ -5,6 +5,7 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.BeanFactoryAware;
+import org.springframework.beans.factory.BeanNameAware;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
@@ -52,22 +53,45 @@ import java.util.Objects;
  * registrar has been loaded, so both the executor count and what the
  * application already defines are judged on the complete set of bean
  * definitions.
+ *
+ * <p>It stores the packages it scans in its own bean definition, as
+ * {@link #PACKAGES_ATTRIBUTE}, for the
+ * {@link MissingGeneratedRepositoryFailureAnalyzer}.
  */
 @NullMarked
 final class GeneratedRepositoryRegistrar
-    implements BeanDefinitionRegistryPostProcessor, BeanFactoryAware, EnvironmentAware, ResourceLoaderAware {
+    implements
+    BeanDefinitionRegistryPostProcessor, BeanNameAware, BeanFactoryAware, EnvironmentAware, ResourceLoaderAware {
+
+    /**
+     * The attribute of the registrar's bean definition that holds the
+     * auto-configuration packages it scanned, as a {@code String[]}. It is
+     * absent when the registrar scanned none. The definition outlives a failed
+     * startup, after which the packages can no longer be read from Spring Boot:
+     * that creates a bean, which an application's transaction proxies prevent
+     * once its singletons are destroyed.
+     */
+    static final String PACKAGES_ATTRIBUTE = GeneratedRepositoryRegistrar.class.getName() + ".packages";
 
     /*
-     * The three collaborators arrive through the Aware callbacks, which the
-     * container runs before any bean factory post-processing, so each field is
-     * null only before the registrar is usable at all.
+     * The bean's name and its three collaborators arrive through the Aware
+     * callbacks, which the container runs before any bean factory
+     * post-processing, so each field is null only before the registrar is
+     * usable at all.
      */
+
+    private @Nullable String beanName;
 
     private @Nullable BeanFactory beanFactory;
 
     private @Nullable Environment environment;
 
     private @Nullable ResourceLoader resourceLoader;
+
+    @Override
+    public void setBeanName(String beanName) {
+        this.beanName = beanName;
+    }
 
     @Override
     public void setBeanFactory(BeanFactory beanFactory) throws BeansException {
@@ -95,6 +119,8 @@ final class GeneratedRepositoryRegistrar
             return;
         }
         List<String> packages = AutoConfigurationPackages.get(factory);
+        registry.getBeanDefinition(Objects.requireNonNull(beanName))
+            .setAttribute(PACKAGES_ATTRIBUTE, packages.toArray(String[]::new));
         ClassPathScanningCandidateComponentProvider scanner = markedRepositoryScanner();
         for (String basePackage : packages) {
             for (BeanDefinition candidate : scanner.findCandidateComponents(basePackage)) {

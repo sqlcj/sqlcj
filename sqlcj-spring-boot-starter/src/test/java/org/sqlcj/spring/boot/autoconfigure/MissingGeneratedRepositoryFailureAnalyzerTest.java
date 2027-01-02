@@ -12,8 +12,11 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.util.ClassUtils;
 import org.sqlcj.runtime.JdbcQueryExecutor;
 import org.sqlcj.runtime.QueryExecutor;
 import org.sqlcj.spring.boot.autoconfigure.outside.OutsideRepository;
@@ -33,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code QueryExecutor} because there is no {@code DataSource} bean, no
  * executor because several {@code DataSource} beans leave no single candidate,
  * several executors, and a repository package outside the auto-configuration
- * packages.
+ * packages, without and with Spring Boot's transactions.
  *
  * <p>A failure analyzer runs on a real startup failure alone — Spring Boot's
  * {@code ApplicationContextRunner} runs none — so every test starts a
@@ -70,7 +73,9 @@ class MissingGeneratedRepositoryFailureAnalyzerTest {
                 + "and there is none: the starter defines its own over the application's DataSource, and "
                 + "there is no DataSource bean.",
             "Configure a DataSource, for example with Spring Boot's spring.datasource.* properties, or "
-                + "define a QueryExecutor bean. See \"The executor\" in the sqlcj Spring guide."
+                + "define a QueryExecutor bean. If those properties are set already, set the Spring Boot version "
+                + "for all of Spring Boot's modules, with its parent, its BOM, or a Gradle platform. See \"Spring "
+                + "Boot\" on the sqlcj installation page."
         );
     }
 
@@ -90,7 +95,7 @@ class MissingGeneratedRepositoryFailureAnalyzerTest {
                 + "none of the DataSource beans 'firstDataSource', 'secondDataSource' is primary.",
             "Mark the DataSource the generated repositories use @Primary, or declare every other DataSource "
                 + "with @Bean(defaultCandidate = false), which needs Spring Boot 3.4.4 or later. See \"Several "
-                + "Databases\" in the sqlcj Spring guide."
+                + "databases\" in the sqlcj runtime reference."
         );
     }
 
@@ -108,7 +113,7 @@ class MissingGeneratedRepositoryFailureAnalyzerTest {
             NO_SINGLE_EXECUTOR + "and there are 2: 'firstQueryExecutor', 'secondQueryExecutor'.",
             "Define a single QueryExecutor bean, or register each generated repository over the QueryExecutor "
                 + "it uses, with @Import over the default one or a @Bean method over a qualified one. See "
-                + "\"Several Databases\" in the sqlcj Spring guide."
+                + "\"Several databases\" in the sqlcj runtime reference."
         );
     }
 
@@ -121,18 +126,25 @@ class MissingGeneratedRepositoryFailureAnalyzerTest {
                 .run()
         );
 
-        assertReported(
-            output,
-            OutsideConsumer.class,
-            OutsideRepository.class,
-            "The sqlcj starter registers only the generated repositories in the application's "
-                + "auto-configuration packages (org.sqlcj.spring.boot.autoconfigure.repositories), and this "
-                + "repository's package is org.sqlcj.spring.boot.autoconfigure.outside.",
-            "Register the repository with @Import(OutsideRepository.class) on a @Configuration class, or "
-                + "generate it under the application's packages by changing java.package in the sqlcj "
-                + "configuration. See \"A Generated Package Outside the Application's Packages\" in the sqlcj "
-                + "Spring guide."
+        assertOutsideReported(output);
+    }
+
+    /**
+     * Spring Boot's transaction proxies break the creation of any bean once the
+     * failed startup has destroyed the singletons, so the report must not need
+     * one.
+     */
+    @Test
+    void explainsAMissingRepositoryOutsideThePackagesOfATransactionalApplication(CapturedOutput output) {
+        assertThrows(
+            UnsatisfiedDependencyException.class,
+            () -> new SpringApplicationBuilder(
+                TransactionalOutsideRepositoryApplication.class,
+                transactionAutoConfiguration()
+            ).web(WebApplicationType.NONE).run()
         );
+
+        assertOutsideReported(output);
     }
 
     @Test
@@ -154,6 +166,21 @@ class MissingGeneratedRepositoryFailureAnalyzerTest {
         assertFalse(
             output.getAll().contains("The sqlcj starter"),
             () -> "the starter should explain nothing of an unmarked type: " + output.getAll()
+        );
+    }
+
+    /** Asserts the report of the repository outside the packages. */
+    private static void assertOutsideReported(CapturedOutput output) {
+        assertReported(
+            output,
+            OutsideConsumer.class,
+            OutsideRepository.class,
+            "The sqlcj starter registers only the generated repositories in the application's "
+                + "auto-configuration packages (org.sqlcj.spring.boot.autoconfigure.repositories), and this "
+                + "repository's package is org.sqlcj.spring.boot.autoconfigure.outside.",
+            "Register the repository with @Import(OutsideRepository.class) on a @Configuration class, or "
+                + "generate it under the application's packages by changing java.package in the sqlcj "
+                + "configuration. See \"When the starter does nothing\" in the sqlcj runtime reference."
         );
     }
 
@@ -180,6 +207,19 @@ class MissingGeneratedRepositoryFailureAnalyzerTest {
         assertFalse(
             output.getAll().contains(GENERIC_ACTION),
             () -> "the starter's report should replace Spring Boot's: " + output.getAll()
+        );
+    }
+
+    /** Loads the auto-configuration, which Spring Boot 4 moved to another package. */
+    private static Class<?> transactionAutoConfiguration() {
+        ClassLoader classLoader = MissingGeneratedRepositoryFailureAnalyzerTest.class.getClassLoader();
+        String springBoot4Name = "org.springframework.boot.transaction.autoconfigure.TransactionAutoConfiguration";
+
+        return ClassUtils.resolveClassName(
+            ClassUtils.isPresent(springBoot4Name, classLoader)
+                ? springBoot4Name
+                : "org.springframework.boot.autoconfigure.transaction.TransactionAutoConfiguration",
+            classLoader
         );
     }
 
@@ -252,6 +292,20 @@ class MissingGeneratedRepositoryFailureAnalyzerTest {
         @Bean
         DataSource dataSource() {
             return embeddedDataSource();
+        }
+    }
+
+    /**
+     * The same application with a transaction manager, over which Spring Boot's
+     * transaction auto-configuration applies.
+     */
+    @Configuration(proxyBeanMethods = false)
+    @Import(OutsideRepositoryApplication.class)
+    static class TransactionalOutsideRepositoryApplication {
+
+        @Bean
+        PlatformTransactionManager transactionManager(DataSource dataSource) {
+            return new DataSourceTransactionManager(dataSource);
         }
     }
 
