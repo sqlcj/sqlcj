@@ -3,9 +3,8 @@ package org.sqlcj.spring.boot.autoconfigure;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.BeanFactory;
-import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.NoSuchBeanDefinitionException;
-import org.springframework.boot.autoconfigure.AutoConfigurationPackages;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.diagnostics.FailureAnalysis;
 import org.springframework.boot.diagnostics.analyzer.AbstractInjectionFailureAnalyzer;
 import org.springframework.core.Ordered;
@@ -20,12 +19,14 @@ import java.util.stream.Collectors;
 /**
  * Explains a startup failure caused by a missing bean of a type sqlcj
  * generated, by naming the decision of the {@link GeneratedRepositoryRegistrar}
- * that left it unregistered and the fix the Spring guide documents.
+ * that left it unregistered and the fix the documentation names.
  *
  * <p>Spring Boot builds it from the starter's {@code META-INF/spring.factories}
  * once a refresh has failed, passing the failed context's bean factory, whose
  * bean definitions outlive that failure. The registrar's decisions are
- * therefore read from the same definitions the registrar itself read.
+ * therefore read from the same definitions the registrar itself read, and the
+ * packages it scanned from the attribute it left in its own. No bean is
+ * created, because the failure has already destroyed the singletons.
  *
  * <p>It reports only a {@link NoSuchBeanDefinitionException} that found no bean
  * of a type carrying {@link GeneratedRepository}, and only while the registrar
@@ -48,11 +49,14 @@ final class MissingGeneratedRepositoryFailureAnalyzer
     private static final String NO_SINGLE_EXECUTOR = "The sqlcj starter registers generated repositories "
         + "only over a single QueryExecutor bean, ";
 
-    private final ListableBeanFactory beanFactory;
+    private final ConfigurableListableBeanFactory beanFactory;
 
     MissingGeneratedRepositoryFailureAnalyzer(BeanFactory beanFactory) {
-        Assert.isTrue(beanFactory instanceof ListableBeanFactory, "'beanFactory' must be a ListableBeanFactory");
-        this.beanFactory = (ListableBeanFactory) beanFactory;
+        Assert.isTrue(
+            beanFactory instanceof ConfigurableListableBeanFactory,
+            "'beanFactory' must be a ConfigurableListableBeanFactory"
+        );
+        this.beanFactory = (ConfigurableListableBeanFactory) beanFactory;
     }
 
     @Override
@@ -122,7 +126,9 @@ final class MissingGeneratedRepositoryFailureAnalyzer
                     + "and there is none: the starter defines its own over the application's DataSource, and "
                     + "there is no DataSource bean.",
                 "Configure a DataSource, for example with Spring Boot's spring.datasource.* properties, or "
-                    + "define a QueryExecutor bean. See \"The executor\" in the sqlcj Spring guide."
+                    + "define a QueryExecutor bean. If those properties are set already, set the Spring Boot version "
+                    + "for all of Spring Boot's modules, with its parent, its BOM, or a Gradle platform. See \"Spring "
+                    + "Boot\" on the sqlcj installation page."
             );
         }
         return new Reason(
@@ -131,7 +137,7 @@ final class MissingGeneratedRepositoryFailureAnalyzer
                 + "none of the DataSource beans " + quoted(dataSources) + " is primary.",
             "Mark the DataSource the generated repositories use @Primary, or declare every other DataSource "
                 + "with @Bean(defaultCandidate = false), which needs Spring Boot 3.4.4 or later. See \"Several "
-                + "Databases\" in the sqlcj Spring guide."
+                + "databases\" in the sqlcj runtime reference."
         );
     }
 
@@ -140,20 +146,22 @@ final class MissingGeneratedRepositoryFailureAnalyzer
             NO_SINGLE_EXECUTOR + "and there are " + executors.size() + ": " + quoted(executors) + ".",
             "Define a single QueryExecutor bean, or register each generated repository over the QueryExecutor "
                 + "it uses, with @Import over the default one or a @Bean method over a qualified one. See "
-                + "\"Several Databases\" in the sqlcj Spring guide."
+                + "\"Several databases\" in the sqlcj runtime reference."
         );
     }
 
     /**
      * Returns the package reason, or {@code null} when the repository's package
-     * is an auto-configuration package or below one, and when no
-     * auto-configuration package is registered at all.
+     * is an auto-configuration package or below one, and when the registrar
+     * stored no packages because it scanned none.
      */
     private @Nullable Reason outsideTheAutoConfigurationPackages(Class<?> repository) {
-        if (!AutoConfigurationPackages.has(beanFactory)) {
+        String registrar = definitionNames(GeneratedRepositoryRegistrar.class).get(0);
+        Object attribute = beanFactory.getBeanDefinition(registrar)
+            .getAttribute(GeneratedRepositoryRegistrar.PACKAGES_ATTRIBUTE);
+        if (!(attribute instanceof String[] packages)) {
             return null;
         }
-        List<String> packages = AutoConfigurationPackages.get(beanFactory);
         String repositoryPackage = repository.getPackageName();
         for (String basePackage : packages) {
             if (repositoryPackage.equals(basePackage) || repositoryPackage.startsWith(basePackage + ".")) {
@@ -166,8 +174,7 @@ final class MissingGeneratedRepositoryFailureAnalyzer
                 + "package is " + repositoryPackage + ".",
             "Register the repository with @Import(" + repository.getSimpleName() + ".class) on a @Configuration "
                 + "class, or generate it under the application's packages by changing java.package in the sqlcj "
-                + "configuration. See \"A Generated Package Outside the Application's Packages\" in the sqlcj "
-                + "Spring guide."
+                + "configuration. See \"When the starter does nothing\" in the sqlcj runtime reference."
         );
     }
 

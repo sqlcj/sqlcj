@@ -32,6 +32,13 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- With the Spring Boot starter, an application that injects a generated
+  repository from outside its own packages fails to start with a message that says
+  so and names what to do. Before, an application with transactions got only
+  Spring Boot's general message about a missing bean.
+- The starter's messages about a repository that is not a bean name sections that
+  exist in the documentation. The one about a missing `DataSource` also says what
+  to do if `spring.datasource.*` is set already.
 - `check` and `generate` reject a comparison such as
   `host(address) = :ip OR address = :ip`, where the parameter takes its type from
   one use and PostgreSQL cannot compare it at the other. Before, the query was
