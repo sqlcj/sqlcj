@@ -7342,6 +7342,130 @@ class QueryAnalyzerTest {
         );
     }
 
+    private static final Schema comparedSchema = new DdlSchemaParser()
+        .parse(
+            """
+                CREATE TYPE mood AS ENUM ('happy', 'sad');
+                CREATE TYPE color AS ENUM ('red', 'blue');
+                CREATE TYPE span AS (period tsrange);
+                CREATE TABLE docs (
+                    id      BIGINT PRIMARY KEY,
+                    addr    INET,
+                    note    VARCHAR(100),
+                    body    JSONB,
+                    raw     JSON,
+                    big     BIGINT,
+                    created TIMESTAMP,
+                    day     DATE,
+                    feeling mood,
+                    paint   color,
+                    tags    TEXT[],
+                    labels  VARCHAR[],
+                    code    CHAR(5),
+                    codes   CHAR(5)[],
+                    data    BYTEA,
+                    flag    BOOLEAN,
+                    comp    span
+                );
+                """
+        );
+
+    /**
+     * A comparison of a parameter's type from another use with a type PostgreSQL
+     * does not compare it with is rejected. Both casts are named where one
+     * parameter can bind both types.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "WHERE host(addr) = :v OR addr = :v|inet|host(addr)|text|true",
+            "GROUP BY id, body HAVING max(note) = :v OR body = :v|varchar|body|jsonb|true",
+            "WHERE note = :v OR body -> 'a' = :v|varchar|body -> 'a'|jsonb|true",
+            "WHERE note = :v OR :v <> body #> '{a,b}' -> 0|varchar|body #> '{a,b}' -> 0|jsonb|true",
+            "WHERE addr = :v OR lower(note) IN ('x', :v)|inet|lower(note)|text|true",
+            "WHERE addr = :v OR :v NOT IN (addr, lower(note))|inet|lower(note)|text|true",
+            "WHERE day = :v OR length(note) BETWEEN 1 AND :v|date|length(note)|int4|false",
+            "WHERE day = :v OR :v NOT BETWEEN SYMMETRIC day AND length(note)|date|length(note)|int4|false",
+            "WHERE big = :v OR lower(note) IS DISTINCT FROM :v|int8|lower(note)|text|false",
+            "GROUP BY id HAVING id = :v::bigint OR max(note) IN (:v)|int8|max(note)|varchar|false",
+            "WHERE feeling = :v OR coalesce(paint, paint) = :v|mood|coalesce(paint, paint)|color|false",
+            "WHERE tags = :v OR coalesce(labels, labels) = :v|text[]|coalesce(labels, labels)|varchar[]|true",
+            "WHERE tags = :v OR lower(note) = :v|text[]|lower(note)|text|false",
+            "WHERE code = :v OR body -> 'a' = :v|bpchar|body -> 'a'|jsonb|false",
+            "WHERE addr = :v OR nullif(code, '') = :v|inet|nullif(code, '')|bpchar|false",
+            "WHERE tags = :v OR coalesce(codes, codes) = :v|text[]|coalesce(codes, codes)|bpchar[]|false",
+            "WHERE codes = :v OR coalesce(tags, tags) = :v|bpchar[]|coalesce(tags, tags)|text[]|false",
+            "WHERE addr = :v OR lower(host(addr)) = :v|inet|lower(host(addr))|text|true",
+            "WHERE addr = :v OR lower('X') = :v|inet|lower('X')|text|true",
+            "WHERE addr = :v OR coalesce(trim(host(addr)), 'x') = :v|inet|coalesce(trim(host(addr)), 'x')|text|true"
+        }
+    )
+    void shouldRejectAComparisonThatTheTypeOfAnotherUseDoesNotFit(
+        String clauses,
+        String inherited,
+        String compared,
+        String type,
+        boolean castable
+    ) {
+        assertEquals(
+            "Placeholder :v has the type " + inherited + " from another use, but is compared with " + compared
+                + ", which is " + type + "; "
+                + (castable
+                    ? "write both casts: :v::" + type + " here and :v::" + inherited + " at the other use"
+                    : "use two placeholders"),
+            assertThrows(
+                UnsupportedOperationException.class,
+                () -> comparedModel("SELECT id FROM docs " + clauses)
+            ).getMessage()
+        );
+    }
+
+    /**
+     * A comparison PostgreSQL may accept keeps the type sqlcj writes. An
+     * expression of no known type, such as one of a system column, and a
+     * {@code json} reject nothing, and neither does a use outside a comparison.
+     * {@code lower}, {@code upper}, and {@code trim} of such an expression may
+     * return a bound of a range or a {@code bytea}, at any depth.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "network(addr) = :v OR addr = :v|network(addr) = ?::inet OR addr = ?",
+            "lower(note) = :v OR note = :v|lower(note) = ?::varchar OR note = ?",
+            "length(note) = :v OR big = :v|length(note) = ?::int8 OR big = ?",
+            ":v IS NULL OR note = :v|?::varchar IS NULL OR note = ?",
+            "raw -> 'a' = :v OR note = :v|raw -> 'a' = ?::varchar OR note = ?",
+            "coalesce(ctid, ctid) = :v OR note = :v|coalesce(ctid, ctid) = ?::varchar OR note = ?",
+            "lower(period(id)) = :v OR created = :v|lower(period(id)) = ?::timestamp OR created = ?",
+            "host(addr) = coalesce(:v, 'x') OR addr = :v|host(addr) = coalesce(?::inet, 'x') OR addr = ?",
+            "host(addr) = :v::text OR addr = :v::inet|host(addr) = ?::text OR addr = ?::inet",
+            "created <= :v AND lower((comp).period) <= :v|created <= ? AND lower((comp).period) <= ?::timestamp",
+            "created = :v OR lower(coalesce(per(id), 'empty')) = :v|created = ? OR lower(coalesce(per(id), 'empty')) = ?::timestamp",
+            "created = :v OR lower(per(id) * per(id)) = :v|created = ? OR lower(per(id) * per(id)) = ?::timestamp",
+            "created = :v OR lower(CASE WHEN flag THEN per(id) ELSE per(id) END) = :v|created = ? OR lower(CASE WHEN flag THEN per(id) ELSE per(id) END) = ?::timestamp",
+            "created = :v OR lower((SELECT per(id))) = :v|created = ? OR lower((SELECT per(id))) = ?::timestamp",
+            "created = :v OR coalesce(lower(per(id)), upper(per(id))) = :v|created = ? OR coalesce(lower(per(id)), upper(per(id))) = ?::timestamp",
+            "created = :v OR greatest(lower(per(id)), '2020-01-01') >= :v|created = ? OR greatest(lower(per(id)), '2020-01-01') >= ?::timestamp",
+            "created = :v OR nullif(lower(per(id)), '2020-01-01') = :v|created = ? OR nullif(lower(per(id)), '2020-01-01') = ?::timestamp",
+            "data = :v OR trim('\\x00' from bin(id)) = :v|data = ? OR trim('\\x00' from bin(id)) = ?::bytea"
+        }
+    )
+    void shouldKeepAComparisonThatTheTypeOfAnotherUseMayFit(String condition, String executable) {
+        assertEquals(
+            "SELECT id FROM docs WHERE " + executable,
+            comparedModel("SELECT id FROM docs WHERE " + condition).executableSql()
+        );
+    }
+
+    /** The model one read of the compared schema analyzes. */
+    private QueryModel comparedModel(String sql) {
+        return analyzer.analyze(new Query("ReadDocs", QueryType.MANY, sql), PARSER.parse(sql), comparedSchema);
+    }
+
     /** The rejection one query of the expression schema reports. */
     private String expressionRejection(String sql) {
         return assertThrows(

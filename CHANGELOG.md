@@ -19,6 +19,14 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   on its own Spring Boot dependencies alone. It now gets parts of Spring Boot
   3.0.0, and fails at startup or starts without a `QueryExecutor`.
 
+### Fixed
+
+- `check` and `generate` reject a comparison such as
+  `host(address) = :ip OR address = :ip`, where the parameter takes its type from
+  one use and PostgreSQL cannot compare it at the other. Before, the query was
+  accepted and failed on every call. The message says what to write. See
+  [Parameter types](docs/reference/queries.md#parameter-types).
+
 ## 0.3.0 - 2027-01-01
 
 ### Added

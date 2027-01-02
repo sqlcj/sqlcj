@@ -129,6 +129,11 @@ WHERE name ILIKE '%' || :term::text || '%';
   type too, and sqlcj writes the cast there for you.
 - Two places that give one parameter different types are an error. Write the same
   cast at both places, or use two parameters.
+- A comparison of that type with a value that PostgreSQL cannot compare it with is
+  an error. In `host(address) = :ip OR address = :ip`, the parameter is an `INET`,
+  but `host` returns a text. Write both casts:
+  `host(address) = :ip::text OR address = :ip::inet`. If the two types have
+  different Java types, or one is a `CHAR(n)`, use two parameters.
 - A text that you compare with a parameter must be a value of its type. In
   `:status = '' OR status = :status`, the `''` is an error if `status` is an enum
   or a number. Pass `null` and write `:status IS NULL` instead.
