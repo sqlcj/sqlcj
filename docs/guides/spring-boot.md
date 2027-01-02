@@ -23,6 +23,20 @@ spring.datasource.password=secret
 
 ## Inject a repository
 
+The examples use the tables `users` and `orders` of
+[Reading rows](reading-rows.md). In `sqlcj.yaml`, write one
+[entry](../reference/configuration.md) for each, `User` and `Order`, with the
+same `schema`. The query file of `User` needs the query
+[`CreateUser`](inserting-rows.md#insert-a-row-and-get-it-back), and the one of
+`Order` needs `CreateOrder`:
+
+<!-- example: sqlcj-maven-plugin/src/it/spring-boot/sql/orders.sql -->
+```sql
+-- name: CreateOrder :exec
+INSERT INTO orders (user_id, total)
+VALUES (:userId, :total);
+```
+
 Generate the code below the package of your `@SpringBootApplication` class. For
 a class in `com.example.app`, this package works:
 

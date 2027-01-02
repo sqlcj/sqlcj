@@ -185,6 +185,19 @@ abstract class ServerTest {
         assertEquals("Ada", call("order"));
     }
 
+    /** Open Liberty notices a lost connection only when a call fails. */
+    @Test
+    void shouldWorkAgainAfterTheDatabaseEndsTheConnections() throws Exception {
+        assertEquals("Ada", call("order"));
+
+        endConnections();
+        call("order");
+        empty();
+
+        assertEquals("Ada", call("order"));
+        assertEquals(new Stored(1, 1, 0), stored());
+    }
+
     private String call(String scenario) throws IOException, InterruptedException {
         URI uri = URI.create(
             "http://%s:%d/shop/api/%s".formatted(server.getHost(), server.getMappedPort(HTTP), scenario)
@@ -208,6 +221,16 @@ abstract class ServerTest {
             row.next();
 
             return new Stored(row.getLong(1), row.getLong(2), row.getLong(3));
+        }
+    }
+
+    /** Waits for each connection to end, so that no call still finds one open. */
+    private void endConnections() throws SQLException {
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            statement.execute(
+                "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity"
+                    + " WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()"
+            );
         }
     }
 

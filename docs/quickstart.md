@@ -19,8 +19,9 @@ Follow the part for [Maven](installation.md#maven) or
 [Gradle](installation.md#gradle). This page shows the `sqlcj.yaml` and the SQL
 files that those parts ask for.
 
-With Gradle, also add a line to the `plugins` block: `application` in Kotlin, or
-`id 'application'` in Groovy. Then name your main class.
+With Gradle, also add a line to the `plugins` block if it is not there yet:
+`application` in Kotlin, or `id 'application'` in Groovy. Then name your main
+class.
 
 In `build.gradle.kts`:
 
@@ -58,6 +59,9 @@ java:
 
 > [!NOTE]
 > With Gradle, change `out` to `build/generated-sources/sqlcj`.
+
+In a project from `gradle init`, the build file is in the directory `app`. Put
+all files of this page there, and run the Docker command there too.
 
 ## Write the SQL
 
@@ -149,6 +153,11 @@ The program looks for Ada and creates her if she is not there yet.
     ```
 
     PostgreSQL needs a few seconds to start.
+
+    If the program in the next step cannot connect, run
+    `docker logs sqlcj-quickstart`. `Is a directory` means that you started the
+    container from the wrong directory. Remove it with
+    `docker rm -f -v sqlcj-quickstart`, and start it from the right one.
 
 2. Run the program with Maven:
 

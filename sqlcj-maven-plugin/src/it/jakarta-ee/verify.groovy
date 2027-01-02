@@ -3,8 +3,8 @@
 
 def fail = { String message -> throw new AssertionError(message) }
 
-// The same ten tests on each of the two servers.
-int expected = 20
+// The same eleven tests on each of the two servers.
+int expected = 22
 
 File reportsDirectory = new File(basedir, 'target/surefire-reports')
 List<File> reports = (reportsDirectory.listFiles() ?: [] as File[]).findAll {

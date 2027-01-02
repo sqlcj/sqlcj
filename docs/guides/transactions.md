@@ -13,6 +13,39 @@ This page is for plain Java. In a framework, use its `@Transactional`:
 [Micronaut](micronaut.md#use-a-transaction), or
 [Jakarta EE](jakarta-ee.md#use-a-transaction).
 
+## Write the queries
+
+The examples use the tables of [Reading rows](reading-rows.md), with one
+[entry](../reference/configuration.md) for each in `sqlcj.yaml`, `User` and
+`Order`. Here, an order also has a status:
+
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/migrations/V3__add_order_status_tags_and_details.sql -->
+```sql
+CREATE TYPE order_status AS ENUM ('open', 'paid', 'shipped');
+
+ALTER TABLE orders ADD COLUMN status order_status NOT NULL DEFAULT 'open';
+```
+
+The query file of `Order` holds these queries:
+
+<!-- example: sqlcj-maven-plugin/src/it/plain-java/sql/orders.sql -->
+```sql
+-- name: CreateOrder :one
+INSERT INTO orders (user_id, total)
+VALUES (:userId, :total)
+RETURNING *;
+
+-- name: GetOrder :one
+SELECT *
+FROM orders
+WHERE id = :id;
+```
+
+Add an `:exec` query `SetOrderStatus` that updates `orders` with
+`SET status = :status` and `WHERE id = :id`. For users, the examples use
+[`CreateUser`](inserting-rows.md#insert-a-row-and-get-it-back) and
+[`ListUsers`](reading-rows.md#read-many-rows).
+
 ## Run calls in one transaction
 
 Without a transaction, each call is stored on its own. `JdbcTransactions` runs

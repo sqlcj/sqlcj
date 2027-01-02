@@ -31,8 +31,11 @@ Create a data source on the server. In WildFly, run these commands in
 
 ```text
 deploy postgresql-42.7.15.jar --name=postgresql.jar
-data-source add --name=ShopDS --jndi-name=java:jboss/datasources/ShopDS --driver-name=postgresql.jar --connection-url=jdbc:postgresql://localhost:5432/shop --user-name=shop --password=secret
+data-source add --name=ShopDS --jndi-name=java:jboss/datasources/ShopDS --driver-name=postgresql.jar --connection-url=jdbc:postgresql://localhost:5432/shop --user-name=shop --password=secret --validate-on-match=true --valid-connection-checker-class-name=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLValidConnectionChecker
 ```
+
+With the last two options, WildFly checks each connection before your
+application gets it, so the application works again after the database restarts.
 
 An XA data source works too.
 
@@ -69,6 +72,20 @@ Liberty, it is the one above. In WildFly, write the name from your command in it
 place, `java:jboss/datasources/ShopDS`.
 
 ## Inject a repository
+
+The examples use the tables `users` and `orders` of
+[Reading rows](reading-rows.md). In `sqlcj.yaml`, write one
+[entry](../reference/configuration.md) for each, `User` and `Order`, with the
+same `schema`. The query file of `User` needs the query
+[`CreateUser`](inserting-rows.md#insert-a-row-and-get-it-back), and the one of
+`Order` needs `CreateOrder`:
+
+<!-- example: sqlcj-maven-plugin/src/it/jakarta-ee/sql/orders.sql -->
+```sql
+-- name: CreateOrder :exec
+INSERT INTO orders (user_id, total)
+VALUES (:userId, :total);
+```
 
 Every generated repository that a bean injects is a bean too. There is nothing
 else to declare:
