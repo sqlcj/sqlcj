@@ -26,6 +26,9 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   one use and PostgreSQL cannot compare it at the other. Before, the query was
   accepted and failed on every call. The message says what to write. See
   [Parameter types](docs/reference/queries.md#parameter-types).
+- The message for a result without a known type shows the whole expression and a
+  cast that works, also for `name COLLATE "C"`, `(u).name`, and
+  `created_at AT TIME ZONE 'UTC'`.
 
 ## 0.3.0 - 2027-01-01
 

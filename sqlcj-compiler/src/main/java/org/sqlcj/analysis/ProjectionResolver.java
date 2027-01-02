@@ -1128,12 +1128,14 @@ final class ProjectionResolver {
      * One computed projection as the cast that states its type writes its
      * operand: the expression as the query writes it, which a function call is
      * cast directly, and every other expression in parentheses, because
-     * {@code ::} binds tighter than an operator the expression writes.
+     * {@code ::} binds tighter than an operator the expression writes. A call
+     * that the query writes as an operator, such as {@code AT TIME ZONE}, needs
+     * them too, which the parser decides.
      */
     String castOperand(Node expression, ScannedQuery scanned) {
         String written = scanned.writtenGroup(expression);
 
-        return isCallShaped(expression)
+        return isCallShaped(expression) && analyzer.sqlParser.readsAsCastOf(written, expression)
             ? written
             : "(" + written + ")";
     }

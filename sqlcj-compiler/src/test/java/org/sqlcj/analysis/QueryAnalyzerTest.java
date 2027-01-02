@@ -7,6 +7,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.sqlcj.parser.Query;
 import org.sqlcj.parser.QueryType;
+import org.sqlcj.pgparser.nodes.ResTarget;
+import org.sqlcj.pgparser.nodes.SelectStmt;
+import org.sqlcj.pgparser.nodes.TypeCast;
 import org.sqlcj.schema.Column;
 import org.sqlcj.schema.ColumnType;
 import org.sqlcj.schema.DomainType;
@@ -19,6 +22,7 @@ import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.Table;
 import org.sqlcj.schema.View;
 import org.sqlcj.schema.parser.DdlSchemaParser;
+import org.sqlcj.sql.NodeWalk;
 import org.sqlcj.sql.ParsedSql;
 import org.sqlcj.sql.SqlParseException;
 import org.sqlcj.sql.SqlParser;
@@ -3556,6 +3560,59 @@ class QueryAnalyzerTest {
     )
     void shouldRejectUnsupportedArrayAggregateForm(String sql, String message) {
         assertEquals(message, aggregateRejection(sql));
+    }
+
+    private QueryModel analyzeMany(String sql, Schema analyzed) {
+        return analyzer.analyze(new Query("Read", QueryType.MANY, sql), PARSER.parse(sql), analyzed);
+    }
+
+    /**
+     * The tree states no location for the last words of these items, so the item
+     * and its cast are checked by parsing them again.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = ';',
+        quoteCharacter = '`',
+        value = {
+            "name COLLATE \"C\";(name COLLATE \"C\")",
+            "(name COLLATE \"C\");((name COLLATE \"C\"))",
+            "(u).name;((u).name)",
+            "((u).name);(((u).name))",
+            "(ARRAY[1,2])[1];((ARRAY[1,2])[1])",
+            "(array_agg(name ORDER BY id))[1];((array_agg(name ORDER BY id))[1])",
+            "created_at AT TIME ZONE 'UTC';(created_at AT TIME ZONE 'UTC')",
+            "name IS NORMALIZED;name IS NORMALIZED",
+            "name IS NFC NORMALIZED;name IS NFC NORMALIZED",
+            "name IS JSON OBJECT;(name IS JSON OBJECT)",
+            "initcap(:prefix::text || name) COLLATE \"C\";(initcap(:prefix::text || name) COLLATE \"C\")",
+            "initcap(name);initcap(name)",
+            "id # 3;(id # 3)"
+        }
+    )
+    void shouldQuoteTheWholeItemThatNeedsACast(String item, String operand) {
+        String sql = "SELECT " + item + " AS v FROM users u WHERE id = 1";
+        Schema users = new DdlSchemaParser().parse(
+            new Schema(Schema.PUBLIC_NAMESPACE),
+            "CREATE TABLE users (id bigint PRIMARY KEY, name text, created_at timestamptz);"
+        );
+
+        List<String> messages = assertThrows(MissingTypesException.class, () -> analyzeMany(sql, users)).messages();
+
+        assertEquals(
+            "Cannot infer the type of " + item + " in SELECT; state it with a cast and an alias, such as "
+                + operand + "::<type> AS v",
+            messages.get(0)
+        );
+
+        String cast = "SELECT " + operand + "::text AS v FROM users u WHERE id = 1";
+        ResTarget written = (ResTarget) ((SelectStmt) PARSER.parse(sql).statement()).targetList().get(0);
+        ResTarget casted = (ResTarget) ((SelectStmt) PARSER.parse(cast).statement()).targetList().get(0);
+
+        assertTrue(
+            NodeWalk.isSame(written.val(), ((TypeCast) casted.val()).arg(), (first, second) -> false),
+            cast
+        );
     }
 
     /**

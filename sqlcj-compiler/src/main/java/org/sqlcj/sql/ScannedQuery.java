@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.BiPredicate;
 
 /**
  * One query source as PostgreSQL's scanner read it, and the text the source
@@ -136,8 +137,16 @@ public final class ScannedQuery implements ScannedStatement {
     /** Whether each token is a keyword PostgreSQL reserves. */
     private final boolean[] reserved;
 
-    ScannedQuery(String source, PlaceholderPass.PassedSql passed) {
+    /** Whether PostgreSQL's grammar reads one text as the whole of one expression. */
+    private final BiPredicate<String, Node> reads;
+
+    ScannedQuery(
+        String source,
+        PlaceholderPass.PassedSql passed,
+        BiPredicate<String, Node> reads
+    ) {
         this.source = source;
+        this.reads = reads;
         this.passed = passed;
         this.passedPositions = new SourcePositions(passed.text());
 
@@ -287,6 +296,11 @@ public final class ScannedQuery implements ScannedStatement {
      *
      * <p>An expression written inside a larger one keeps its own text instead,
      * because the parentheses there belong to the expression around it.
+     *
+     * <p>The tree states no location for the last words of some expressions, such
+     * as the collation of {@code name COLLATE "C"}, nor for the parentheses of
+     * {@code (u).name}. The text is therefore parsed again, and extended until
+     * PostgreSQL reads the whole expression in it.
      */
     public String writtenGroup(Node node) {
         int[] span = span(node);
@@ -296,8 +310,34 @@ public final class ScannedQuery implements ScannedStatement {
         }
 
         int[] widened = enclosingParentheses(span[0], span[1]);
+        int[] read = readSpan(node, widened);
 
-        return text(widened[0], widened[1]);
+        return text(read[0], read[1]);
+    }
+
+    /**
+     * The smallest span around {@code written} that PostgreSQL reads as the whole
+     * of one expression, with the parentheses around it, and {@code written}
+     * itself where it reads none so.
+     */
+    private int[] readSpan(Node node, int[] written) {
+        for (int first = written[0]; first >= 0; first--) {
+            if (first < written[0] && !OPENING.contains(tokens.get(first))) {
+                break;
+            }
+
+            int depth = 0;
+
+            for (int last = first; last < tokens.size() && depth >= 0; last++) {
+                depth += bracketDepth(tokens.get(last));
+
+                if (last >= written[1] && depth == 0 && reads.test(text(first, last), node)) {
+                    return enclosingParentheses(first, last);
+                }
+            }
+        }
+
+        return written;
     }
 
     /**

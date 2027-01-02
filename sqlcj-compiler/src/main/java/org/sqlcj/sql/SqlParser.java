@@ -3,6 +3,7 @@ package org.sqlcj.sql;
 import org.sqlcj.pgparser.PgParser;
 import org.sqlcj.pgparser.PgParserException;
 import org.sqlcj.pgparser.nodes.Node;
+import org.sqlcj.pgparser.nodes.ParamRef;
 import org.sqlcj.pgparser.nodes.RawStmt;
 import org.sqlcj.pgparser.nodes.ResTarget;
 import org.sqlcj.pgparser.nodes.SelectStmt;
@@ -82,7 +83,7 @@ public final class SqlParser implements AutoCloseable {
             throw scanFailure(sql, failure);
         }
 
-        ScannedQuery scanned = new ScannedQuery(sql, passed);
+        ScannedQuery scanned = new ScannedQuery(sql, passed, this::readsAs);
 
         List<RawStmt> statements;
 
@@ -144,6 +145,57 @@ public final class SqlParser implements AutoCloseable {
             && cast.typeName().names().size() == 1
             && cast.typeName().names().get(0) instanceof StringValue name
             && name.sval().equals(storedName);
+    }
+
+    /** Reports whether PostgreSQL reads one written text as the whole of one expression. */
+    boolean readsAs(String written, Node expression) {
+        Node read = selected(written);
+
+        return read != null && isSameText(read, expression);
+    }
+
+    /**
+     * Reports whether PostgreSQL reads a cast directly after one written text as
+     * a cast of the whole expression, rather than of the last part of it.
+     */
+    public boolean readsAsCastOf(String written, Node expression) {
+        return selected(written + "::text") instanceof TypeCast cast
+            && isSameText(cast.arg(), expression);
+    }
+
+    /**
+     * Whether two expressions are written the same. A text read on its own numbers
+     * its named placeholders anew, so their numbers do not count.
+     */
+    private static boolean isSameText(Node read, Node expression) {
+        return NodeWalk.isSame(
+            read,
+            expression,
+            (first, second) -> first instanceof ParamRef && second instanceof ParamRef
+        );
+    }
+
+    /**
+     * The one expression PostgreSQL reads in one written text, and {@code null}
+     * for a text that is none or that states more than one expression.
+     */
+    private Node selected(String written) {
+        List<RawStmt> statements;
+
+        try {
+            statements = pgParser.parse(placeholderPass.pass(pgParser, "SELECT " + written).text()).stmts();
+        } catch (PgParserException failure) {
+            return null;
+        }
+
+        return statements.size() == 1
+            && statements.get(0).stmt() instanceof SelectStmt select
+            && select.targetList().size() == 1
+            && select.targetList().get(0) instanceof ResTarget target
+            && (target.name() == null || target.name().isEmpty())
+            && select.fromClause().isEmpty()
+                ? target.val()
+                : null;
     }
 
     /** Stops the thread PostgreSQL's own parser runs on. */
