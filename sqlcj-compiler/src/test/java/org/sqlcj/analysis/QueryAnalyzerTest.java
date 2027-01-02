@@ -10352,9 +10352,10 @@ class QueryAnalyzerTest {
 
     /**
      * A merged column's nullability comes from the nullability both sides
-     * expose before the join null-extends either of them: an inner and a full
-     * join read it as nullable only when both sides are, a left join reads the
-     * left column, and a right join the right column. {@code project_id} is
+     * expose before the join null-extends either of them: an inner join reads
+     * it as nullable only when both sides are, a full join when either side is,
+     * a left join reads the left column, and a right join the right column.
+     * {@code project_id} is
      * nullable on the left alone, {@code owner_id} on the right alone, and
      * {@code sprint_id} on both.
      */
@@ -10369,8 +10370,8 @@ class QueryAnalyzerTest {
             "NATURAL LEFT OUTER JOIN counters c|true|false|true",
             "RIGHT JOIN counters c USING (project_id, owner_id, sprint_id)|false|true|true",
             "NATURAL RIGHT JOIN counters c|false|true|true",
-            "FULL JOIN counters c USING (project_id, owner_id, sprint_id)|false|false|true",
-            "NATURAL FULL OUTER JOIN counters c|false|false|true"
+            "FULL JOIN counters c USING (project_id, owner_id, sprint_id)|true|true|true",
+            "NATURAL FULL OUTER JOIN counters c|true|true|true"
         }
     )
     void shouldResolveMergedJoinColumnNullabilityOfEachJoinKind(

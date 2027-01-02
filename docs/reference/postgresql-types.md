@@ -113,6 +113,16 @@ primary key, an identity, or a `SERIAL` type. Every other column is `@Nullable`.
 A `LEFT`, `RIGHT`, or `FULL JOIN` makes the columns of the side it can leave
 empty `@Nullable` too.
 
+A `FULL JOIN` with `USING` or `NATURAL` has one column for both tables. It is
+`@Nullable` if the column is nullable in either table, as `email` is here if it
+is in `users` or in `contacts`:
+
+```sql
+SELECT email
+FROM users
+FULL JOIN contacts USING (email);
+```
+
 ## Types without a Java type
 
 These types have no Java type:

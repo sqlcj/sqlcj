@@ -1648,10 +1648,11 @@ final class SourceResolver {
     /**
      * The nullability of one merged column, from the nullability both sides
      * expose before this join null-extends either of them: an inner join reads
-     * the pair's equal values and a full join coalesces them, so their merged
-     * column is nullable only when both sides are, while a left join reads the
-     * left column and a right join the right column, which is the value
-     * PostgreSQL exposes.
+     * the pair's equal values, so its merged column is nullable only when both
+     * sides are, while a left join reads the left column and a right join the
+     * right column, which is the value PostgreSQL exposes. A full join reads the
+     * column of the one side for a row without a match, so its merged column is
+     * nullable when either side is.
      */
     private boolean mergedNullability(JoinExpr join, boolean leftNullable, boolean rightNullable) {
         if (isLeft(join)) {
@@ -1662,7 +1663,9 @@ final class SourceResolver {
             return rightNullable;
         }
 
-        return leftNullable && rightNullable;
+        return join.jointype() == JoinType.JOIN_FULL
+            ? leftNullable || rightNullable
+            : leftNullable && rightNullable;
     }
 
     /**

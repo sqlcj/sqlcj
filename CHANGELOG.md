@@ -18,6 +18,11 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   or a Gradle platform. Before, an application on 4.x also worked with a version
   on its own Spring Boot dependencies alone. It now gets parts of Spring Boot
   3.0.0, and fails at startup or starts without a `QueryExecutor`.
+- **breaking:** The column that a `FULL JOIN` with `USING` or `NATURAL` merges is
+  nullable if it is nullable in either table. Before, it was so only if both were,
+  and the method threw an exception for a row with `NULL`. Its type in the
+  generated code is `@Nullable` now. See
+  [Column nullness](docs/reference/postgresql-types.md#column-nullness).
 
 ### Fixed
 
