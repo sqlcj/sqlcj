@@ -18,6 +18,11 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   or a Gradle platform. Before, an application on 4.x also worked with a version
   on its own Spring Boot dependencies alone. It now gets parts of Spring Boot
   3.0.0, and fails at startup or starts without a `QueryExecutor`.
+- **breaking:** The column that a `FULL JOIN` with `USING` or `NATURAL` merges is
+  nullable if it is nullable in either table. Before, it was so only if both were,
+  and the method threw an exception for a row with `NULL`. Its type in the
+  generated code is `@Nullable` now. See
+  [Column nullness](docs/reference/postgresql-types.md#column-nullness).
 
 ### Fixed
 
@@ -26,6 +31,20 @@ numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   one use and PostgreSQL cannot compare it at the other. Before, the query was
   accepted and failed on every call. The message says what to write. See
   [Parameter types](docs/reference/queries.md#parameter-types).
+- `check` and `generate` reject an expression with a parameter that is written
+  twice where PostgreSQL must see one value, as in
+  `SELECT date_trunc(:unit::text, created_at) ... GROUP BY date_trunc(:unit::text, created_at)`.
+  Before, the query was accepted and failed on every call, or returned a wrong
+  row with `ROLLUP`. The message says what to write, such as `GROUP BY 1`. See
+  [The same expression twice](docs/reference/queries.md#the-same-expression-twice).
+- `check` and `generate` reject a query that returns `array_agg` of a column with a
+  domain over a type such as `integer`, which failed when the result was read. They
+  also reject a parameter that is compared with such an array, as in `ages = :ages`,
+  which failed on every call. The message shows the casts to write. See
+  [Arrays of a domain](docs/reference/postgresql-types.md#arrays-of-a-domain).
+- The message for a result without a known type shows the whole expression and a
+  cast that works, also for `name COLLATE "C"`, `(u).name`, and
+  `created_at AT TIME ZONE 'UTC'`.
 
 ## 0.3.0 - 2027-01-01
 

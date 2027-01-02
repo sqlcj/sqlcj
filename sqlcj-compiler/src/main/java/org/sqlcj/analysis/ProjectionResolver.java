@@ -72,6 +72,41 @@ final class ProjectionResolver {
         such as %s::<type> AS %s""";
 
     /**
+     * The rejection of a result column that is an array of a domain over one of
+     * {@link #ELEMENT_TYPES_READ_BY_NAME}. The remedy casts the whole item, as the
+     * query writes it, to an array of the base type.
+     */
+    private static final String DOMAIN_ARRAY_REJECTION = """
+        %s is an array of the domain %s, which the PostgreSQL driver cannot read; cast it \
+        to an array of the base type, such as %s::%s[] AS %s""";
+
+    /** The same rejection of a column that a wildcard reads, which takes no cast. */
+    private static final String DOMAIN_ARRAY_WILDCARD_REJECTION = """
+        Column %1$s of the * is an array of the domain %2$s, which the PostgreSQL driver cannot read; \
+        write the columns instead of the * and cast it to an array of the base type, \
+        such as %1$s::%3$s[] AS %1$s""";
+
+    /**
+     * The types whose array elements the PostgreSQL driver converts by the name
+     * of the element type, which for a domain is the name of the domain. It reads
+     * the elements of every other type as text.
+     */
+    private static final Set<ColumnType> ELEMENT_TYPES_READ_BY_NAME = Set.of(
+        ColumnType.SMALLINT,
+        ColumnType.INTEGER,
+        ColumnType.BIGINT,
+        ColumnType.DECIMAL,
+        ColumnType.REAL,
+        ColumnType.DOUBLE_PRECISION,
+        ColumnType.BOOLEAN,
+        ColumnType.UUID,
+        ColumnType.DATE,
+        ColumnType.TIME,
+        ColumnType.TIMESTAMP,
+        ColumnType.TIMESTAMP_WITH_TIME_ZONE
+    );
+
+    /**
      * The rejection of a typed aggregate projection whose own column name,
      * which is the name PostgreSQL gives it, another result column of the same
      * projection already takes, because such a name names no component of its
@@ -1128,12 +1163,14 @@ final class ProjectionResolver {
      * One computed projection as the cast that states its type writes its
      * operand: the expression as the query writes it, which a function call is
      * cast directly, and every other expression in parentheses, because
-     * {@code ::} binds tighter than an operator the expression writes.
+     * {@code ::} binds tighter than an operator the expression writes. A call
+     * that the query writes as an operator, such as {@code AT TIME ZONE}, needs
+     * them too, which the parser decides.
      */
     String castOperand(Node expression, ScannedQuery scanned) {
         String written = scanned.writtenGroup(expression);
 
-        return isCallShaped(expression)
+        return isCallShaped(expression) && analyzer.sqlParser.readsAsCastOf(written, expression)
             ? written
             : "(" + written + ")";
     }
@@ -1304,7 +1341,10 @@ final class ProjectionResolver {
                     column.enumType(),
                     column.array(),
                     column.blankPadded(),
-                    aliasSqlName(alias, implicitName)
+                    aliasSqlName(alias, implicitName),
+                    null,
+                    null,
+                    column.elementDomain()
                 )
                 : null;
         }
@@ -1405,7 +1445,9 @@ final class ProjectionResolver {
      * the {@code FILTER} and {@code OVER} forms, which the parser reports as
      * expressions of their own, stay computed projections; a column of a type
      * the schema recorded without a mapping is rejected as a {@code MIN} of one
-     * is, because the result takes its type from the column.
+     * is, because the result takes its type from the column. The domain of the
+     * collected column is kept as the array's element domain; see
+     * {@link #requireReadableArrays}.
      */
     private org.sqlcj.schema.Column arrayAggregateColumn(
         FuncCall function,
@@ -1450,8 +1492,90 @@ final class ProjectionResolver {
             column.blankPadded(),
             aliasSqlName(alias, implicitName),
             null,
-            column.override()
+            column.override(),
+            column.domain()
         );
+    }
+
+    /**
+     * Rejects a statement that returns an array of a domain over one of
+     * {@link #ELEMENT_TYPES_READ_BY_NAME}, whose elements the driver cannot read.
+     * Such an array works everywhere else in the statement, because only
+     * PostgreSQL reads it there. {@code items} are the returned items as the
+     * statement writes them, which for a set operation are those of its first
+     * {@code SELECT}, because PostgreSQL takes the type from it.
+     */
+    void requireReadableArrays(
+        List<Node> items,
+        List<org.sqlcj.schema.Column> columns,
+        ScannedQuery scanned
+    ) {
+        for (int index = 0; index < columns.size(); index++) {
+            org.sqlcj.schema.Column column = columns.get(index);
+
+            if (column.elementDomain() != null && ELEMENT_TYPES_READ_BY_NAME.contains(column.type())) {
+                throw unreadableArray(itemAt(items, index, columns.size()), column, scanned);
+            }
+        }
+    }
+
+    private UnsupportedOperationException unreadableArray(
+        ResTarget item,
+        org.sqlcj.schema.Column column,
+        ScannedQuery scanned
+    ) {
+        String elementType = analyzer.setOperationResolver.scalarSqlType(column);
+        String name = NameChecker.shown(
+            new NameScope.Name(column.name(), column.sqlName()),
+            analyzer.sqlParser
+        );
+
+        if (item == null) {
+            return new UnsupportedOperationException(
+                DOMAIN_ARRAY_WILDCARD_REJECTION.formatted(name, column.elementDomain(), elementType)
+            );
+        }
+
+        Node expression = item.val();
+        ItemAlias alias = ItemAlias.of(scanned, item);
+        String written = scanned.writtenGroup(expression);
+
+        return new UnsupportedOperationException(
+            DOMAIN_ARRAY_REJECTION.formatted(
+                written,
+                column.elementDomain(),
+                analyzer.sqlParser.readsAsCastOf(written, expression)
+                    ? written
+                    : "(" + written + ")",
+                elementType,
+                alias == null && analyzer.sources.directColumn(expression) != null
+                    ? name
+                    : hintAlias(alias)
+            )
+        );
+    }
+
+    /**
+     * The item that states one of {@code count} result columns, and {@code null}
+     * for a column that a wildcard states. Items before the first wildcard are
+     * counted from the start, and those after the last one from the end.
+     */
+    private ResTarget itemAt(List<Node> items, int index, int count) {
+        int fromEnd = items.size() - (count - index);
+
+        if (index < items.size() && items.subList(0, index + 1).stream().noneMatch(this::isWildcardItem)) {
+            return (ResTarget) items.get(index);
+        }
+
+        return fromEnd >= 0
+            && items.subList(fromEnd, items.size()).stream().noneMatch(this::isWildcardItem)
+                ? (ResTarget) items.get(fromEnd)
+                : null;
+    }
+
+    private boolean isWildcardItem(Node item) {
+        return ((ResTarget) item).val() instanceof ColumnRef reference
+            && analyzer.sources.directColumn(reference) == null;
     }
 
     /**
@@ -1762,7 +1886,10 @@ final class ProjectionResolver {
             type.enumType(),
             type.array(),
             type.blankPadded(),
-            aliasSqlName(alias, implicitName)
+            aliasSqlName(alias, implicitName),
+            null,
+            null,
+            type.elementDomain()
         );
     }
 
@@ -2231,7 +2358,10 @@ final class ProjectionResolver {
             type.enumType(),
             type.array(),
             type.blankPadded(),
-            aliasSqlName(alias, written)
+            aliasSqlName(alias, written),
+            null,
+            null,
+            type.elementDomain()
         );
     }
 
@@ -2547,7 +2677,8 @@ final class ProjectionResolver {
                     resolved.type(),
                     resolved.enumType(),
                     resolved.array(),
-                    resolved.blankPadded()
+                    resolved.blankPadded(),
+                    resolved.elementDomain()
                 ),
             nonNull
         );
@@ -2566,7 +2697,11 @@ final class ProjectionResolver {
             null,
             type.enumType(),
             type.array(),
-            type.blankPadded()
+            type.blankPadded(),
+            null,
+            null,
+            null,
+            type.elementDomain()
         );
     }
 
@@ -2613,7 +2748,8 @@ final class ProjectionResolver {
                 column.type(),
                 column.enumType(),
                 column.array(),
-                column.blankPadded()
+                column.blankPadded(),
+                column.elementDomain()
             ),
             false
         );
@@ -2738,13 +2874,7 @@ final class ProjectionResolver {
             org.sqlcj.schema.Column aggregate = aggregateColumn(function, null, scope, false, analysis);
 
             if (aggregate != null) {
-                return typedFact(
-                    aggregate.type(),
-                    aggregate.enumType(),
-                    aggregate.array(),
-                    aggregate.blankPadded(),
-                    !aggregate.nullable()
-                );
+                return typedFact(aggregate, !aggregate.nullable());
             }
         }
 
@@ -3409,13 +3539,7 @@ final class ProjectionResolver {
             );
 
             if (aggregate != null) {
-                return typedFact(
-                    aggregate.type(),
-                    aggregate.enumType(),
-                    aggregate.array(),
-                    aggregate.blankPadded(),
-                    !aggregate.nullable()
-                );
+                return typedFact(aggregate, !aggregate.nullable());
             }
         }
 
@@ -3504,10 +3628,7 @@ final class ProjectionResolver {
         return resolved
             .map(
                 found -> typedFact(
-                    found.column().type(),
-                    found.column().enumType(),
-                    found.column().array(),
-                    found.column().blankPadded(),
+                    found.column(),
                     !found.column().nullable() && !found.source().nullable()
                 )
             )
@@ -3576,6 +3697,22 @@ final class ProjectionResolver {
             ? FunctionCatalogue.Argument.untyped()
             : FunctionCatalogue.Argument.typed(
                 new FunctionCatalogue.ResultType(type, enumType, array, blankPadded),
+                nonNull
+            );
+    }
+
+    /** One argument of the type of a resolved column; see {@link #typedFact}. */
+    private FunctionCatalogue.Argument typedFact(org.sqlcj.schema.Column column, boolean nonNull) {
+        return column.type() == null
+            ? FunctionCatalogue.Argument.untyped()
+            : FunctionCatalogue.Argument.typed(
+                new FunctionCatalogue.ResultType(
+                    column.type(),
+                    column.enumType(),
+                    column.array(),
+                    column.blankPadded(),
+                    column.elementDomain()
+                ),
                 nonNull
             );
     }
@@ -3943,7 +4080,8 @@ final class ProjectionResolver {
             schemaColumn.blankPadded(),
             selectedColumnSqlName(alias, schemaColumn),
             schemaColumn.domain(),
-            schemaColumn.override()
+            schemaColumn.override(),
+            schemaColumn.elementDomain()
         );
     }
 

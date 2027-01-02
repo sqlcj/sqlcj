@@ -21,6 +21,7 @@ import org.sqlcj.pgparser.nodes.StringValue;
 import org.sqlcj.pgparser.nodes.SubLink;
 import org.sqlcj.pgparser.nodes.SubLinkType;
 import org.sqlcj.schema.ColumnType;
+import org.sqlcj.schema.EnumType;
 import org.sqlcj.schema.Schema;
 import org.sqlcj.schema.parser.ColumnTypeMapping;
 import org.sqlcj.sql.NodeWalk;
@@ -36,6 +37,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -104,6 +106,16 @@ final class PlaceholderResolver {
      */
     private static final String CAST_BOTH_USES_REMEDY = """
         ; write both casts: %1$s::%2$s here and %1$s::%3$s at the other use""";
+
+    /**
+     * The rejection of a placeholder that would take its type from an array of a
+     * domain. PostgreSQL has no operator for it beside an array of the base type,
+     * which is what the runtime binds. Both sides take the cast, because a cast
+     * operand states no type for a placeholder beside it.
+     */
+    private static final String DOMAIN_ARRAY_REJECTION = """
+        %1$s is an array of the domain %2$s, which PostgreSQL does not compare with the array that \
+        %3$s binds; cast both to an array of the base type, such as %4$s::%5$s[] and %3$s::%5$s[]""";
 
     /**
      * The types of which an empty string is a value. PostgreSQL reads one as no
@@ -1148,7 +1160,8 @@ final class PlaceholderResolver {
      * and the pagination parameters. Each join condition types its own
      * placeholders over its join group where its sources are resolved, and
      * binding order comes from the textual placeholder order the parser
-     * reported, not from the order the clauses are analyzed in.
+     * reported, not from the order the clauses are analyzed in. The level is also
+     * searched for {@link RepeatedPlaceholders}.
      */
     void resolveBindingParameters(
         SelectStmt plainSelect,
@@ -1172,6 +1185,8 @@ final class PlaceholderResolver {
         }
 
         resolvePaginationParameters(plainSelect, analysis.placeholders());
+
+        analysis.repeatedPlaceholders().find(analyzer, plainSelect, scope);
     }
 
     /**
@@ -1249,14 +1264,14 @@ final class PlaceholderResolver {
         Placeholder leftPlaceholder = placeholders.of(left);
 
         if (leftPlaceholder != null) {
-            deferHavingAggregateParameter(leftPlaceholder, right, scope, placeholders);
+            deferHavingAggregateParameter(leftPlaceholder, left, right, scope, analysis);
             return;
         }
 
         Placeholder rightPlaceholder = placeholders.of(right);
 
         if (rightPlaceholder != null) {
-            deferHavingAggregateParameter(rightPlaceholder, left, scope, placeholders);
+            deferHavingAggregateParameter(rightPlaceholder, right, left, scope, analysis);
         }
     }
 
@@ -1270,15 +1285,19 @@ final class PlaceholderResolver {
      */
     private void deferHavingAggregateParameter(
         Placeholder placeholder,
+        Node value,
         Node aggregate,
         Scope scope,
-        Placeholders placeholders
+        Analysis analysis
     ) {
+        Placeholders placeholders = analysis.placeholders();
         org.sqlcj.schema.Column column = havingAggregateColumn(aggregate, scope);
 
         if (column == null) {
             return;
         }
+
+        requireNoDomainArray(aggregate, column, List.of(value), scope, analysis);
 
         placeholders.recordDeferred(
             placeholder,
@@ -1575,6 +1594,8 @@ final class PlaceholderResolver {
         Node rightExpression = in.rexpr();
 
         if (rightExpression instanceof NodeList expressionList) {
+            requireNoDomainArray(in.lexpr(), schemaColumn, expressionList.items(), scope, analysis);
+
             for (Node expression : expressionList.items()) {
                 resolveColumnValue(expression, schemaColumn, analysis.placeholders());
             }
@@ -1781,6 +1802,8 @@ final class PlaceholderResolver {
         if (testedColumn != null && (bindsValue(start, placeholders) || bindsValue(end, placeholders))) {
             org.sqlcj.schema.Column schemaColumn = analyzer.sources.resolveColumn(testedColumn, scope).column();
 
+            requireNoDomainArray(left, schemaColumn, bounds.items(), scope, analysis);
+
             resolveColumnValue(start, schemaColumn, placeholders);
             resolveColumnValue(end, schemaColumn, placeholders);
         }
@@ -1837,6 +1860,7 @@ final class PlaceholderResolver {
             if (matchesPattern(comparison)) {
                 addPlainParameter(rightPlaceholder, compared, placeholders);
             } else {
+                requireNoDomainArray(left, compared, List.of(right), scope, analysis);
                 addParameter(rightPlaceholder, compared, placeholders);
             }
 
@@ -1844,11 +1868,11 @@ final class PlaceholderResolver {
         }
 
         if (leftPlaceholder != null && rightColumn != null) {
-            addParameter(
-                leftPlaceholder,
-                analyzer.sources.resolveColumn(rightColumn, scope).column(),
-                placeholders
-            );
+            org.sqlcj.schema.Column compared = analyzer.sources.resolveColumn(rightColumn, scope).column();
+
+            requireNoDomainArray(right, compared, List.of(left), scope, analysis);
+            addParameter(leftPlaceholder, compared, placeholders);
+
             return;
         }
 
@@ -1898,6 +1922,63 @@ final class PlaceholderResolver {
                 }
             }
         }
+    }
+
+    /**
+     * Rejects an array of a domain beside a value that is an uncast placeholder,
+     * which would take its type. A cast placeholder states a type of its own, so
+     * such a comparison is the database's to check.
+     */
+    private void requireNoDomainArray(
+        Node expression,
+        org.sqlcj.schema.Column column,
+        List<Node> values,
+        Scope scope,
+        Analysis analysis
+    ) {
+        if (!column.array() || column.elementDomain() == null) {
+            return;
+        }
+
+        values.stream()
+            .map(analysis.placeholders()::of)
+            .filter(Objects::nonNull)
+            .findFirst()
+            .ifPresent(placeholder -> {
+                String written = scope.scanned().writtenGroup(expression);
+
+                throw new UnsupportedOperationException(
+                    DOMAIN_ARRAY_REJECTION.formatted(
+                        written,
+                        column.elementDomain(),
+                        placeholder.spelled(),
+                        analyzer.sqlParser.readsAsCastOf(written, expression)
+                            ? written
+                            : "(" + written + ")",
+                        elementCastType(column, analysis)
+                    )
+                );
+            });
+    }
+
+    /**
+     * The element type both casts of a domain's array name. A blank-padded type is
+     * {@code text}, because sqlcj reads no cast to {@code bpchar}.
+     */
+    private String elementCastType(org.sqlcj.schema.Column column, Analysis analysis) {
+        if (column.blankPadded()) {
+            return "text";
+        }
+
+        return column.type() == ColumnType.ENUM
+            ? NameChecker.shown(
+                new NameScope.Name(
+                    column.enumType(),
+                    EnumType.named(analysis.schema().enums(), column.enumType()).sqlName()
+                ),
+                analyzer.sqlParser
+            )
+            : analyzer.setOperationResolver.scalarSqlType(column);
     }
 
     /**

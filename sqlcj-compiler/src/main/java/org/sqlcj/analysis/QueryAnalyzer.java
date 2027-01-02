@@ -551,7 +551,7 @@ public final class QueryAnalyzer {
     ) {
         String rowTable = analyzed.rowTable();
 
-        return toQueryModel(
+        QueryModel model = toQueryModel(
             query,
             analysis,
             analyzed.table(),
@@ -560,6 +560,21 @@ public final class QueryAnalyzer {
                 : projectionResolver.toQueryColumns(analyzed.columns(), analysis.schema()),
             rowTable
         );
+
+        projectionResolver.requireReadableArrays(
+            firstSelect((SelectStmt) analysis.parsedSql().statement()).targetList(),
+            analyzed.columns(),
+            analysis.parsedSql().scanned()
+        );
+
+        return model;
+    }
+
+    /** The plain {@code SELECT} itself, or the first one of a set operation. */
+    private static SelectStmt firstSelect(SelectStmt select) {
+        return select.op() == SetOperation.SETOP_NONE
+            ? select
+            : firstSelect(select.larg());
     }
 
     /**
@@ -1237,7 +1252,8 @@ public final class QueryAnalyzer {
                     first.blankPadded(),
                     first.sqlName(),
                     null,
-                    schema.commonOverride(first, recursiveTerm.get(index))
+                    schema.commonOverride(first, recursiveTerm.get(index)),
+                    first.elementDomain()
                 )
             );
         }
@@ -1345,7 +1361,8 @@ public final class QueryAnalyzer {
                     column.blankPadded(),
                     StoredName.of(declaredName),
                     column.domain(),
-                    column.override()
+                    column.override(),
+                    column.elementDomain()
                 )
             );
         }
@@ -1425,12 +1442,15 @@ public final class QueryAnalyzer {
         List<String> names = parsedSql.parameters().names();
 
         List<QueryParameter> parameters = placeholderResolver.toParameters(occurrences, resolved.textLists(), names);
+        String executableSql = toExecutableSql(parsedSql, resolved, analysis.wildcards(), analysis.schema().enums());
+
+        analysis.repeatedPlaceholders().requireNone();
 
         return new QueryModel(
             query.name(),
             query.type(),
             tableName,
-            toExecutableSql(parsedSql, resolved, analysis.wildcards(), analysis.schema().enums()),
+            executableSql,
             bindingParameterIndexes,
             columns,
             parameters,

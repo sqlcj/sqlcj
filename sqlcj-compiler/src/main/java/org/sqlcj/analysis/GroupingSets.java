@@ -4,6 +4,7 @@ import org.sqlcj.pgparser.nodes.A_Const;
 import org.sqlcj.pgparser.nodes.CoercionForm;
 import org.sqlcj.pgparser.nodes.ColumnRef;
 import org.sqlcj.pgparser.nodes.GroupingSet;
+import org.sqlcj.pgparser.nodes.GroupingSetKind;
 import org.sqlcj.pgparser.nodes.IntegerValue;
 import org.sqlcj.pgparser.nodes.Node;
 import org.sqlcj.pgparser.nodes.NodeList;
@@ -31,7 +32,7 @@ final class GroupingSets {
     private final SelectStmt select;
     private final Scope scope;
 
-    private GroupingSets(SourceResolver sources, SelectStmt select, Scope scope) {
+    GroupingSets(SourceResolver sources, SelectStmt select, Scope scope) {
         this.sources = sources;
         this.select = select;
         this.scope = scope;
@@ -51,13 +52,44 @@ final class GroupingSets {
         return new GroupingSets(sources, select, scope).projected();
     }
 
+    /** Every value {@code GROUP BY} groups by, in any of its sets. */
+    List<Node> grouped() {
+        return union(select.groupClause(), this::grouped);
+    }
+
+    /** The values that every grouping set lists. */
+    List<Node> always() {
+        return union(select.groupClause(), this::always);
+    }
+
+    /** Whether every grouping set lists one grouped node itself, and not only an equal one. */
+    boolean isAlways(Node value) {
+        return select.groupClause().stream().anyMatch(item -> isAlways(item, value));
+    }
+
+    private boolean isAlways(Node item, Node value) {
+        List<Node> members = members(item);
+
+        if (members == null) {
+            return value(item) == value;
+        }
+
+        if (!(item instanceof GroupingSet set) || set.kind() == GroupingSetKind.GROUPING_SET_SIMPLE) {
+            return members.stream().anyMatch(member -> isAlways(member, value));
+        }
+
+        return set.kind() == GroupingSetKind.GROUPING_SET_SETS
+            && !members.isEmpty()
+            && members.stream().allMatch(member -> isAlways(member, value));
+    }
+
     private Scope projected() {
-        List<Node> always = union(select.groupClause(), this::always);
+        List<Node> always = always();
 
         List<Source> projected = new ArrayList<>(scope.sources());
         List<Node> expressions = new ArrayList<>();
 
-        for (Node grouped : union(select.groupClause(), this::grouped)) {
+        for (Node grouped : grouped()) {
             if (contains(always, grouped)) {
                 continue;
             }
@@ -242,17 +274,24 @@ final class GroupingSets {
      * reads, so that {@code u.name} and {@code name} are the same.
      */
     static boolean isSame(SourceResolver sources, Scope scope, Node left, Node right) {
-        return NodeWalk.isSame(left, right, (first, second) -> {
-            ColumnRef one = sources.directColumn(first);
-            ColumnRef other = sources.directColumn(second);
+        return NodeWalk.isSame(
+            left,
+            right,
+            (first, second) -> isSameColumn(sources, scope, first, second)
+        );
+    }
 
-            if (one == null || other == null) {
-                return false;
-            }
+    /** Whether two nodes are references that read the same column at one level. */
+    static boolean isSameColumn(SourceResolver sources, Scope scope, Node first, Node second) {
+        ColumnRef one = sources.directColumn(first);
+        ColumnRef other = sources.directColumn(second);
 
-            Optional<ResolvedColumn> read = sources.lookupColumn(one, scope);
+        if (one == null || other == null) {
+            return false;
+        }
 
-            return read.isPresent() && read.equals(sources.lookupColumn(other, scope));
-        });
+        Optional<ResolvedColumn> read = sources.lookupColumn(one, scope);
+
+        return read.isPresent() && read.equals(sources.lookupColumn(other, scope));
     }
 }

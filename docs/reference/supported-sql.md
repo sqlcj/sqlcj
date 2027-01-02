@@ -150,6 +150,11 @@ name.
   type of the bounds.
 - Without an alias, the result has the column name that PostgreSQL gives it, so
   `trim(name)` gives `btrim`.
+- `extract` of some fields, such as `day`, and `to_char` return `NULL` for the
+  dates `infinity` and `-infinity`, so the method throws if the result is not
+  nullable. `to_char` does the same with an empty format. If this can happen, add a
+  cast, which makes the result nullable:
+  `extract(day FROM created_at)::numeric AS day`.
 - A name with a schema, such as `pg_catalog.lower(name)`, needs a cast.
 - An argument can be an expression whose type sqlcj knows, as in
   `round(total * 1.19, 2)`.
