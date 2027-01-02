@@ -72,7 +72,8 @@ UserId id = user.id();
 
 With `type` instead of `column`, an override applies to all columns of a
 PostgreSQL type. An override of the column or of its domain wins over it. This
-one reads `JSONB` with Jackson:
+one reads `JSONB` with Jackson 3, so add `tools.jackson.core:jackson-databind` to
+your dependencies:
 
 <!-- example: sqlcj-maven-plugin/src/it/plain-java/sqlcj-overrides.yaml -->
 ```yaml

@@ -168,6 +168,8 @@ assertEquals("Ada Lovelace", userService.displayName("ada@example.com"));
 assertEquals(List.of("FindUserByEmail [ada@example.com]"), executor.calls);
 ```
 
+- `36` is the column `age` from [Dynamic queries](dynamic-queries.md). Leave it
+  out if your table does not have that column.
 - The `mapper` reads a JDBC `ResultSet`. `FakeExecutor` has none, so it ignores
   the mapper.
 - The parameters have the order of the `?` in the SQL that runs.

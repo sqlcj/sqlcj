@@ -43,6 +43,20 @@ quarkus.datasource.jdbc.url=jdbc:postgresql://localhost:5432/shop
 
 ## Inject a repository
 
+The examples use the tables `users` and `orders` of
+[Reading rows](reading-rows.md). In `sqlcj.yaml`, write one
+[entry](../reference/configuration.md) for each, `User` and `Order`, with the
+same `schema`. The query file of `User` needs the query
+[`CreateUser`](inserting-rows.md#insert-a-row-and-get-it-back), and the one of
+`Order` needs `CreateOrder`:
+
+<!-- example: sqlcj-maven-plugin/src/it/quarkus/sql/orders.sql -->
+```sql
+-- name: CreateOrder :exec
+INSERT INTO orders (user_id, total)
+VALUES (:userId, :total);
+```
+
 Every generated repository that a bean injects is a bean too. There is nothing to
 declare:
 

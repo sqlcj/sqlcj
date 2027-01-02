@@ -83,6 +83,9 @@ Without `sqlcj-micronaut` as an annotation processor, no repository is a bean. A
 web application still starts, but the first request that needs a repository fails
 with `No bean of type`.
 
+If a `@Transactional` method fails with `No current connection present`,
+`micronaut-data-processor` is missing.
+
 > [!WARNING]
 > If `micronaut-data-tx-jdbc` and `micronaut-data-processor` are missing,
 > Micronaut ignores `@Transactional` and reports nothing.
@@ -101,6 +104,20 @@ datasources.default.driver-class-name=org.postgresql.Driver
 ```
 
 ## Inject a repository
+
+The examples use the tables `users` and `orders` of
+[Reading rows](reading-rows.md). In `sqlcj.yaml`, write one
+[entry](../reference/configuration.md) for each, `User` and `Order`, with the
+same `schema`. The query file of `User` needs the query
+[`CreateUser`](inserting-rows.md#insert-a-row-and-get-it-back), and the one of
+`Order` needs `CreateOrder`:
+
+<!-- example: sqlcj-maven-plugin/src/it/micronaut/sql/orders.sql -->
+```sql
+-- name: CreateOrder :exec
+INSERT INTO orders (user_id, total)
+VALUES (:userId, :total);
+```
 
 Every generated repository is a bean. There is nothing to declare:
 
