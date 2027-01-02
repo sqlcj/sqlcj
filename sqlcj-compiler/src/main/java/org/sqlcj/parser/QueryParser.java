@@ -14,16 +14,6 @@ public final class QueryParser {
 
     private static final String HEADER_PREFIX = "-- name:";
 
-    /**
-     * A comment line that states a whole header, whatever its white space, its
-     * letter case, and the column it begins at: a name, an annotation, and at
-     * most one option, with nothing after them.
-     */
-    private static final Pattern HEADER_SHAPE = Pattern.compile(
-        "\\s*--\\s*name\\s*:\\s*\\w+\\s+:\\w+(\\s+\\w+)?\\s*",
-        Pattern.CASE_INSENSITIVE
-    );
-
     /** The start of one comment line of a query, at the line's first column. */
     private static final String COMMENT_PREFIX = "--";
 
@@ -53,6 +43,21 @@ public final class QueryParser {
      * one lists them, which are also the candidates it suggests from.
      */
     private static final List<String> ACCEPTED_OPTIONS = List.of(PARAMETER_RECORD_OPTION);
+
+    /**
+     * A comment line that states a whole header, whatever its white space, its
+     * letter case, and the column it begins at: a name, an annotation, and at
+     * most one option, with nothing after them. Without the colon after
+     * {@code name}, only an accepted annotation and the accepted option make it
+     * a header, because a comment may well begin with the word "name".
+     */
+    private static final Pattern HEADER_SHAPE = Pattern.compile(
+        "\\s*--\\s*name(\\s*:\\s*\\w+\\s+:\\w+(\\s+\\w+)?|\\s+\\w+\\s+(%s)(\\s+%s)?)\\s*".formatted(
+            String.join("|", ACCEPTED_ANNOTATIONS),
+            PARAMETER_RECORD_OPTION
+        ),
+        Pattern.CASE_INSENSITIVE
+    );
 
     /**
      * The rejection of the parameter-record option on a {@code :batchexec}
@@ -222,9 +227,10 @@ public final class QueryParser {
 
     /**
      * Reads one header line: the query name, its annotation, and the one option
-     * it may carry after the annotation. A header of any other token count is
-     * unreadable, the annotation is read before the option, and an option the
-     * annotation cannot honor is rejected as such.
+     * it may carry after the annotation. A header of a name alone misses its
+     * annotation, and one of any other token count is unreadable. The annotation
+     * is read before the option, and an option the annotation cannot honor is
+     * rejected as such.
      */
     private ParsedHeader parseHeader(String line) {
         if (!line.startsWith(HEADER_PREFIX)) {
@@ -236,6 +242,10 @@ public final class QueryParser {
 
         String header = line.substring(HEADER_PREFIX.length()).trim();
         String[] parts = header.split("\\s+");
+
+        if (parts.length == 1 && !header.isEmpty() && !header.startsWith(":")) {
+            return new ParsedHeader(null, missingAnnotation(header));
+        }
 
         if (parts.length != 2 && parts.length != 3) {
             return new ParsedHeader(null, "Invalid query header: " + line);
@@ -268,6 +278,14 @@ public final class QueryParser {
         }
 
         return new ParsedHeader(new QueryHeader(name, type.get(), true, nameColumn), null);
+    }
+
+    /** The rejection of a header that states a name and no annotation after it. */
+    private String missingAnnotation(String name) {
+        return "Missing query annotation after '%s'. Use one of %s".formatted(
+            name,
+            String.join(", ", ACCEPTED_ANNOTATIONS)
+        );
     }
 
     /**
