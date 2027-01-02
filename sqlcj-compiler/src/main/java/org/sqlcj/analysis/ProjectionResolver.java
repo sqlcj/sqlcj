@@ -332,6 +332,26 @@ final class ProjectionResolver {
         "range_intersect_agg"
     );
 
+    /**
+     * The functions of PostgreSQL that always return a {@code text} and that
+     * only {@link #comparedType} reads.
+     */
+    private static final Set<String> COMPARED_TEXT_FUNCTIONS = Set.of(
+        "host",
+        "abbrev",
+        "json_typeof",
+        "jsonb_typeof",
+        "jsonb_pretty",
+        "json_extract_path_text",
+        "jsonb_extract_path_text"
+    );
+
+    /**
+     * The functions of a text that PostgreSQL defines for a range or a
+     * {@code bytea} as well, with another result.
+     */
+    private static final Set<String> OVERLOADED_TEXT_FUNCTIONS = Set.of("lower", "upper", "trim");
+
     /** The unmapped types PostgreSQL converts to a text by itself. */
     private static final Set<String> TEXT_LIKE_TYPES = Set.of("name", "\"char\"");
 
@@ -3221,6 +3241,74 @@ final class ProjectionResolver {
         Scope scope
     ) {
         return argumentFact(argument, analysis, scope, true);
+    }
+
+    /**
+     * The type of an expression a placeholder is compared with, and {@code null}
+     * where none is known. It types no parameter and requires no reference to
+     * resolve.
+     */
+    FunctionCatalogue.ResultType comparedType(Node expression, Analysis analysis, Scope scope) {
+        return comparedFact(expression, analysis, scope).type();
+    }
+
+    /**
+     * The facts one expression states for {@link #comparedType} alone, at every
+     * depth of the calls the catalogue holds. {@code ->}, {@code #>}, and a few
+     * functions of text have a type here and nowhere else, so they type no result
+     * and no parameter.
+     *
+     * <p>{@code lower}, {@code upper}, and {@code trim} of an argument of no known
+     * type have none, because PostgreSQL may read a bound of a range or a
+     * {@code bytea} there.
+     */
+    private FunctionCatalogue.Argument comparedFact(Node expression, Analysis analysis, Scope scope) {
+        if (expression instanceof A_Expr element && isJsonElementAccess(element)) {
+            FunctionCatalogue.ResultType document = comparedType(element.lexpr(), analysis, scope);
+
+            return document != null && !document.array() && document.type() == ColumnType.JSONB
+                ? FunctionCatalogue.Argument.typed(document, false)
+                : FunctionCatalogue.Argument.untyped();
+        }
+
+        CatalogueCall call = catalogueCall(expression, scope.scanned());
+
+        if (
+            call != null
+                && call.form() == FunctionCatalogue.Form.PLAIN
+                && COMPARED_TEXT_FUNCTIONS.contains(call.name())
+        ) {
+            return FunctionCatalogue.Argument.typed(new FunctionCatalogue.ResultType(ColumnType.TEXT), false);
+        }
+
+        if (
+            call == null
+                || !analyzer.functionCatalogue.holds(call.name(), call.form(), FunctionCatalogue.Reading.ALL)
+        ) {
+            return argumentFact(expression, analysis, scope, false);
+        }
+
+        List<FunctionCatalogue.Argument> arguments = call.arguments().stream()
+            .map(argument -> comparedFact(argument, analysis, scope))
+            .toList();
+
+        if (
+            OVERLOADED_TEXT_FUNCTIONS.contains(call.name())
+                && arguments.stream().anyMatch(argument -> argument.kind() == FunctionCatalogue.Kind.UNTYPED)
+        ) {
+            return FunctionCatalogue.Argument.untyped();
+        }
+
+        FunctionCatalogue.Result result = analyzer.functionCatalogue.result(
+            call.name(),
+            call.form(),
+            FunctionCatalogue.Reading.ALL,
+            arguments
+        );
+
+        return result == null
+            ? FunctionCatalogue.Argument.untyped()
+            : FunctionCatalogue.Argument.typed(result.type(), result.nonNull());
     }
 
     /**

@@ -89,6 +89,23 @@ final class PlaceholderResolver {
         such as %1$s::text::%3$s""";
 
     /**
+     * The rejection of a placeholder whose type from another use PostgreSQL
+     * compares with no value of the type on the other side, which would fail on
+     * every call.
+     */
+    private static final String INCOMPARABLE_TYPE_REJECTION = """
+        Placeholder %s has the type %s from another use, but is compared with %s, which is %s""";
+
+    /**
+     * The remedy where one parameter can bind both types. A cast at one use
+     * alone would state the type of the other use as well. A blank-padded type
+     * takes two placeholders instead, because sqlcj reads no cast to
+     * {@code bpchar}, and {@code char} alone is one character.
+     */
+    private static final String CAST_BOTH_USES_REMEDY = """
+        ; write both casts: %1$s::%2$s here and %1$s::%3$s at the other use""";
+
+    /**
      * The types of which an empty string is a value. PostgreSQL reads one as no
      * value of any other type sqlcj maps.
      */
@@ -104,6 +121,25 @@ final class PlaceholderResolver {
         ColumnType.TEXT,
         ColumnType.VARCHAR,
         ColumnType.CITEXT
+    );
+
+    /**
+     * The scalar types PostgreSQL compares with each other. It compares every
+     * other type only with itself.
+     */
+    private static final List<Set<ColumnType>> COMPARABLE_TYPES = List.of(
+        Set.of(
+            ColumnType.SMALLINT,
+            ColumnType.INTEGER,
+            ColumnType.BIGINT,
+            ColumnType.DECIMAL,
+            ColumnType.REAL,
+            ColumnType.DOUBLE_PRECISION
+        ),
+        CHARACTER_TYPES,
+        Set.of(ColumnType.DATE, ColumnType.TIMESTAMP, ColumnType.TIMESTAMP_WITH_TIME_ZONE),
+        Set.of(ColumnType.TIME, ColumnType.INTERVAL),
+        Set.of(ColumnType.INET, ColumnType.CIDR)
     );
 
     /** The operators that compare two values of one type. */
@@ -333,6 +369,7 @@ final class PlaceholderResolver {
         }
 
         requireReadableLiterals(analysis, occurrences, writtenTypes);
+        requireComparableTypes(analysis, occurrences, writtenTypes);
 
         Map<Integer, QueryParameter> textLists = textLists(reported, placeholders, occurrences, firstTyped);
 
@@ -514,6 +551,129 @@ final class PlaceholderResolver {
         }
 
         return !literal.isEmpty() || TYPES_WITH_EMPTY_VALUE.contains(parameter.type());
+    }
+
+    /**
+     * Requires that PostgreSQL compares the type of each occurrence typed from
+     * another one with the expression beside it, because the type sqlcj writes
+     * there would otherwise fail on every call. An expression of no known type
+     * is left to the database.
+     */
+    private void requireComparableTypes(
+        Analysis analysis,
+        List<QueryParameter> occurrences,
+        List<Integer> writtenTypes
+    ) {
+        for (int position : writtenTypes) {
+            QueryParameter parameter = occurrences.get(position);
+            ParamRef placeholder = analysis.parsedSql().placeholders().get(position).placeholder();
+
+            for (ComparedOperand operand : analysis.placeholders().compared(placeholder)) {
+                FunctionCatalogue.ResultType type = analyzer.projectionResolver.comparedType(
+                    operand.expression(),
+                    analysis,
+                    operand.scope()
+                );
+
+                if (type != null && !isComparable(parameter, type)) {
+                    throw incomparableTypeRejection(parameter, operand, type, analysis);
+                }
+            }
+        }
+    }
+
+    private UnsupportedOperationException incomparableTypeRejection(
+        QueryParameter parameter,
+        ComparedOperand operand,
+        FunctionCatalogue.ResultType type,
+        Analysis analysis
+    ) {
+        QueryParameter compared = new QueryParameter(
+            parameter.index(),
+            parameter.name(),
+            type.type(),
+            type.enumType(),
+            type.array(),
+            type.blankPadded(),
+            parameter.nullable(),
+            parameter.group(),
+            analysis.placeholders().override(type.type(), type.enumType(), type.blankPadded())
+        );
+
+        String spelled = describePlaceholder(parameter.index(), analysis.parsedSql().parameters().names());
+        String inherited = analyzer.sqlTypeName(parameter);
+        String stated = analyzer.sqlTypeName(compared);
+        boolean castable = parameterGroups.isSameType(parameter, compared)
+            && !parameter.blankPadded()
+            && !compared.blankPadded();
+
+        return new UnsupportedOperationException(
+            INCOMPARABLE_TYPE_REJECTION.formatted(
+                spelled,
+                inherited,
+                operand.scope().scanned().written(operand.expression()),
+                stated
+            )
+                + (castable
+                    ? CAST_BOTH_USES_REMEDY.formatted(spelled, stated, inherited)
+                    : "; use two placeholders")
+        );
+    }
+
+    /**
+     * Reports whether PostgreSQL compares a value of a parameter's type with an
+     * expression of the given type, which is never {@code json}: PostgreSQL
+     * compares no {@code json}, so that comparison is left to the database.
+     */
+    static boolean isComparable(QueryParameter parameter, FunctionCatalogue.ResultType type) {
+        if (type.type() == ColumnType.JSON) {
+            return true;
+        }
+
+        if (parameter.array() != type.array()) {
+            return false;
+        }
+
+        if (parameter.type() != type.type()) {
+            return !parameter.array()
+                && COMPARABLE_TYPES.stream()
+                    .anyMatch(types -> types.contains(parameter.type()) && types.contains(type.type()));
+        }
+
+        if (parameter.type() == ColumnType.ENUM) {
+            return parameter.enumType().equalsIgnoreCase(type.enumType());
+        }
+
+        return !parameter.array() || parameter.blankPadded() == type.blankPadded();
+    }
+
+    /**
+     * Records what each direct placeholder of one comparison is compared with.
+     * An {@code IN} list and a {@code BETWEEN} compare the tested value with each
+     * item, and no item with another.
+     */
+    private void recordComparedOperands(A_Expr comparison, Scope scope, Analysis analysis) {
+        if (
+            comparison.kind() == A_Expr_Kind.AEXPR_NULLIF
+                || !isBetween(comparison) && !comparesValues(comparison)
+        ) {
+            return;
+        }
+
+        Node tested = comparison.lexpr();
+        List<Node> others = new ArrayList<>();
+
+        addOperands(comparison.rexpr(), others);
+
+        for (Node other : others) {
+            if (tested instanceof ParamRef placeholder) {
+                analysis.placeholders().recordCompared(placeholder, new ComparedOperand(other, scope));
+            }
+
+            if (other instanceof ParamRef placeholder) {
+                analysis.placeholders().recordCompared(placeholder, new ComparedOperand(tested, scope));
+            }
+        }
     }
 
     /**
@@ -1035,9 +1195,14 @@ final class PlaceholderResolver {
             return;
         }
 
+        if (!(expression instanceof A_Expr comparison)) {
+            return;
+        }
+
+        recordComparedOperands(comparison, scope, analysis);
+
         if (
-            expression instanceof A_Expr comparison
-                && comparison.kind() == A_Expr_Kind.AEXPR_OP
+            comparison.kind() == A_Expr_Kind.AEXPR_OP
                 && COLUMN_TYPED_OPERATORS.contains(operatorName(comparison))
         ) {
             resolveHavingComparison(comparison, scope, analysis);
@@ -1293,6 +1458,8 @@ final class PlaceholderResolver {
         if (!(expression instanceof A_Expr predicate)) {
             return;
         }
+
+        recordComparedOperands(predicate, scope, analysis);
 
         switch (predicate.kind()) {
             case AEXPR_IN -> resolveInExpression(predicate, scope, analysis);

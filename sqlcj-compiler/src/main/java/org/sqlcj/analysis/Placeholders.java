@@ -12,6 +12,7 @@ import org.sqlcj.sql.ScannedQuery;
 import org.sqlcj.sql.SqlTokens;
 import org.sqlcj.type.TypeOverride;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -70,6 +71,9 @@ final class Placeholders {
      * the operand of a comparison.
      */
     private final Set<Integer> assignedValues = new HashSet<>();
+
+    /** The expressions each placeholder is compared with, by where it stands. */
+    private final Map<Integer, List<ComparedOperand>> comparedOperands = new LinkedHashMap<>();
 
     Placeholders(
         List<String> names,
@@ -218,6 +222,21 @@ final class Placeholders {
     /** Reports whether a write assigns one placeholder to a column. */
     boolean isAssigned(ParamRef placeholder) {
         return assignedValues.contains(placeholder.location());
+    }
+
+    /**
+     * Records an expression one placeholder is compared with. The value an
+     * {@code IN} list or a {@code BETWEEN} tests is compared with several.
+     */
+    void recordCompared(ParamRef placeholder, ComparedOperand operand) {
+        comparedOperands
+            .computeIfAbsent(placeholder.location(), location -> new ArrayList<>())
+            .add(operand);
+    }
+
+    /** The expressions one placeholder is compared with. */
+    List<ComparedOperand> compared(ParamRef placeholder) {
+        return comparedOperands.getOrDefault(placeholder.location(), List.of());
     }
 
     /**
